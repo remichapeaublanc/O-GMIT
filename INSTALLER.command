@@ -1,0 +1,642 @@
+#!/bin/bash
+#
+# O-GMIT v9.0 Beta - Installateur Unifié
+# Point d'entrée unique pour toutes les installations
+#
+
+cd "$(dirname "$0")"
+
+# Couleurs
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+# Configuration
+GITHUB_REPO="https://github.com/remichapeaublanc/O-GMIT.git"
+AGENT_DIR="."  # Installation Offline : fichiers à la racine
+CONFIG_FILE="installer_config.json"
+
+# Variables globales
+API_TOKEN=""
+AGENT_ID=""
+API_BASE_URL=""
+NAS_LOCAL_MOUNT="/Volumes/O-GMIT_Data"
+TRANSFER_MODE="LOCAL"
+
+# Redimensionner fenêtre
+printf '\e[8;35;100t'
+
+# ============================================
+# FONCTIONS UTILITAIRES
+# ============================================
+
+function clear_screen() {
+    clear
+}
+
+function press_enter() {
+    echo ""
+    read -p "Appuyez sur Entrée pour continuer..."
+}
+
+function ask_yes_no() {
+    local question=$1
+    local default=${2:-"o"}
+    local suffix=" [O/n]"
+    [[ $default == "n" ]] && suffix=" [o/N]"
+
+    read -p "$question$suffix : " -r
+    [[ -z $REPLY ]] && REPLY=$default
+    [[ $REPLY =~ ^[OoYy]$ ]]
+}
+
+function ask_input() {
+    local prompt=$1
+    local default=$2
+    local d_text=""
+    [[ -n $default ]] && d_text=" [$default]"
+
+    read -p "$prompt$d_text: " -r
+    [[ -z $REPLY ]] && REPLY=$default
+    echo "$REPLY"
+}
+
+function check_git_installed() {
+    if ! command -v git &> /dev/null; then
+        echo -e "${RED}❌ Git n'est pas installé.${NC}"
+        echo ""
+        echo "Pour installer Git :"
+        echo "  brew install git"
+        echo ""
+        echo "Ou téléchargez-le : https://git-scm.com/download/mac"
+        return 1
+    fi
+    return 0
+}
+
+function check_server_connection() {
+    local host=$1
+    local port=${2:-9000}
+    local url="http://${host}:${port}"
+
+    echo -e "   ${CYAN}☕ Test connexion : $url...${NC}"
+    if curl -s --connect-timeout 2 "$url/" > /dev/null 2>&1; then
+        echo -e "   ${GREEN}✅ Serveur accessible${NC}"
+        return 0
+    else
+        echo -e "   ${RED}❌ Serveur inaccessible${NC}"
+        return 1
+    fi
+}
+
+function get_volumes() {
+    ls /Volumes 2>/dev/null | grep -v "^Macintosh HD" | grep -v "^\." || true
+}
+
+function create_desktop_shortcut() {
+    local target_dir=$1
+    local desktop="$HOME/Desktop"
+    local shortcut_path="$desktop/LANCER_OGMIT.command"
+
+    cat > "$shortcut_path" <<EOF
+#!/bin/bash
+cd "$target_dir"
+echo "🚀 Lancement O-GMIT..."
+printf '\\e[8;30;100t'
+./start_agent.sh
+EOF
+
+    chmod +x "$shortcut_path"
+    echo -e "${GREEN}✅ Raccourci créé sur le Bureau${NC}"
+}
+
+# ============================================
+# COLLECTE DES INFORMATIONS
+# ============================================
+
+function collect_common_info() {
+    clear_screen
+    echo -e "${BOLD}${BLUE}🔐 Configuration O-GMIT${NC}"
+    echo "================================================"
+    echo ""
+
+    # 1. TOKEN API
+    echo -e "${BOLD}1. Token API${NC}"
+    echo -e "${YELLOW}Votre token personnel vous a été fourni par email.${NC}"
+    echo -e "${YELLOW}Exemple : beta_testeur1_xxxxxxxxxxxxx${NC}"
+    echo ""
+
+    while [[ -z $API_TOKEN ]]; do
+        API_TOKEN=$(ask_input "Entrez votre token API")
+        if [[ -z $API_TOKEN ]]; then
+            echo -e "${RED}❌ Le token ne peut pas être vide.${NC}"
+        fi
+    done
+    echo -e "${GREEN}✅ Token configuré${NC}"
+    echo ""
+
+    # 2. MODE CONNEXION
+    echo -e "${BOLD}2. Mode de Connexion${NC}"
+    echo ""
+    echo "  1. 🏢 Studio (Réseau Local)"
+    echo "     └─ Vous êtes au studio, même WiFi que le NAS"
+    echo ""
+    echo "  2. 🌍 Extérieur (VPN Tailscale)"
+    echo "     └─ Vous êtes à distance, connexion via Tailscale"
+    echo ""
+
+    local mode_choice
+    while true; do
+        mode_choice=$(ask_input "Votre mode" "1")
+
+        if [[ $mode_choice == "1" ]]; then
+            echo ""
+            echo -e "${CYAN}🔍 Test connexion locale...${NC}"
+            if check_server_connection "192.168.1.200"; then
+                API_BASE_URL="http://192.168.1.200:9000"
+                break
+            elif check_server_connection "nas-wwp.local"; then
+                API_BASE_URL="http://nas-wwp.local:9000"
+                break
+            else
+                echo -e "${RED}❌ Serveur local introuvable.${NC}"
+                if ask_yes_no "Réessayer ?"; then
+                    continue
+                else
+                    local manual_host=$(ask_input "Entrez l'adresse IP manuellement" "192.168.1.200")
+                    API_BASE_URL="http://${manual_host}:9000"
+                    break
+                fi
+            fi
+        elif [[ $mode_choice == "2" ]]; then
+            echo ""
+            echo -e "${CYAN}🔍 Test connexion VPN...${NC}"
+            if check_server_connection "nas-wwp"; then
+                API_BASE_URL="http://nas-wwp:9000"
+                break
+            else
+                echo -e "${RED}❌ Échec connexion VPN.${NC}"
+                echo -e "${YELLOW}👉 Avez-vous lancé Tailscale ?${NC}"
+                if ask_yes_no "Réessayer ?"; then
+                    continue
+                else
+                    echo -e "${YELLOW}⚠️ Configuration forcée.${NC}"
+                    API_BASE_URL="http://nas-wwp:9000"
+                    break
+                fi
+            fi
+        else
+            echo -e "${RED}Choix invalide.${NC}"
+        fi
+    done
+    echo -e "${GREEN}✅ Mode configuré : $API_BASE_URL${NC}"
+    echo ""
+
+    # 3. IDENTIFIANT AGENT
+    echo -e "${BOLD}3. Identifiant Agent${NC}"
+    local hostname=$(hostname | cut -d'.' -f1)
+    local unique_suffix=$(date +%s | tail -c 5)
+    local default_id="${hostname}-${unique_suffix}"
+
+    echo -e "${CYAN}Machine détectée : $hostname${NC}"
+    if ask_yes_no "Utiliser '$default_id' ?"; then
+        AGENT_ID=$default_id
+    else
+        AGENT_ID=$(ask_input "Nom de cet agent")
+    fi
+    echo -e "${GREEN}✅ Agent ID : $AGENT_ID${NC}"
+    echo ""
+
+    # 4. MONTAGE NAS
+    echo -e "${BOLD}4. Volume NAS${NC}"
+    local target_volume="O-GMIT_Data"
+
+    if echo "$(get_volumes)" | grep -q "$target_volume"; then
+        echo -e "${GREEN}✅ Volume '$target_volume' déjà monté${NC}"
+        NAS_LOCAL_MOUNT="/Volumes/$target_volume"
+    else
+        echo -e "${YELLOW}⚠️ Volume '$target_volume' non trouvé${NC}"
+        echo ""
+        echo "Veuillez monter le volume manuellement :"
+        echo "  1. Finder → Cmd+K"
+        echo "  2. Adresse : smb://192.168.1.200 (ou smb://nas-wwp pour VPN)"
+        echo "  3. Volume : O-GMIT_Data"
+        echo ""
+        press_enter
+
+        if echo "$(get_volumes)" | grep -q "$target_volume"; then
+            NAS_LOCAL_MOUNT="/Volumes/$target_volume"
+            echo -e "${GREEN}✅ Volume monté${NC}"
+        else
+            echo -e "${YELLOW}Volume toujours introuvable. Configuration manuelle...${NC}"
+            NAS_LOCAL_MOUNT=$(ask_input "Chemin du volume" "/Volumes/$target_volume")
+        fi
+    fi
+    echo ""
+
+    echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${GREEN}✅ Configuration collectée avec succès${NC}"
+    echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    press_enter
+}
+
+function write_env_file() {
+    local env_path=$1
+
+    cat > "$env_path" <<EOF
+# O-GMIT Agent - Configuration
+LOG_LEVEL=INFO
+API_BASE_URL=$API_BASE_URL
+API_TOKEN=$API_TOKEN
+API_TIMEOUT=20
+AGENT_ID=$AGENT_ID
+NAS_LOCAL_MOUNT=$NAS_LOCAL_MOUNT
+TRANSFER_MODE=$TRANSFER_MODE
+LOG_TO_FILE=TRUE
+EOF
+
+    echo -e "${GREEN}✅ Configuration sauvegardée : $env_path${NC}"
+}
+
+# ============================================
+# OPTION 1 : INSTALLATION OFFLINE
+# ============================================
+
+function install_offline() {
+    clear_screen
+    echo -e "${BOLD}${BLUE}📦 Installation Offline${NC}"
+    echo "================================================"
+    echo ""
+    echo "Cette installation utilise les packages inclus dans ce ZIP."
+    echo "Fonctionne sans connexion internet."
+    echo ""
+    press_enter
+
+    # Collecter les infos
+    collect_common_info
+
+    clear_screen
+    echo -e "${BOLD}${BLUE}📦 Installation en cours...${NC}"
+    echo "================================================"
+    echo ""
+
+    # Vérifier que les fichiers nécessaires existent
+    if [[ ! -f "requirements.txt" ]] || [[ ! -d "src" ]]; then
+        echo -e "${RED}❌ Fichiers O-GMIT introuvables !${NC}"
+        echo "Assurez-vous d'exécuter ce script depuis le dossier O-GMIT_Installer."
+        press_enter
+        return 1
+    fi
+
+    # Si AGENT_DIR n'est pas ".", aller dans ce dossier
+    if [[ "$AGENT_DIR" != "." ]]; then
+        cd "$AGENT_DIR"
+    fi
+
+    # 1. Créer venv
+    echo -e "${CYAN}🛠️  Création environnement Python...${NC}"
+    python3 -m venv venv
+    source venv/bin/activate
+
+    # 2. Installer dépendances
+    echo -e "${CYAN}📦 Installation dépendances...${NC}"
+    pip install --upgrade pip --quiet
+
+    # Chercher packages/ au bon endroit
+    local packages_dir
+    if [[ "$AGENT_DIR" == "." ]] && [[ -d "packages" ]]; then
+        packages_dir="packages"
+    elif [[ -d "../packages" ]]; then
+        packages_dir="../packages"
+    else
+        packages_dir=""
+    fi
+
+    if [[ -n "$packages_dir" ]]; then
+        echo -e "${GREEN}💎 Mode OFFLINE détecté${NC}"
+        pip install --no-index --find-links="$packages_dir" -r requirements.txt --quiet
+    else
+        echo -e "${YELLOW}☁️  Mode ONLINE (packages/ absent)${NC}"
+        pip install -r requirements.txt --quiet
+    fi
+
+    if [[ $? -ne 0 ]]; then
+        echo -e "${RED}❌ Erreur installation dépendances${NC}"
+        press_enter
+        cd ..
+        return 1
+    fi
+
+    # 3. Écrire .env
+    echo -e "${CYAN}📝 Création configuration...${NC}"
+    write_env_file ".env"
+
+    # 4. Créer raccourci
+    echo -e "${CYAN}🔗 Création raccourci Bureau...${NC}"
+    local install_path="$(pwd)"
+    create_desktop_shortcut "$install_path"
+
+    # Retourner au dossier d'origine si on avait changé
+    if [[ "$AGENT_DIR" != "." ]]; then
+        cd ..
+    fi
+
+    echo ""
+    echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${GREEN}🎉 Installation Offline terminée !${NC}"
+    echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo "Installation : $install_path"
+    echo ""
+    echo "Pour démarrer l'agent :"
+    echo "  → Double-cliquez sur 'LANCER_OGMIT.command' (Bureau)"
+    echo ""
+    press_enter
+}
+
+# ============================================
+# OPTION 2 : INSTALLATION GIT
+# ============================================
+
+function install_git() {
+    clear_screen
+    echo -e "${BOLD}${BLUE}🔧 Installation Git${NC}"
+    echo "================================================"
+    echo ""
+    echo "Cette installation clone le repo GitHub."
+    echo "Avantage : Mises à jour ultra-rapides (./update.sh)"
+    echo ""
+
+    # Vérifier Git
+    if ! check_git_installed; then
+        press_enter
+        return 1
+    fi
+
+    press_enter
+
+    # Collecter les infos
+    collect_common_info
+
+    clear_screen
+    echo -e "${BOLD}${BLUE}🔧 Installation Git en cours...${NC}"
+    echo "================================================"
+    echo ""
+
+    # Demander où installer
+    local install_base="$HOME/Documents/O-GMIT"
+    echo -e "${CYAN}Dossier d'installation : $install_base${NC}"
+    if ! ask_yes_no "Continuer ?"; then
+        install_base=$(ask_input "Chemin d'installation" "$install_base")
+    fi
+
+    # Vérifier si existe déjà
+    if [[ -d "$install_base" ]]; then
+        echo -e "${YELLOW}⚠️ Le dossier existe déjà : $install_base${NC}"
+        if ! ask_yes_no "Supprimer et réinstaller ?"; then
+            press_enter
+            return 1
+        fi
+        rm -rf "$install_base"
+    fi
+
+    # Cloner
+    echo ""
+    echo -e "${CYAN}📥 Clone depuis GitHub...${NC}"
+    echo "URL : $GITHUB_REPO"
+    echo ""
+
+    git clone "$GITHUB_REPO" "$install_base"
+
+    if [[ $? -ne 0 ]]; then
+        echo -e "${RED}❌ Erreur lors du clone${NC}"
+        echo ""
+        echo "Possibles causes :"
+        echo "  - Pas d'accès internet"
+        echo "  - Pas d'accès au repo privé (invitation GitHub requise)"
+        echo ""
+        press_enter
+        return 1
+    fi
+
+    cd "$install_base/agent"
+
+    # Créer venv
+    echo ""
+    echo -e "${CYAN}🛠️  Création environnement Python...${NC}"
+    python3 -m venv venv
+    source venv/bin/activate
+
+    # Installer dépendances
+    echo -e "${CYAN}📦 Installation dépendances...${NC}"
+    pip install --upgrade pip --quiet
+    pip install -r requirements.txt --quiet
+
+    if [[ $? -ne 0 ]]; then
+        echo -e "${RED}❌ Erreur installation dépendances${NC}"
+        press_enter
+        return 1
+    fi
+
+    # Écrire .env
+    echo -e "${CYAN}📝 Création configuration...${NC}"
+    write_env_file ".env"
+
+    # Créer raccourci
+    echo -e "${CYAN}🔗 Création raccourci Bureau...${NC}"
+    create_desktop_shortcut "$(pwd)"
+
+    echo ""
+    echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${GREEN}🎉 Installation Git terminée !${NC}"
+    echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo "Installation : $install_base/agent"
+    echo ""
+    echo "Pour démarrer l'agent :"
+    echo "  → Double-cliquez sur 'LANCER_OGMIT.command' (Bureau)"
+    echo ""
+    echo "Pour les mises à jour futures :"
+    echo "  cd $install_base/agent"
+    echo "  ./update.sh"
+    echo ""
+    press_enter
+}
+
+# ============================================
+# OPTION 3 : MISE À JOUR GIT
+# ============================================
+
+function update_git() {
+    clear_screen
+    echo -e "${BOLD}${BLUE}🔄 Mise à Jour Git${NC}"
+    echo "================================================"
+    echo ""
+
+    # Trouver l'installation Git
+    local git_install="$HOME/Documents/O-GMIT/agent"
+
+    if [[ ! -d "$git_install" ]]; then
+        echo -e "${YELLOW}⚠️ Installation Git introuvable dans : $git_install${NC}"
+        echo ""
+        git_install=$(ask_input "Chemin de votre installation O-GMIT/agent" "$git_install")
+
+        if [[ ! -d "$git_install" ]]; then
+            echo -e "${RED}❌ Dossier introuvable : $git_install${NC}"
+            press_enter
+            return 1
+        fi
+    fi
+
+    cd "$git_install"
+
+    # Vérifier que c'est un repo Git
+    if [[ ! -d ".git" ]] && [[ ! -d "../.git" ]]; then
+        echo -e "${RED}❌ Ce n'est pas une installation Git !${NC}"
+        echo ""
+        echo "Cette option est uniquement pour les installations via Git (Option 2)."
+        echo "Si vous avez installé via ZIP (Option 1), utilisez l'Option 2 pour migrer."
+        press_enter
+        return 1
+    fi
+
+    # Exécuter update.sh
+    echo -e "${CYAN}🔄 Lancement du script de mise à jour...${NC}"
+    echo ""
+
+    if [[ -f "update.sh" ]]; then
+        chmod +x update.sh
+        ./update.sh
+    else
+        echo -e "${RED}❌ Script update.sh introuvable${NC}"
+        press_enter
+        return 1
+    fi
+
+    press_enter
+}
+
+# ============================================
+# OPTION 4 : RECONFIGURER
+# ============================================
+
+function reconfigure() {
+    clear_screen
+    echo -e "${BOLD}${BLUE}⚙️  Reconfiguration${NC}"
+    echo "================================================"
+    echo ""
+
+    # Trouver l'installation
+    local agent_dir=""
+
+    # Chercher dans les endroits communs
+    if [[ -d "$HOME/Documents/O-GMIT/agent" ]]; then
+        agent_dir="$HOME/Documents/O-GMIT/agent"
+    elif [[ -d "$(pwd)/agent" ]]; then
+        agent_dir="$(pwd)/agent"
+    fi
+
+    if [[ -z $agent_dir ]] || [[ ! -d $agent_dir ]]; then
+        echo -e "${YELLOW}⚠️ Installation introuvable${NC}"
+        agent_dir=$(ask_input "Chemin du dossier agent/" "$HOME/Documents/O-GMIT/agent")
+
+        if [[ ! -d $agent_dir ]]; then
+            echo -e "${RED}❌ Dossier introuvable : $agent_dir${NC}"
+            press_enter
+            return 1
+        fi
+    fi
+
+    echo -e "${GREEN}✅ Installation trouvée : $agent_dir${NC}"
+    echo ""
+
+    # Sauvegarder ancien .env
+    if [[ -f "$agent_dir/.env" ]]; then
+        echo -e "${CYAN}💾 Sauvegarde ancienne configuration...${NC}"
+        cp "$agent_dir/.env" "$agent_dir/.env.backup"
+    fi
+
+    # Collecter nouvelles infos
+    collect_common_info
+
+    # Écrire nouveau .env
+    clear_screen
+    echo -e "${CYAN}📝 Écriture nouvelle configuration...${NC}"
+    write_env_file "$agent_dir/.env"
+
+    echo ""
+    echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${GREEN}✅ Reconfiguration terminée !${NC}"
+    echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo "Ancienne configuration sauvegardée : .env.backup"
+    echo ""
+    press_enter
+}
+
+# ============================================
+# MENU PRINCIPAL
+# ============================================
+
+function show_menu() {
+    clear_screen
+    echo -e "${BOLD}${BLUE}🚀 O-GMIT v9.0 Beta - Installation Simplifiée${NC}"
+    echo "================================================"
+    echo ""
+    echo -e "${BOLD}Choisissez votre mode d'installation :${NC}"
+    echo ""
+    echo -e "  ${GREEN}1.${NC} 📦 ${BOLD}Installation Offline${NC} (Simple)"
+    echo "     └─ Utilise ce ZIP, fonctionne sans internet"
+    echo ""
+    echo -e "  ${CYAN}2.${NC} 🔧 ${BOLD}Installation Git${NC} (Avancé)"
+    echo "     └─ Mises à jour automatiques via GitHub"
+    echo ""
+    echo -e "  ${YELLOW}3.${NC} 🔄 ${BOLD}Mise à Jour${NC} (si déjà installé en mode Git)"
+    echo "     └─ Télécharge les dernières nouveautés"
+    echo ""
+    echo -e "  ${BLUE}4.${NC} ⚙️  ${BOLD}Reconfigurer${NC} (changer token, mode, etc.)"
+    echo "     └─ Modifier la configuration existante"
+    echo ""
+    echo -e "  ${RED}5.${NC} ❌ ${BOLD}Quitter${NC}"
+    echo ""
+    echo "================================================"
+    echo ""
+
+    local choice
+    choice=$(ask_input "Votre choix [1-5]" "1")
+
+    case $choice in
+        1) install_offline ;;
+        2) install_git ;;
+        3) update_git ;;
+        4) reconfigure ;;
+        5)
+            clear_screen
+            echo "👋 À bientôt !"
+            sleep 1
+            exit 0
+            ;;
+        *)
+            echo -e "${RED}Choix invalide.${NC}"
+            sleep 1
+            show_menu
+            ;;
+    esac
+
+    # Retour au menu
+    show_menu
+}
+
+# ============================================
+# POINT D'ENTRÉE
+# ============================================
+
+# Trap Ctrl+C
+trap 'echo ""; echo "👋 Installation annulée."; exit 0' INT
+
+# Lancer le menu
+show_menu
