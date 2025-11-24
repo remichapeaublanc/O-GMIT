@@ -186,12 +186,8 @@ function launch_agent() {
         chmod +x "$launch_script"
 
         # Lancer dans un nouveau Terminal (beta testing)
-        osascript <<EOF
-tell application "Terminal"
-    do script "clear && printf '\\033]0;O-GMIT Agent\\007' && cd '$agent_dir' && ./start_agent.sh; echo ''; echo '⚠️  Agent arrêté.'; echo 'Fermeture automatique dans 3 secondes...'; sleep 3; exit"
-    activate
-end tell
-EOF
+        osascript -e "tell application \"Terminal\" to do script \"clear && cd '$agent_dir' && ./start_agent.sh; echo; echo '⚠️  Agent arrêté. Fermeture dans 3s...'; sleep 3; exit\""
+        osascript -e "tell application \"Terminal\" to activate"
 
         sleep 1
         echo -e "${GREEN}✅ Agent démarré dans nouveau Terminal${NC}"
@@ -1125,7 +1121,10 @@ function show_menu() {
         5)
             clear_screen
             echo "👋 À bientôt !"
-            sleep 1
+            echo "Fermeture dans 2 secondes..."
+            sleep 2
+            # Fermer la fenêtre Terminal
+            osascript -e 'tell application "Terminal" to close (every window whose name contains "INSTALLER.command")' 2>/dev/null || exit 0
             exit 0
             ;;
         *)
