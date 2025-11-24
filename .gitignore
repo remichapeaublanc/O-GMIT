@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+env/
+venv/
+*.egg-info/
+dist/
+build/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# VS Code
+.vscode/
+*.code-workspace
+
+# Logs et données sensibles
+*.log
+logs/
+agent/logs/
+server/logs/
+tasks.json
+*.db
+
+# Données de production (ne pas versionner les rushes)
+server/data/
+*.MOV
+*.MP4
+*.mxf
+
+# Secrets
+.env
+*.pem
+*.key
+config_local.json
+installer_config.json
