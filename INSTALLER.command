@@ -468,54 +468,195 @@ function install_git() {
 }
 
 # ============================================
-# OPTION 3 : MISE À JOUR GIT
+# OPTION 3 : MISE À JOUR / MIGRATION
 # ============================================
 
 function update_git() {
     clear_screen
-    echo -e "${BOLD}${BLUE}🔄 Mise à Jour Git${NC}"
+    echo -e "${BOLD}${BLUE}🔄 Mise à Jour / Migration${NC}"
     echo "================================================"
     echo ""
 
-    # Trouver l'installation Git
-    local git_install="$HOME/Documents/O-GMIT/agent"
+    # Trouver l'installation
+    local install_dir=""
 
-    if [[ ! -d "$git_install" ]]; then
-        echo -e "${YELLOW}⚠️ Installation Git introuvable dans : $git_install${NC}"
+    # Chercher dans les endroits communs
+    if [[ -d "$HOME/Documents/O-GMIT" ]]; then
+        install_dir="$HOME/Documents/O-GMIT"
+    fi
+
+    if [[ -z $install_dir ]]; then
+        echo -e "${YELLOW}⚠️ Installation O-GMIT introuvable${NC}"
         echo ""
-        git_install=$(ask_input "Chemin de votre installation O-GMIT/agent" "$git_install")
+        local user_path
+        user_path=$(ask_input "Chemin de votre installation O-GMIT" "$HOME/Documents/O-GMIT")
 
-        if [[ ! -d "$git_install" ]]; then
-            echo -e "${RED}❌ Dossier introuvable : $git_install${NC}"
+        if [[ ! -d "$user_path" ]]; then
+            echo -e "${RED}❌ Dossier introuvable : $user_path${NC}"
             press_enter
             return 1
         fi
+        install_dir="$user_path"
     fi
 
-    cd "$git_install"
-
-    # Vérifier que c'est un repo Git
-    if [[ ! -d ".git" ]] && [[ ! -d "../.git" ]]; then
-        echo -e "${RED}❌ Ce n'est pas une installation Git !${NC}"
-        echo ""
-        echo "Cette option est uniquement pour les installations via Git (Option 2)."
-        echo "Si vous avez installé via ZIP (Option 1), utilisez l'Option 2 pour migrer."
-        press_enter
-        return 1
-    fi
-
-    # Exécuter update.sh
-    echo -e "${CYAN}🔄 Lancement du script de mise à jour...${NC}"
+    echo -e "${GREEN}✅ Installation trouvée : $install_dir${NC}"
     echo ""
 
-    if [[ -f "update.sh" ]]; then
+    # Détecter le type d'installation
+    cd "$install_dir"
+
+    if [[ -d ".git" ]]; then
+        # Installation Git
+        echo -e "${CYAN}📌 Type : Installation Git${NC}"
+        echo ""
+
+        if [[ ! -f "agent/update.sh" ]]; then
+            echo -e "${RED}❌ Script update.sh introuvable dans agent/${NC}"
+            echo ""
+            echo "Installation Git incomplète. Réinstallez via Option 2."
+            press_enter
+            return 1
+        fi
+
+        cd agent
         chmod +x update.sh
         ./update.sh
+        press_enter
     else
-        echo -e "${RED}❌ Script update.sh introuvable${NC}"
+        # Installation ZIP
+        echo -e "${YELLOW}📌 Type : Installation Offline (ZIP)${NC}"
+        echo ""
+        echo "Cette installation ne supporte pas les mises à jour automatiques."
+        echo ""
+        echo -e "${BOLD}Options disponibles :${NC}"
+        echo "  1. Rester en ZIP (mettre à jour manuellement)"
+        echo "  2. Migrer vers Git (mises à jour automatiques)"
+        echo ""
+
+        local choice
+        choice=$(ask_input "Votre choix [1-2]" "2")
+
+        if [[ $choice == "2" ]]; then
+            migrate_zip_to_git "$install_dir"
+        else
+            echo ""
+            echo -e "${CYAN}Pour mettre à jour manuellement :${NC}"
+            echo "  1. Téléchargez le nouveau ZIP"
+            echo "  2. Sauvegardez : cp .env ~/.env.backup"
+            echo "  3. Décompressez le nouveau ZIP"
+            echo "  4. Restaurez : cp ~/.env.backup .env"
+            press_enter
+        fi
+    fi
+}
+
+# Fonction de migration ZIP → Git
+function migrate_zip_to_git() {
+    local old_dir=$1
+
+    clear_screen
+    echo -e "${BOLD}${BLUE}🔀 Migration ZIP → Git${NC}"
+    echo "================================================"
+    echo ""
+
+    # Vérifier Git
+    if ! check_git_installed; then
         press_enter
         return 1
     fi
+
+    echo "Cette migration va :"
+    echo "  ✅ Sauvegarder votre configuration (.env)"
+    echo "  ✅ Cloner le repo GitHub dans un nouveau dossier"
+    echo "  ✅ Restaurer votre configuration"
+    echo "  ✅ (Optionnel) Supprimer l'ancien dossier"
+    echo ""
+
+    if ! ask_yes_no "Continuer la migration ?"; then
+        press_enter
+        return 0
+    fi
+
+    # Sauvegarder .env
+    local env_backup=""
+    if [[ -f "$old_dir/.env" ]]; then
+        env_backup=$(mktemp)
+        cp "$old_dir/.env" "$env_backup"
+        echo -e "${GREEN}✅ Configuration sauvegardée${NC}"
+    else
+        echo -e "${YELLOW}⚠️ Aucune configuration .env trouvée${NC}"
+    fi
+
+    # Nouveau dossier
+    echo ""
+    local new_dir="$HOME/Documents/O-GMIT"
+    echo -e "${CYAN}Nouveau dossier Git : $new_dir${NC}"
+    if ! ask_yes_no "Utiliser ce dossier ?"; then
+        new_dir=$(ask_input "Chemin du nouveau dossier" "$new_dir")
+    fi
+
+    # Vérifier si existe
+    if [[ -d "$new_dir" ]]; then
+        echo -e "${YELLOW}⚠️ Le dossier existe déjà : $new_dir${NC}"
+        if ! ask_yes_no "Supprimer et réinstaller ?"; then
+            press_enter
+            return 1
+        fi
+        rm -rf "$new_dir"
+    fi
+
+    # Cloner
+    echo ""
+    echo -e "${CYAN}📥 Clone depuis GitHub...${NC}"
+    git clone "$GITHUB_REPO" "$new_dir"
+
+    if [[ $? -ne 0 ]]; then
+        echo -e "${RED}❌ Erreur lors du clone${NC}"
+        press_enter
+        return 1
+    fi
+
+    # Installer dépendances
+    cd "$new_dir/agent"
+
+    echo ""
+    echo -e "${CYAN}🛠️  Installation dépendances...${NC}"
+    python3 -m venv venv
+    source venv/bin/activate
+    pip install --upgrade pip --quiet
+    pip install -r requirements.txt --quiet
+
+    # Restaurer .env
+    if [[ -n $env_backup ]] && [[ -f $env_backup ]]; then
+        cp "$env_backup" ".env"
+        rm "$env_backup"
+        echo -e "${GREEN}✅ Configuration restaurée${NC}"
+    fi
+
+    # Créer raccourci
+    create_desktop_shortcut "$(pwd)"
+
+    echo ""
+    echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${GREEN}✅ Migration ZIP → Git terminée !${NC}"
+    echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo "Nouvelle installation : $new_dir/agent"
+    echo ""
+
+    # Proposer supprimer ancien
+    if ask_yes_no "Supprimer l'ancien dossier ZIP ($old_dir) ?"; then
+        rm -rf "$old_dir"
+        echo -e "${GREEN}✅ Ancien dossier supprimé${NC}"
+    else
+        echo -e "${YELLOW}ℹ️  Ancien dossier conservé${NC}"
+    fi
+
+    echo ""
+    echo -e "${BOLD}Pour les mises à jour futures :${NC}"
+    echo "  cd $new_dir/agent"
+    echo "  ./update.sh"
+    echo ""
 
     press_enter
 }
@@ -595,8 +736,8 @@ function show_menu() {
     echo -e "  ${CYAN}2.${NC} 🔧 ${BOLD}Installation Git${NC} (Avancé)"
     echo "     └─ Mises à jour automatiques via GitHub"
     echo ""
-    echo -e "  ${YELLOW}3.${NC} 🔄 ${BOLD}Mise à Jour${NC} (si déjà installé en mode Git)"
-    echo "     └─ Télécharge les dernières nouveautés"
+    echo -e "  ${YELLOW}3.${NC} 🔄 ${BOLD}Mettre à Jour / Migrer${NC}"
+    echo "     └─ Mise à jour Git OU Migration ZIP → Git"
     echo ""
     echo -e "  ${BLUE}4.${NC} ⚙️  ${BOLD}Reconfigurer${NC} (changer token, mode, etc.)"
     echo "     └─ Modifier la configuration existante"
