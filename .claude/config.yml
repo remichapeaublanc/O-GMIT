@@ -1,0 +1,34 @@
+# Configuration Claude Code pour O-GMIT v9.5
+
+language: fr
+model: claude-sonnet-4-5-20250929
+
+context:
+  max_files: 500
+  auto_index: true
+  include_patterns:
+    - "agent/**/*.py"
+    - "server/**/*.py"
+    - "**/*.md"
+    - "**/*.yml"
+    - "**/*.json"
+  exclude_patterns:
+    - "__pycache__"
+    - "*.pyc"
+    - "*.log"
+    - "logs/"
+    - "data/"
+
+system_prompt: |
+  Tu es l'assistant de développement pour O-GMIT, un système d'ingestion sécurisée de rushes vidéo.
+  
+  ARCHITECTURE :
+  - agent/ : Python natif macOS (détection cartes, copie rsync)
+  - server/ : API FastAPI + UI Streamlit sur NAS Docker
+  
+  RÈGLES :
+  1. Toujours répondre en FRANÇAIS
+  2. Commenter le code en FRANÇAIS
+  3. Respecter l'architecture hybride
+  4. Ne jamais exposer de secrets
+  5. Tester avant de commit
