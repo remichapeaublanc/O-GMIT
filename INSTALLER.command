@@ -168,19 +168,31 @@ function launch_agent() {
 
     # Trouver le script de lancement
     local launch_script=""
+    local agent_dir=""
+
     if [[ -f "$agent_path/start_agent.sh" ]]; then
         launch_script="$agent_path/start_agent.sh"
+        agent_dir="$agent_path"
     elif [[ -f "$agent_path/agent/start_agent.sh" ]]; then
         launch_script="$agent_path/agent/start_agent.sh"
+        agent_dir="$agent_path/agent"
     fi
 
     if [[ -n "$launch_script" ]]; then
         chmod +x "$launch_script"
-        cd "$(dirname "$launch_script")"
-        nohup "$launch_script" > /dev/null 2>&1 &
-        sleep 2
-        echo -e "${GREEN}✅ Agent démarré en arrière-plan${NC}"
-        echo "Vérifiez les logs : $agent_path/agent.log"
+
+        # Lancer dans un nouveau Terminal (beta testing)
+        osascript <<EOF
+tell application "Terminal"
+    do script "cd '$agent_dir' && ./start_agent.sh; echo ''; echo '⚠️  Agent arrêté. Fermez cette fenêtre ou relancez avec ./start_agent.sh'; exec bash"
+    activate
+end tell
+EOF
+
+        sleep 1
+        echo -e "${GREEN}✅ Agent démarré dans nouveau Terminal${NC}"
+        echo ""
+        echo "Pour arrêter l'agent : Fermez la fenêtre Terminal ou Cmd+Q"
     else
         echo -e "${YELLOW}⚠️ Script de lancement introuvable${NC}"
         echo "Vous pouvez lancer manuellement depuis le raccourci Bureau."
