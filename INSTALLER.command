@@ -421,7 +421,7 @@ function install_offline() {
     local cached_path=$(load_last_path)
     local default_path="${cached_path:-$HOME/Documents/O-GMIT}"
 
-    echo -e "${CYAN}Dossier d'installation : $default_path${NC}"
+    echo -e "${CYAN}Dossier d'installation ZIP : $default_path${NC}"
     local install_base
     if ! ask_yes_no "Utiliser ce dossier ?"; then
         install_base=$(ask_input "Chemin d'installation" "$default_path")
@@ -544,9 +544,9 @@ function install_git() {
 
     # Demander où installer (avec cache)
     local cached_path=$(load_last_path)
-    local default_path="${cached_path:-$HOME/Documents/O-GMIT}"
+    local default_path="${cached_path:-$HOME/Documents/O-GMIT-GitHub}"
 
-    echo -e "${CYAN}Dossier d'installation : $default_path${NC}"
+    echo -e "${CYAN}Dossier d'installation Git : $default_path${NC}"
     local install_base
     if ! ask_yes_no "Utiliser ce dossier ?"; then
         install_base=$(ask_input "Chemin d'installation" "$default_path")
@@ -756,22 +756,30 @@ function migrate_zip_to_git() {
         return 0
     fi
 
-    # Sauvegarder .env
+    # Sauvegarder .env (chercher dans plusieurs emplacements)
     local env_backup=""
-    if [[ -f "$old_dir/.env" ]]; then
+    if [[ -f "$old_dir/agent/.env" ]]; then
+        env_backup=$(mktemp)
+        cp "$old_dir/agent/.env" "$env_backup"
+        echo -e "${GREEN}✅ Configuration sauvegardée (agent/.env)${NC}"
+    elif [[ -f "$old_dir/.env" ]]; then
         env_backup=$(mktemp)
         cp "$old_dir/.env" "$env_backup"
-        echo -e "${GREEN}✅ Configuration sauvegardée${NC}"
+        echo -e "${GREEN}✅ Configuration sauvegardée (.env)${NC}"
     else
         echo -e "${YELLOW}⚠️ Aucune configuration .env trouvée${NC}"
+        echo "  (Recherché dans : $old_dir/agent/.env et $old_dir/.env)"
     fi
 
-    # Nouveau dossier
+    # Nouveau dossier - proposer old_dir + suffixe "-GitHub"
     echo ""
-    local new_dir="$HOME/Documents/O-GMIT"
-    echo -e "${CYAN}Nouveau dossier Git : $new_dir${NC}"
+    local default_new_dir="${old_dir}-GitHub"
+    echo -e "${CYAN}Nouveau dossier Git : $default_new_dir${NC}"
+    local new_dir
     if ! ask_yes_no "Utiliser ce dossier ?"; then
-        new_dir=$(ask_input "Chemin du nouveau dossier" "$new_dir")
+        new_dir=$(ask_input "Chemin du nouveau dossier" "$default_new_dir")
+    else
+        new_dir=$default_new_dir
     fi
 
     # Vérifier que ce n'est pas le même dossier
@@ -784,9 +792,15 @@ function migrate_zip_to_git() {
         echo "Le nouveau (Git) doit être différent."
         echo ""
         echo "Suggestions :"
-        echo "  • $HOME/Documents/O-GMIT-Git"
-        echo "  • $HOME/Desktop/O-GMIT"
+        echo "  • ${old_dir}-GitHub"
+        echo "  • $HOME/Documents/O-GMIT-GitHub"
         echo ""
+        press_enter
+        return 1
+    fi
+
+    # Valider le chemin (pas dans installer)
+    if ! validate_install_path "$new_dir"; then
         press_enter
         return 1
     fi
