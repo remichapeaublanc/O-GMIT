@@ -198,9 +198,23 @@ def main():
             print(f"{YELLOW}👉 Veuillez monter le disque manuellement.{RESET}")
             nas_mount = ask_input("Chemin complet du dossier", CONF['smb_path'])
 
-    # 4. GÉNÉRATION .ENV
+    # 4. TOKEN API
+    print("\n🔐 Configuration du Token API")
+    print(f"{YELLOW}Votre token personnel vous a été fourni par l'administrateur.{RESET}")
+    print(f"{YELLOW}Exemple : beta_testeurX_xxxxxxxxxxxxx{RESET}")
+
+    api_token = ""
+    while not api_token:
+        api_token = ask_input("Entrez votre token API").strip()
+        if not api_token:
+            print(f"{RED}❌ Le token ne peut pas être vide.{RESET}")
+
+    print(f"{GREEN}✅ Token configuré.{RESET}")
+
+    # 5. GÉNÉRATION .ENV
     env_content = f"""LOG_LEVEL=INFO
 API_BASE_URL={final_api_url}
+API_TOKEN={api_token}
 API_TIMEOUT=20
 AGENT_ID={agent_id}
 NAS_LOCAL_MOUNT={nas_mount}
@@ -214,7 +228,7 @@ LOG_TO_FILE=TRUE
     except Exception as e:
         print(f"{RED}Erreur écriture : {e}{RESET}")
 
-    # 5. FINALISATION
+    # 6. FINALISATION
     create_desktop_shortcut(os.getcwd())
     print(f"\n{GREEN}🎉 TERMINÉ !{RESET}")
 
