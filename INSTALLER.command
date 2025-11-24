@@ -542,9 +542,14 @@ function install_git() {
     echo "================================================"
     echo ""
 
-    # Demander où installer (avec cache)
+    # Demander où installer (cache seulement si contient -GitHub)
     local cached_path=$(load_last_path)
-    local default_path="${cached_path:-$HOME/Documents/O-GMIT-GitHub}"
+    local default_path="$HOME/Documents/O-GMIT-GitHub"
+
+    # Utiliser cache seulement s'il contient déjà -GitHub (sinon c'est un chemin ZIP)
+    if [[ -n "$cached_path" ]] && [[ "$cached_path" == *"-GitHub"* ]]; then
+        default_path="$cached_path"
+    fi
 
     echo -e "${CYAN}Dossier d'installation Git : $default_path${NC}"
     local install_base
@@ -569,6 +574,9 @@ function install_git() {
         fi
         rm -rf "$install_base"
     fi
+
+    # Aller dans un dossier sûr avant de cloner (évite "Operation not permitted")
+    cd "$HOME"
 
     # Cloner
     echo ""
@@ -819,6 +827,10 @@ function migrate_zip_to_git() {
     # Cloner dans un dossier temporaire d'abord (sécurité)
     echo ""
     echo -e "${CYAN}📥 Clone depuis GitHub (dossier temporaire)...${NC}"
+
+    # Aller dans un dossier sûr avant de cloner
+    cd "$HOME"
+
     local temp_dir=$(mktemp -d)
     git clone "$GITHUB_REPO" "$temp_dir"
 
