@@ -11,7 +11,7 @@ echo "======================================"
 echo ""
 
 # Vérifier qu'on est dans un repo Git
-if [ ! -d ".git" ]; then
+if [ ! -d ".git" ] && [ ! -d "../.git" ]; then
     echo "❌ ERREUR: Ce n'est pas un dépôt Git!"
     echo ""
     echo "💡 Si vous avez installé depuis le ZIP:"
@@ -19,11 +19,24 @@ if [ ! -d ".git" ]; then
     exit 1
 fi
 
+# Si on est dans agent/, remonter au niveau du repo
+IN_AGENT_DIR=false
+if [ -d "../.git" ] && [ ! -d ".git" ]; then
+    echo "📁 Détection: dossier agent/ → remontée au repo racine"
+    IN_AGENT_DIR=true
+    cd ..
+fi
+
 # Sauvegarder le fichier .env (contient le token)
-if [ -f ".env" ]; then
+ENV_PATH=".env"
+if [ "$IN_AGENT_DIR" = true ]; then
+    ENV_PATH="agent/.env"
+fi
+
+if [ -f "$ENV_PATH" ]; then
     echo "💾 Sauvegarde de votre configuration (.env)..."
-    cp .env .env.backup
-    echo "   ✅ .env sauvegardé dans .env.backup"
+    cp "$ENV_PATH" "${ENV_PATH}.backup"
+    echo "   ✅ .env sauvegardé dans ${ENV_PATH}.backup"
 fi
 
 # Vérifier les modifications locales
@@ -92,26 +105,34 @@ echo "   $CURRENT_VERSION → $NEW_VERSION"
 echo ""
 
 # Restaurer le .env
-if [ -f ".env.backup" ]; then
+if [ -f "${ENV_PATH}.backup" ]; then
     echo "♻️  Restauration de votre configuration..."
-    cp .env.backup .env
-    rm .env.backup
+    cp "${ENV_PATH}.backup" "$ENV_PATH"
+    rm "${ENV_PATH}.backup"
     echo "   ✅ .env restauré"
 fi
 
+# Définir les chemins selon où on est
+REQUIREMENTS_PATH="requirements.txt"
+VENV_PATH="venv"
+if [ "$IN_AGENT_DIR" = true ]; then
+    REQUIREMENTS_PATH="agent/requirements.txt"
+    VENV_PATH="agent/venv"
+fi
+
 # Vérifier si requirements.txt a changé
-if git diff HEAD@{1} HEAD --name-only | grep -q "requirements.txt"; then
+if git diff HEAD@{1} HEAD --name-only | grep -q "$REQUIREMENTS_PATH"; then
     echo ""
     echo "📦 Les dépendances ont changé!"
     echo "   Mise à jour de l'environnement Python..."
 
-    if [ -d "venv" ]; then
-        source venv/bin/activate
-        pip install -r requirements.txt --quiet
+    if [ -d "$VENV_PATH" ]; then
+        source "$VENV_PATH/bin/activate"
+        pip install -r "$REQUIREMENTS_PATH" --quiet
         echo "   ✅ Dépendances mises à jour"
     else
         echo "   ⚠️  venv introuvable, installez manuellement:"
-        echo "      pip install -r requirements.txt"
+        echo "      pip install -r $REQUIREMENTS_PATH"
     fi
 fi
 
