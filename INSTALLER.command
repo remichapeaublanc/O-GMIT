@@ -64,6 +64,10 @@ function ask_input() {
 
     read -p "$prompt$d_text: " -r
     [[ -z $REPLY ]] && REPLY=$default
+
+    # Expanser le tilde ~ en chemin absolu
+    REPLY="${REPLY/#\~/$HOME}"
+
     echo "$REPLY"
 }
 
@@ -770,26 +774,56 @@ function migrate_zip_to_git() {
         new_dir=$(ask_input "Chemin du nouveau dossier" "$new_dir")
     fi
 
-    # Vérifier si existe
+    # Vérifier que ce n'est pas le même dossier
+    if [[ "$old_dir" == "$new_dir" ]]; then
+        echo ""
+        echo -e "${RED}❌ ERREUR : Impossible de migrer vers le même dossier !${NC}"
+        echo ""
+        echo "La migration nécessite un nouveau dossier distinct."
+        echo "L'ancien (ZIP) : $old_dir"
+        echo "Le nouveau (Git) doit être différent."
+        echo ""
+        echo "Suggestions :"
+        echo "  • $HOME/Documents/O-GMIT-Git"
+        echo "  • $HOME/Desktop/O-GMIT"
+        echo ""
+        press_enter
+        return 1
+    fi
+
+    # Vérifier si le nouveau dossier existe
+    local need_cleanup=false
     if [[ -d "$new_dir" ]]; then
         echo -e "${YELLOW}⚠️ Le dossier existe déjà : $new_dir${NC}"
         if ! ask_yes_no "Supprimer et réinstaller ?"; then
             press_enter
             return 1
         fi
-        rm -rf "$new_dir"
+        need_cleanup=true
     fi
 
-    # Cloner
+    # Cloner dans un dossier temporaire d'abord (sécurité)
     echo ""
-    echo -e "${CYAN}📥 Clone depuis GitHub...${NC}"
-    git clone "$GITHUB_REPO" "$new_dir"
+    echo -e "${CYAN}📥 Clone depuis GitHub (dossier temporaire)...${NC}"
+    local temp_dir=$(mktemp -d)
+    git clone "$GITHUB_REPO" "$temp_dir"
 
     if [[ $? -ne 0 ]]; then
         echo -e "${RED}❌ Erreur lors du clone${NC}"
+        echo ""
+        echo "L'ancien dossier est intact (rien n'a été supprimé)."
+        rm -rf "$temp_dir"
         press_enter
         return 1
     fi
+
+    # Clone réussi, maintenant on peut nettoyer et déplacer
+    if [[ $need_cleanup == true ]]; then
+        rm -rf "$new_dir"
+    fi
+
+    echo -e "${CYAN}📦 Déplacement vers destination finale...${NC}"
+    mv "$temp_dir" "$new_dir"
 
     # Installer dépendances
     cd "$new_dir/agent"
