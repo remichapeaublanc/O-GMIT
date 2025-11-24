@@ -188,7 +188,7 @@ function launch_agent() {
         # Lancer dans un nouveau Terminal (beta testing)
         osascript <<EOF
 tell application "Terminal"
-    do script "cd '$agent_dir' && ./start_agent.sh; echo ''; echo '⚠️  Agent arrêté. Fermez cette fenêtre ou relancez avec ./start_agent.sh'; exec bash"
+    do script "clear && printf '\\033]0;O-GMIT Agent\\007' && cd '$agent_dir' && ./start_agent.sh; echo ''; echo '⚠️  Agent arrêté.'; echo 'Fermeture automatique dans 3 secondes...'; sleep 3; exit"
     activate
 end tell
 EOF
@@ -196,7 +196,8 @@ EOF
         sleep 1
         echo -e "${GREEN}✅ Agent démarré dans nouveau Terminal${NC}"
         echo ""
-        echo "Pour arrêter l'agent : Fermez la fenêtre Terminal ou Cmd+Q"
+        echo "Terminal propre avec titre 'O-GMIT Agent'"
+        echo "Pour arrêter : Cmd+Q ou Ctrl+C (fenêtre se ferme auto)"
     else
         echo -e "${YELLOW}⚠️ Script de lancement introuvable${NC}"
         echo "Vous pouvez lancer manuellement depuis le raccourci Bureau."
