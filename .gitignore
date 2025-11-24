@@ -32,9 +32,23 @@ server/data/
 *.MP4
 *.mxf
 
-# Secrets
+# Secrets (CRITIQUE - Beta Testing v9.0)
 .env
 *.pem
 *.key
 config_local.json
 installer_config.json
+
+# Tokens API (v9.0 Beta) - NE JAMAIS COMMITER
+**/tokens.yaml
+**/TOKENS_DISTRIBUTION.md
+api_keys.txt
+credentials.json
+
+# Packages offline (trop lourds)
+packages/*.whl
+packages/*.tar.gz
+
+# Releases ZIP
+*.zip
+!docs/**/*.zip

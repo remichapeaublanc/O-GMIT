@@ -7,15 +7,32 @@ logger = logging.getLogger(__name__)
 
 API_URL = os.environ.get("API_BASE_URL", "http://localhost:9000")
 AGENT_ID = os.environ.get("AGENT_ID", "unknown_agent")
+API_TOKEN = os.environ.get("API_TOKEN", "")
 TIMEOUT = float(os.environ.get("API_TIMEOUT", "10"))
 
 
 def _post(endpoint: str, payload: dict) -> Optional[dict]:
+    """
+    Envoi POST avec authentification via header X-API-Token
+    """
     url = f"{API_URL}{endpoint}"
+    headers = {}
+
+    # Ajouter le token si configuré (v9.0 Beta Auth)
+    if API_TOKEN:
+        headers["X-API-Token"] = API_TOKEN
+
     try:
-        response = requests.post(url, json=payload, timeout=TIMEOUT + 5)
+        response = requests.post(url, json=payload, headers=headers, timeout=TIMEOUT + 5)
         response.raise_for_status()
         return response.json()
+    except requests.exceptions.HTTPError as e:
+        if e.response.status_code == 401:
+            logger.error(f"❌ ERREUR AUTHENTIFICATION: Token API invalide ou manquant!")
+            logger.error(f"   Vérifiez la variable API_TOKEN dans le fichier .env")
+        else:
+            logger.debug(f"Erreur API ({url}) : {e}")
+        return None
     except Exception as e:
         logger.debug(f"Erreur API ({url}) : {e}")
         return None
@@ -46,8 +63,17 @@ def update_job_status(job_id: str, status: str, error: Optional[str] = None, **k
 
 
 def get_state_from_api() -> Optional[dict]:
+    """
+    Récupère l'état global depuis l'API (endpoint public)
+    Note: /api/state est public donc pas besoin de token,
+    mais on l'envoie quand même pour cohérence (serveur l'ignore)
+    """
     try:
-        response = requests.get(f"{API_URL}/api/state", timeout=TIMEOUT)
+        headers = {}
+        if API_TOKEN:
+            headers["X-API-Token"] = API_TOKEN
+
+        response = requests.get(f"{API_URL}/api/state", headers=headers, timeout=TIMEOUT)
         if response.status_code == 200:
             return response.json()
     except:
