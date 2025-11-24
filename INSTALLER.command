@@ -19,6 +19,8 @@ NC='\033[0m'
 GITHUB_REPO="https://github.com/remichapeaublanc/O-GMIT.git"
 AGENT_DIR="."  # Installation Offline : fichiers à la racine
 CONFIG_FILE="installer_config.json"
+CACHE_FILE="$HOME/.ogmit_installer_cache"
+INSTALLER_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Variables globales
 API_TOKEN=""
@@ -95,6 +97,94 @@ function check_server_connection() {
 
 function get_volumes() {
     ls /Volumes 2>/dev/null | grep -v "^Macintosh HD" | grep -v "^\." || true
+}
+
+function save_last_path() {
+    local path=$1
+    echo "$path" > "$CACHE_FILE"
+}
+
+function load_last_path() {
+    if [[ -f "$CACHE_FILE" ]]; then
+        cat "$CACHE_FILE"
+    fi
+}
+
+function validate_install_path() {
+    local target_path=$1
+    local target_abs=$(cd "$target_path" 2>/dev/null && pwd || echo "$target_path")
+
+    # Interdire installation dans le dossier de l'installer
+    if [[ "$target_abs" == "$INSTALLER_DIR" ]]; then
+        echo -e "${RED}❌ ERREUR : Installation dans le dossier de l'installer interdite !${NC}"
+        echo ""
+        echo "Le dossier de l'installer est réservé :"
+        echo "  $INSTALLER_DIR"
+        echo ""
+        echo "L'installation doit se faire dans un dossier séparé."
+        echo "Suggestions :"
+        echo "  • ~/Documents/O-GMIT"
+        echo "  • ~/Desktop/O-GMIT"
+        echo ""
+        return 1
+    fi
+    return 0
+}
+
+function mount_smb_volume() {
+    local host=$1
+    local volume="O-GMIT_Data"
+
+    echo -e "${CYAN}🔗 Tentative de montage SMB...${NC}"
+    echo "  Adresse : smb://$host/$volume"
+    echo ""
+
+    # Ouvrir le Finder pour montage
+    open "smb://$host/$volume" 2>/dev/null
+
+    echo "Une fenêtre Finder s'est ouverte pour le montage."
+    echo "Veuillez entrer les identifiants si demandé :"
+    echo "  • Utilisateur : ogmit_agent"
+    echo "  • Mot de passe : [demandez au responsable]"
+    echo ""
+
+    read -p "Appuyez sur Entrée une fois le volume monté..."
+
+    # Vérifier si le volume est maintenant monté
+    if echo "$(get_volumes)" | grep -q "$volume"; then
+        echo -e "${GREEN}✅ Volume '$volume' monté avec succès${NC}"
+        return 0
+    else
+        echo -e "${YELLOW}⚠️ Volume toujours non détecté${NC}"
+        return 1
+    fi
+}
+
+function launch_agent() {
+    local agent_path=$1
+
+    echo ""
+    echo -e "${CYAN}🚀 Lancement de l'agent...${NC}"
+
+    # Trouver le script de lancement
+    local launch_script=""
+    if [[ -f "$agent_path/start_agent.sh" ]]; then
+        launch_script="$agent_path/start_agent.sh"
+    elif [[ -f "$agent_path/agent/start_agent.sh" ]]; then
+        launch_script="$agent_path/agent/start_agent.sh"
+    fi
+
+    if [[ -n "$launch_script" ]]; then
+        chmod +x "$launch_script"
+        cd "$(dirname "$launch_script")"
+        nohup "$launch_script" > /dev/null 2>&1 &
+        sleep 2
+        echo -e "${GREEN}✅ Agent démarré en arrière-plan${NC}"
+        echo "Vérifiez les logs : $agent_path/agent.log"
+    else
+        echo -e "${YELLOW}⚠️ Script de lancement introuvable${NC}"
+        echo "Vous pouvez lancer manuellement depuis le raccourci Bureau."
+    fi
 }
 
 function create_desktop_shortcut() {
@@ -221,19 +311,39 @@ function collect_common_info() {
     else
         echo -e "${YELLOW}⚠️ Volume '$target_volume' non trouvé${NC}"
         echo ""
-        echo "Veuillez monter le volume manuellement :"
-        echo "  1. Finder → Cmd+K"
-        echo "  2. Adresse : smb://192.168.1.200 (ou smb://nas-wwp pour VPN)"
-        echo "  3. Volume : O-GMIT_Data"
-        echo ""
-        press_enter
 
-        if echo "$(get_volumes)" | grep -q "$target_volume"; then
-            NAS_LOCAL_MOUNT="/Volumes/$target_volume"
-            echo -e "${GREEN}✅ Volume monté${NC}"
+        # Proposer montage automatique
+        if ask_yes_no "Voulez-vous monter le volume automatiquement ?"; then
+            # Déterminer l'adresse selon le mode de connexion
+            local nas_host
+            if [[ "$MODE_CONNEXION" == "1" ]]; then
+                nas_host="nas-wwp.local"  # Réseau local
+            else
+                nas_host="nas-wwp"  # VPN Tailscale
+            fi
+
+            if mount_smb_volume "$nas_host"; then
+                NAS_LOCAL_MOUNT="/Volumes/$target_volume"
+            else
+                echo ""
+                echo "Montage automatique échoué."
+                NAS_LOCAL_MOUNT=$(ask_input "Chemin du volume (manuel)" "/Volumes/$target_volume")
+            fi
         else
-            echo -e "${YELLOW}Volume toujours introuvable. Configuration manuelle...${NC}"
-            NAS_LOCAL_MOUNT=$(ask_input "Chemin du volume" "/Volumes/$target_volume")
+            echo ""
+            echo "Montage manuel requis :"
+            echo "  1. Finder → Cmd+K"
+            echo "  2. Adresse : smb://nas-wwp.local (LAN) ou smb://nas-wwp (VPN)"
+            echo "  3. Volume : O-GMIT_Data"
+            echo ""
+            press_enter
+
+            if echo "$(get_volumes)" | grep -q "$target_volume"; then
+                NAS_LOCAL_MOUNT="/Volumes/$target_volume"
+                echo -e "${GREEN}✅ Volume monté${NC}"
+            else
+                NAS_LOCAL_MOUNT=$(ask_input "Chemin du volume" "/Volumes/$target_volume")
+            fi
         fi
     fi
     echo ""
@@ -284,18 +394,56 @@ function install_offline() {
     echo "================================================"
     echo ""
 
-    # Vérifier que les fichiers nécessaires existent
-    if [[ ! -f "requirements.txt" ]] || [[ ! -d "src" ]]; then
-        echo -e "${RED}❌ Fichiers O-GMIT introuvables !${NC}"
-        echo "Assurez-vous d'exécuter ce script depuis le dossier O-GMIT_Installer."
+    # Vérifier que les fichiers nécessaires existent dans le dossier installer
+    if [[ ! -f "$INSTALLER_DIR/requirements.txt" ]] || [[ ! -d "$INSTALLER_DIR/src" ]]; then
+        echo -e "${RED}❌ Fichiers O-GMIT introuvables dans le dossier installer !${NC}"
         press_enter
         return 1
     fi
 
-    # Si AGENT_DIR n'est pas ".", aller dans ce dossier
-    if [[ "$AGENT_DIR" != "." ]]; then
-        cd "$AGENT_DIR"
+    # Demander où installer (avec cache)
+    local cached_path=$(load_last_path)
+    local default_path="${cached_path:-$HOME/Documents/O-GMIT}"
+
+    echo -e "${CYAN}Dossier d'installation : $default_path${NC}"
+    local install_base
+    if ! ask_yes_no "Utiliser ce dossier ?"; then
+        install_base=$(ask_input "Chemin d'installation" "$default_path")
+    else
+        install_base=$default_path
     fi
+
+    # Valider le chemin (pas dans installer)
+    if ! validate_install_path "$install_base"; then
+        press_enter
+        return 1
+    fi
+
+    # Vérifier si existe déjà
+    if [[ -d "$install_base" ]]; then
+        echo -e "${YELLOW}⚠️ Le dossier existe déjà : $install_base${NC}"
+        if ! ask_yes_no "Supprimer et réinstaller ?"; then
+            press_enter
+            return 1
+        fi
+        rm -rf "$install_base"
+    fi
+
+    # Créer dossier et sous-dossier agent/
+    echo ""
+    echo -e "${CYAN}📁 Création structure...${NC}"
+    mkdir -p "$install_base/agent"
+
+    # Copier fichiers depuis installer vers installation
+    echo -e "${CYAN}📋 Copie des fichiers...${NC}"
+    cp -r "$INSTALLER_DIR/src" "$install_base/agent/"
+    cp "$INSTALLER_DIR/requirements.txt" "$install_base/agent/"
+    cp "$INSTALLER_DIR/setup_wizard.py" "$install_base/agent/"
+    cp "$INSTALLER_DIR/start_agent.sh" "$install_base/agent/"
+    [[ -f "$INSTALLER_DIR/.env.template" ]] && cp "$INSTALLER_DIR/.env.template" "$install_base/agent/"
+
+    # Aller dans le dossier d'installation
+    cd "$install_base/agent"
 
     # 1. Créer venv
     echo -e "${CYAN}🛠️  Création environnement Python...${NC}"
@@ -306,28 +454,18 @@ function install_offline() {
     echo -e "${CYAN}📦 Installation dépendances...${NC}"
     pip install --upgrade pip --quiet
 
-    # Chercher packages/ au bon endroit
-    local packages_dir
-    if [[ "$AGENT_DIR" == "." ]] && [[ -d "packages" ]]; then
-        packages_dir="packages"
-    elif [[ -d "../packages" ]]; then
-        packages_dir="../packages"
+    # Utiliser packages/ du dossier installer
+    if [[ -d "$INSTALLER_DIR/packages" ]]; then
+        echo -e "${GREEN}💎 Mode OFFLINE - packages inclus${NC}"
+        pip install --no-index --find-links="$INSTALLER_DIR/packages" -r requirements.txt --quiet
     else
-        packages_dir=""
-    fi
-
-    if [[ -n "$packages_dir" ]]; then
-        echo -e "${GREEN}💎 Mode OFFLINE détecté${NC}"
-        pip install --no-index --find-links="$packages_dir" -r requirements.txt --quiet
-    else
-        echo -e "${YELLOW}☁️  Mode ONLINE (packages/ absent)${NC}"
+        echo -e "${YELLOW}☁️  Mode ONLINE - téléchargement depuis PyPI${NC}"
         pip install -r requirements.txt --quiet
     fi
 
     if [[ $? -ne 0 ]]; then
         echo -e "${RED}❌ Erreur installation dépendances${NC}"
         press_enter
-        cd ..
         return 1
     fi
 
@@ -337,23 +475,24 @@ function install_offline() {
 
     # 4. Créer raccourci
     echo -e "${CYAN}🔗 Création raccourci Bureau...${NC}"
-    local install_path="$(pwd)"
-    create_desktop_shortcut "$install_path"
+    create_desktop_shortcut "$(pwd)"
 
-    # Retourner au dossier d'origine si on avait changé
-    if [[ "$AGENT_DIR" != "." ]]; then
-        cd ..
-    fi
+    # Sauvegarder le chemin d'installation
+    save_last_path "$install_base"
 
     echo ""
     echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo -e "${GREEN}🎉 Installation Offline terminée !${NC}"
     echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
-    echo "Installation : $install_path"
+    echo "Installation : $install_base/agent"
     echo ""
-    echo "Pour démarrer l'agent :"
-    echo "  → Double-cliquez sur 'LANCER_OGMIT.command' (Bureau)"
+
+    # Lancer l'agent automatiquement
+    launch_agent "$install_base"
+
+    echo ""
+    echo "Raccourci Bureau : LANCER_OGMIT.command"
     echo ""
     press_enter
 }
@@ -387,11 +526,22 @@ function install_git() {
     echo "================================================"
     echo ""
 
-    # Demander où installer
-    local install_base="$HOME/Documents/O-GMIT"
-    echo -e "${CYAN}Dossier d'installation : $install_base${NC}"
-    if ! ask_yes_no "Continuer ?"; then
-        install_base=$(ask_input "Chemin d'installation" "$install_base")
+    # Demander où installer (avec cache)
+    local cached_path=$(load_last_path)
+    local default_path="${cached_path:-$HOME/Documents/O-GMIT}"
+
+    echo -e "${CYAN}Dossier d'installation : $default_path${NC}"
+    local install_base
+    if ! ask_yes_no "Utiliser ce dossier ?"; then
+        install_base=$(ask_input "Chemin d'installation" "$default_path")
+    else
+        install_base=$default_path
+    fi
+
+    # Valider le chemin (pas dans installer)
+    if ! validate_install_path "$install_base"; then
+        press_enter
+        return 1
     fi
 
     # Vérifier si existe déjà
@@ -450,6 +600,9 @@ function install_git() {
     echo -e "${CYAN}🔗 Création raccourci Bureau...${NC}"
     create_desktop_shortcut "$(pwd)"
 
+    # Sauvegarder le chemin d'installation
+    save_last_path "$install_base"
+
     echo ""
     echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo -e "${GREEN}🎉 Installation Git terminée !${NC}"
@@ -457,8 +610,12 @@ function install_git() {
     echo ""
     echo "Installation : $install_base/agent"
     echo ""
-    echo "Pour démarrer l'agent :"
-    echo "  → Double-cliquez sur 'LANCER_OGMIT.command' (Bureau)"
+
+    # Lancer l'agent automatiquement
+    launch_agent "$install_base"
+
+    echo ""
+    echo "Raccourci Bureau : LANCER_OGMIT.command"
     echo ""
     echo "Pour les mises à jour futures :"
     echo "  cd $install_base/agent"
@@ -521,6 +678,12 @@ function update_git() {
         cd agent
         chmod +x update.sh
         ./update.sh
+
+        # Sauvegarder chemin et lancer agent
+        save_last_path "$install_dir"
+        echo ""
+        launch_agent "$install_dir"
+
         press_enter
     else
         # Installation ZIP
@@ -636,6 +799,9 @@ function migrate_zip_to_git() {
     # Créer raccourci
     create_desktop_shortcut "$(pwd)"
 
+    # Sauvegarder le chemin d'installation
+    save_last_path "$new_dir"
+
     echo ""
     echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo -e "${GREEN}✅ Migration ZIP → Git terminée !${NC}"
@@ -651,6 +817,10 @@ function migrate_zip_to_git() {
     else
         echo -e "${YELLOW}ℹ️  Ancien dossier conservé${NC}"
     fi
+
+    # Lancer l'agent automatiquement
+    echo ""
+    launch_agent "$new_dir"
 
     echo ""
     echo -e "${BOLD}Pour les mises à jour futures :${NC}"
@@ -671,11 +841,14 @@ function reconfigure() {
     echo "================================================"
     echo ""
 
-    # Trouver l'installation
+    # Trouver l'installation (avec cache)
+    local cached_path=$(load_last_path)
     local agent_dir=""
 
     # Chercher dans les endroits communs
-    if [[ -d "$HOME/Documents/O-GMIT/agent" ]]; then
+    if [[ -n "$cached_path" ]] && [[ -d "$cached_path/agent" ]]; then
+        agent_dir="$cached_path/agent"
+    elif [[ -d "$HOME/Documents/O-GMIT/agent" ]]; then
         agent_dir="$HOME/Documents/O-GMIT/agent"
     elif [[ -d "$(pwd)/agent" ]]; then
         agent_dir="$(pwd)/agent"
@@ -695,14 +868,129 @@ function reconfigure() {
     echo -e "${GREEN}✅ Installation trouvée : $agent_dir${NC}"
     echo ""
 
-    # Sauvegarder ancien .env
+    # Lire configuration actuelle si elle existe
+    local current_api_url=""
+    local current_token=""
+    local current_agent_id=""
+    local current_nas_mount=""
+    local current_transfer_mode=""
+
     if [[ -f "$agent_dir/.env" ]]; then
-        echo -e "${CYAN}💾 Sauvegarde ancienne configuration...${NC}"
+        echo -e "${CYAN}📖 Lecture configuration actuelle...${NC}"
+        source "$agent_dir/.env" 2>/dev/null
+        current_api_url="$API_BASE_URL"
+        current_token="$API_TOKEN"
+        current_agent_id="$AGENT_ID"
+        current_nas_mount="$NAS_LOCAL_MOUNT"
+        current_transfer_mode="$TRANSFER_MODE"
+
+        # Sauvegarder
         cp "$agent_dir/.env" "$agent_dir/.env.backup"
+        echo -e "${GREEN}💾 Sauvegarde créée : .env.backup${NC}"
+        echo ""
     fi
 
-    # Collecter nouvelles infos
-    collect_common_info
+    # Configuration item par item
+    clear_screen
+    echo -e "${BOLD}${BLUE}⚙️  Modification de la Configuration${NC}"
+    echo "================================================"
+    echo ""
+    echo "Pour chaque élément, vous pouvez conserver la valeur actuelle"
+    echo "ou entrer une nouvelle valeur."
+    echo ""
+    press_enter
+
+    # 1. API_BASE_URL
+    clear_screen
+    echo -e "${BOLD}1. Adresse du Serveur API${NC}"
+    if [[ -n "$current_api_url" ]]; then
+        echo -e "${CYAN}Actuel : $current_api_url${NC}"
+        if ask_yes_no "Conserver cette valeur ?"; then
+            API_BASE_URL="$current_api_url"
+        else
+            local mode=$(ask_input "Mode connexion [1=Local, 2=VPN]" "1")
+            if [[ $mode == "1" ]]; then
+                local nas_host=$(ask_input "Adresse NAS" "nas-wwp.local")
+                API_BASE_URL="http://${nas_host}:9000"
+            else
+                API_BASE_URL="http://nas-wwp:9000"
+            fi
+        fi
+    else
+        # Pas de valeur actuelle
+        local mode=$(ask_input "Mode connexion [1=Local, 2=VPN]" "1")
+        if [[ $mode == "1" ]]; then
+            local nas_host=$(ask_input "Adresse NAS" "nas-wwp.local")
+            API_BASE_URL="http://${nas_host}:9000"
+        else
+            API_BASE_URL="http://nas-wwp:9000"
+        fi
+    fi
+    echo -e "${GREEN}✅ API URL : $API_BASE_URL${NC}"
+    echo ""
+
+    # 2. API_TOKEN
+    echo -e "${BOLD}2. Token API${NC}"
+    if [[ -n "$current_token" ]]; then
+        local masked_token="${current_token:0:8}...${current_token: -4}"
+        echo -e "${CYAN}Actuel : $masked_token${NC}"
+        if ask_yes_no "Conserver ce token ?"; then
+            API_TOKEN="$current_token"
+        else
+            API_TOKEN=$(ask_input "Nouveau token API")
+        fi
+    else
+        API_TOKEN=$(ask_input "Token API")
+    fi
+    echo -e "${GREEN}✅ Token configuré${NC}"
+    echo ""
+
+    # 3. AGENT_ID
+    echo -e "${BOLD}3. Nom de l'Agent${NC}"
+    if [[ -n "$current_agent_id" ]]; then
+        echo -e "${CYAN}Actuel : $current_agent_id${NC}"
+        if ask_yes_no "Conserver ce nom ?"; then
+            AGENT_ID="$current_agent_id"
+        else
+            AGENT_ID=$(ask_input "Nouveau nom d'agent")
+        fi
+    else
+        local hostname=$(hostname | cut -d'.' -f1)
+        local unique_suffix=$(date +%s | tail -c 5)
+        AGENT_ID=$(ask_input "Nom de l'agent" "${hostname}-${unique_suffix}")
+    fi
+    echo -e "${GREEN}✅ Agent ID : $AGENT_ID${NC}"
+    echo ""
+
+    # 4. NAS_LOCAL_MOUNT
+    echo -e "${BOLD}4. Chemin Volume NAS${NC}"
+    if [[ -n "$current_nas_mount" ]]; then
+        echo -e "${CYAN}Actuel : $current_nas_mount${NC}"
+        if ask_yes_no "Conserver ce chemin ?"; then
+            NAS_LOCAL_MOUNT="$current_nas_mount"
+        else
+            NAS_LOCAL_MOUNT=$(ask_input "Chemin du volume NAS" "/Volumes/O-GMIT_Data")
+        fi
+    else
+        NAS_LOCAL_MOUNT=$(ask_input "Chemin du volume NAS" "/Volumes/O-GMIT_Data")
+    fi
+    echo -e "${GREEN}✅ NAS Mount : $NAS_LOCAL_MOUNT${NC}"
+    echo ""
+
+    # 5. TRANSFER_MODE
+    echo -e "${BOLD}5. Mode de Transfert${NC}"
+    if [[ -n "$current_transfer_mode" ]]; then
+        echo -e "${CYAN}Actuel : $current_transfer_mode${NC}"
+        if ask_yes_no "Conserver ce mode ?"; then
+            TRANSFER_MODE="$current_transfer_mode"
+        else
+            TRANSFER_MODE=$(ask_input "Mode [LOCAL/REMOTE]" "LOCAL")
+        fi
+    else
+        TRANSFER_MODE=$(ask_input "Mode [LOCAL/REMOTE]" "LOCAL")
+    fi
+    echo -e "${GREEN}✅ Transfer Mode : $TRANSFER_MODE${NC}"
+    echo ""
 
     # Écrire nouveau .env
     clear_screen
@@ -714,7 +1002,13 @@ function reconfigure() {
     echo -e "${GREEN}✅ Reconfiguration terminée !${NC}"
     echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
-    echo "Ancienne configuration sauvegardée : .env.backup"
+    echo "Ancienne configuration : .env.backup"
+    echo ""
+
+    # Lancer l'agent automatiquement
+    local install_base=$(dirname "$agent_dir")
+    launch_agent "$install_base"
+
     echo ""
     press_enter
 }
