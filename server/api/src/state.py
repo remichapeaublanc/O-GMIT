@@ -1,0 +1,363 @@
+import os
+import json
+import threading
+import logging
+import time
+import shutil
+import datetime
+from typing import Dict, Any, List, Optional
+
+log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
+logging.basicConfig(level=log_level, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+STATE_FILE = os.environ.get("STATE_FILE_PATH", "/app/data/tasks.json")
+BACKUP_DIR = os.path.join(os.path.dirname(STATE_FILE), "backups")
+
+# RLock pour éviter le Deadlock (Acquis v8.6.2)
+STATE_LOCK = threading.RLock()
+
+_HAS_DONE_BOOT_BACKUP = False
+
+
+# --- THREAD DE BACKUP AUTOMATIQUE 24H (v9.1) ---
+def _backup_loop():
+    """Boucle infinie qui déclenche un backup toutes les 24h."""
+    logger.info("⏰ Démarrage du cycle de Backup Automatique (24h).")
+    while True:
+        # Attente 24h (86400 secondes)
+        time.sleep(86400)
+        trigger_manual_backup("auto_daily")
+
+
+# Lancement du thread au chargement du module
+# Daemon=True pour qu'il se coupe quand l'API s'arrête
+backup_thread = threading.Thread(target=_backup_loop, daemon=True)
+backup_thread.start()
+
+
+# -----------------------------------------------
+
+def _ensure_backup_dir():
+    if not os.path.exists(BACKUP_DIR):
+        try:
+            os.makedirs(BACKUP_DIR)
+        except Exception as e:
+            logger.error(f"Err mkdir backup: {e}")
+
+
+def _perform_backup(label: str = "manual"):
+    if not os.path.exists(STATE_FILE): return
+    _ensure_backup_dir()
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup_filename = f"tasks.{label}.{timestamp}.json"
+    backup_path = os.path.join(BACKUP_DIR, backup_filename)
+    try:
+        shutil.copy2(STATE_FILE, backup_path)
+        logger.info(f"✅ Backup effectué : {backup_filename}")
+    except Exception as e:
+        logger.error(f"❌ Échec du backup ({label}) : {e}")
+
+
+def _read_state() -> dict:
+    global _HAS_DONE_BOOT_BACKUP
+    if not _HAS_DONE_BOOT_BACKUP and os.path.exists(STATE_FILE):
+        with STATE_LOCK:
+            if not _HAS_DONE_BOOT_BACKUP:
+                _ensure_backup_dir()
+                try:
+                    shutil.copy2(STATE_FILE, os.path.join(BACKUP_DIR, "tasks.boot_last.json"))
+                    logger.info("🛡️  Backup de démarrage (Boot) effectué.")
+                except Exception as e:
+                    logger.error(f"Échec backup boot: {e}")
+                _HAS_DONE_BOOT_BACKUP = True
+
+    if not os.path.exists(STATE_FILE):
+        return {"jobs": [], "drives": {}, "heartbeats": {}}
+    try:
+        with open(STATE_FILE, 'r') as f:
+            data = json.load(f)
+            if "heartbeats" not in data: data["heartbeats"] = {}
+            if "drives" not in data: data["drives"] = {}
+            if "jobs" not in data: data["jobs"] = []
+            return data
+    except json.JSONDecodeError:
+        return {"jobs": [], "drives": {}, "heartbeats": {}}
+
+
+def _save_state(state: dict):
+    """
+    Sauvegarde atomique de l'etat avec protection contre la corruption.
+    API-M04: Utilise fsync et validation JSON avant remplacement.
+    """
+    dir_name = os.path.dirname(STATE_FILE)
+    tmp_file = os.path.join(dir_name, "tasks.tmp.json")
+
+    try:
+        # Ecrire dans fichier temporaire avec fsync pour garantir l'ecriture
+        with open(tmp_file, 'w') as f:
+            json.dump(state, f, indent=4)
+            f.flush()
+            os.fsync(f.fileno())  # API-M04: Force ecriture sur disque
+
+        # Verifier que le JSON est valide avant remplacement
+        with open(tmp_file, 'r') as f:
+            json.load(f)  # Leve une exception si JSON invalide
+
+        # Remplacement atomique
+        os.replace(tmp_file, STATE_FILE)
+
+    except json.JSONDecodeError as e:
+        logger.error(f"❌ API-M04: JSON invalide apres ecriture: {e}")
+        # Ne pas remplacer le fichier original si le nouveau est corrompu
+        if os.path.exists(tmp_file):
+            os.remove(tmp_file)
+    except Exception as e:
+        logger.error(f"❌ Erreur sauvegarde state: {e}")
+        # Nettoyer le fichier temporaire en cas d'erreur
+        if os.path.exists(tmp_file):
+            try:
+                os.remove(tmp_file)
+            except OSError:
+                pass
+
+
+# --- Fonctions Publiques ---
+
+def get_full_state() -> dict:
+    with STATE_LOCK: return _read_state()
+
+
+def trigger_manual_backup(label: str = "user_req") -> bool:
+    with STATE_LOCK: _perform_backup(label)
+    return True
+
+
+def archive_old_jobs(hours: int = 24, force_all_success: bool = False) -> int:
+    """
+    Archive les jobs VERIFIED_OK (les déplace vers l'Historique).
+    Si force_all_success=True, ignore le délai de 24h (Clean immédiat).
+    """
+    count = 0
+    now = time.time()
+    limit_seconds = hours * 3600
+
+    with STATE_LOCK:
+        state = _read_state()
+        changed = False
+        for job in state.get("jobs", []):
+            if job.get("archived", False): continue
+
+            status = job.get("status")
+            updated_at = job.get("updated_at", 0)
+
+            if status == "VERIFIED_OK":
+                # Si on force tout OU si c'est vieux
+                if force_all_success or (now - updated_at > limit_seconds):
+                    job["archived"] = True
+                    changed = True
+                    count += 1
+
+        if changed:
+            _save_state(state)
+            logger.info(f"🧹 Nettoyage : {count} jobs archivés (Force={force_all_success}).")
+    return count
+
+
+# --- NOUVEAU v9.7 : Archivage intelligent à double niveau ---
+def archive_specific_job(job_id: str) -> bool:
+    """
+    Gestion intelligente de l'archivage à double niveau :
+    1. Si tâche PAS ENCORE archivée → archived: true (va dans Historique)
+    2. Si tâche DÉJÀ archivée → visible: false (masquée définitivement)
+    """
+    with STATE_LOCK:
+        state = _read_state()
+        for job in state.get("jobs", []):
+            if job.get("id") == job_id:
+                if job.get("archived", False):
+                    # NIVEAU 2 : Déjà archivée → Masquer définitivement
+                    job["visible"] = False
+                    _save_state(state)
+                    logger.info(f"🗑️ Job {job_id} masqué définitivement (visible: false).")
+                else:
+                    # NIVEAU 1 : Pas encore archivée → Archiver
+                    job["archived"] = True
+                    _save_state(state)
+                    logger.info(f"🗑️ Job {job_id} archivé (archived: true).")
+                return True
+    return False
+
+
+def update_agent_drives(agent_id: str, drives: List[Dict[str, Any]]):
+    with STATE_LOCK:
+        state = _read_state()
+        state["drives"][agent_id] = drives
+        state["heartbeats"][agent_id] = time.time()
+        _save_state(state)
+
+
+def add_new_job(job: Dict[str, Any]) -> bool:
+    # Ne pas écraser created_at/updated_at s'ils sont déjà fournis (ex: PWA upload)
+    if "created_at" not in job:
+        job["created_at"] = time.time()
+    if "updated_at" not in job:
+        job["updated_at"] = time.time()
+    job["archived"] = False
+    with STATE_LOCK:
+        state = _read_state()
+        state["jobs"].append(job)
+        _save_state(state)
+    return True
+
+
+def get_job(job_id: str) -> Optional[Dict[str, Any]]:
+    with STATE_LOCK:
+        state = _read_state()
+        for job in state.get("jobs", []):
+            if job.get("id") == job_id: return job
+        return None
+
+
+def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
+    with STATE_LOCK:
+        state = _read_state()
+        job_found = False
+        for job in state.get("jobs", []):
+            if job.get("id") == job_id:
+                # (Logique Anti-Zombie inchangée)
+                current_status = job.get("status")
+                new_status = updates.get("status")
+                if current_status == "CANCELLING" and new_status in ["RUNNING", "PAUSED"]:
+                    updates.pop("status", None)
+                if current_status == "PAUSING" and new_status == "RUNNING":
+                    updates.pop("status", None)
+
+                # STAB-03: Protection contre race condition sur les commandes
+                # Ne pas ecraser une commande si une plus recente existe deja
+                if "command" in updates and updates["command"] is not None:
+                    existing_cmd = job.get("command")
+                    existing_cmd_time = job.get("command_time", 0)
+                    new_cmd_time = time.time()
+
+                    # Si une commande prioritaire existe (CANCEL > autres)
+                    if existing_cmd == "CANCELLING" and updates["command"] != "CANCELLING":
+                        logger.debug(f"STAB-03: Commande {updates['command']} ignoree (CANCELLING en cours)")
+                        updates.pop("command", None)
+                    else:
+                        # Ajouter timestamp de la commande
+                        updates["command_time"] = new_cmd_time
+
+                for key, value in updates.items():
+                    if value is not None: job[key] = value
+                job["updated_at"] = time.time()
+                job_found = True
+
+                # NOUVEAU v9.7 : Auto-archivage des échecs réparés
+                if new_status == "VERIFIED_OK":
+                    signature = job.get("signature")
+                    if signature:
+                        _auto_archive_failed_duplicates(state, job_id, signature, job.get("created_at", 0))
+
+                break
+        if job_found:
+            _save_state(state)
+            return True
+        return False
+
+
+def check_duplicate_signature(signature: str, exclude_job_id: str = None) -> Optional[Dict[str, Any]]:
+    if not signature: return None
+    with STATE_LOCK:
+        state = _read_state()
+        for job in reversed(state.get("jobs", [])):
+            if exclude_job_id and job.get("id") == exclude_job_id: continue
+            if job.get("signature") == signature: return job
+    return None
+
+
+def clean_inactive_agents(timeout_seconds: int = 3600) -> int:
+    """
+    Supprime les agents inactifs du JSON (heartbeat timeout > timeout_seconds).
+    Par défaut: 3600s = 1 heure.
+    Retourne le nombre d'agents nettoyés.
+    """
+    count = 0
+    now = time.time()
+
+    with STATE_LOCK:
+        state = _read_state()
+        heartbeats = state.get("heartbeats", {})
+        drives = state.get("drives", {})
+
+        # Liste des agents à supprimer
+        agents_to_remove = []
+
+        for agent_id, last_seen in heartbeats.items():
+            if (now - last_seen) > timeout_seconds:
+                agents_to_remove.append(agent_id)
+
+        # Suppression des heartbeats et drives
+        for agent_id in agents_to_remove:
+            heartbeats.pop(agent_id, None)
+            drives.pop(agent_id, None)
+            count += 1
+
+        if count > 0:
+            _save_state(state)
+            logger.info(f"🧹 Nettoyage agents : {count} agent(s) inactif(s) supprimé(s) (timeout > {timeout_seconds}s).")
+
+    return count
+
+
+def unarchive_all_jobs() -> int:
+    """
+    FONCTION DE DÉVELOPPEMENT UNIQUEMENT.
+    Remet visible: true sur tous les jobs masqués.
+    Utile pour tester sans modifier le JSON manuellement.
+    Retourne le nombre de jobs rendus visibles.
+    """
+    count = 0
+    with STATE_LOCK:
+        state = _read_state()
+        for job in state.get("jobs", []):
+            if not job.get("visible", True):
+                job["visible"] = True
+                count += 1
+
+        if count > 0:
+            _save_state(state)
+            logger.info(f"🔄 Dé-archivage : {count} job(s) rendu(s) visible(s) (DEV).")
+
+    return count
+
+
+def _auto_archive_failed_duplicates(state: dict, current_job_id: str, signature: str, current_created_at: float):
+    """
+    Archive automatiquement les jobs échoués avec la même signature
+    que le job actuel qui vient de réussir (réparation).
+    Fonction privée appelée uniquement par update_job_status().
+
+    Note v9.7: Cette fonction est côté serveur uniquement.
+    Aucun impact sur le code agent déjà déployé aux beta testeurs.
+    """
+    failed_statuses = {"FAILED", "CORRUPTED", "FAILED_EJECT"}
+    archived_count = 0
+
+    for job in state.get("jobs", []):
+        # Ignorer le job actuel
+        if job.get("id") == current_job_id:
+            continue
+
+        # Vérifier : même signature + status échoué + plus ancien + pas encore archivé
+        if (job.get("signature") == signature and
+            job.get("status") in failed_statuses and
+            job.get("created_at", 0) < current_created_at and
+            not job.get("archived", False)):
+
+            job["archived"] = True
+            archived_count += 1
+            logger.info(f"🗑️ Auto-archivage du job échoué {job.get('id')} (réparé avec succès par {current_job_id})")
+
+    if archived_count > 0:
+        logger.info(f"✅ {archived_count} job(s) échoué(s) auto-archivé(s) suite à réparation réussie")

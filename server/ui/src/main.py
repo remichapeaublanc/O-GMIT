@@ -1,0 +1,1210 @@
+import os
+import streamlit as st
+import requests
+import time
+import math
+import re  # Necessaire pour le parsing vitesse
+from datetime import datetime, date, timedelta
+from typing import Dict, Any, List
+
+# --- Configuration ---
+log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
+API_URL = os.environ.get("API_URL", "http://localhost:9000")
+API_TOKEN = os.environ.get("API_TOKEN", "")  # Token API pour auth (v9.0 Beta)
+STATE_ENDPOINT = f"{API_URL}/api/state"
+CREATE_JOB_ENDPOINT = f"{API_URL}/api/jobs/create"
+CONFIG_LISTS_ENDPOINT = f"{API_URL}/api/config/lists"
+CLIENT_CONFIG_ENDPOINT = f"{API_URL}/api/config/client"
+AGENT_TIMEOUT_SECONDS = 30
+COOKIE_NAME = "ogmit_auth_token"  # UI-M04: Nom du cookie pour authentification
+
+# Headers HTTP avec authentification (utilise session ou env)
+def get_auth_headers():
+    """Retourne les headers avec token API (session ou env)."""
+    # Priorité 1: Token en session (entré par l'utilisateur)
+    if "auth_token" in st.session_state and st.session_state.auth_token:
+        return {"X-API-Token": st.session_state.auth_token}
+    # Priorité 2: Token en variable d'environnement (pour usage local/admin)
+    if API_TOKEN:
+        return {"X-API-Token": API_TOKEN}
+    return {}
+
+
+# --- CHARGEMENT DES LISTES DYNAMIQUES (v10.1) ---
+# Utilise session_state pour éviter les rechargements agressifs
+def fetch_config_lists(force_refresh=False):
+    """Charge les listes de cadreurs et cameras depuis l'API."""
+    cache_key = "config_lists_cache"
+    cache_time_key = "config_lists_time"
+
+    # UI-M03: Verifier si on a un cache valide (2 minutes au lieu de 5)
+    if not force_refresh and cache_key in st.session_state:
+        cache_age = time.time() - st.session_state.get(cache_time_key, 0)
+        if cache_age < 120:  # 2 minutes (reduit de 5 min)
+            return st.session_state[cache_key]
+
+    # Charger depuis l'API
+    try:
+        resp = requests.get(CONFIG_LISTS_ENDPOINT, headers=get_auth_headers(), timeout=2)
+        if resp.status_code == 200:
+            data = resp.json()
+            st.session_state[cache_key] = data
+            st.session_state[cache_time_key] = time.time()
+            return data
+    except:
+        pass
+
+    # Fallback si erreur (et garder l'ancien cache s'il existe)
+    if cache_key in st.session_state:
+        return st.session_state[cache_key]
+
+    return {
+        "operators": ["REMI", "SANDRO", "JAVIER"],
+        "cameras": ["FX3", "FX6", "Ronin4D"],
+        "all_operators": ["REMI", "SANDRO", "JAVIER"],
+        "all_cameras": ["FX3", "FX6", "Ronin4D"],
+        "date_config": {"max_days_past": 14}
+    }
+
+
+def refresh_config_lists():
+    """Force le rechargement des listes ET de l'état complet depuis l'API."""
+    fetch_config_lists(force_refresh=True)
+    # v10.10 - Rafraîchir aussi l'état complet (jobs, drives, heartbeats)
+    api_data = fetch_state()
+    if api_data:
+        st.session_state.job_state = api_data.get("jobs", [])
+        st.session_state.drives = api_data.get("drives", {})
+        st.session_state.heartbeats = api_data.get("heartbeats", {})
+        st.session_state.pwa_clients = api_data.get("pwa_clients", {})
+    st.toast("Interface rafraîchie !", icon="🔄")
+
+
+def logout_user():
+    """Déconnecte l'utilisateur en effaçant le token de session."""
+    st.session_state.auth_verified = False
+    st.session_state.auth_token = ""
+    st.rerun()
+
+
+def fetch_client_config():
+    """Charge la config client (projet par defaut, permissions) depuis l'API."""
+    cache_key = "client_config_cache"
+    cache_time_key = "client_config_time"
+
+    # Vérifier si on a un cache valide (10 minutes)
+    if cache_key in st.session_state:
+        cache_age = time.time() - st.session_state.get(cache_time_key, 0)
+        if cache_age < 600:  # 10 minutes
+            return st.session_state[cache_key]
+
+    # Charger depuis l'API
+    try:
+        resp = requests.get(CLIENT_CONFIG_ENDPOINT, headers=get_auth_headers(), timeout=2)
+        if resp.status_code == 200:
+            data = resp.json()
+            st.session_state[cache_key] = data
+            st.session_state[cache_time_key] = time.time()
+            return data
+    except:
+        pass
+
+    # Fallback
+    return {
+        "project_name": "DEMO-PROJECT",
+        "streamlit_settings": {
+            "allow_project_edit": True,
+            "project_field_style": "disabled"
+        }
+    }
+
+
+st.set_page_config(page_title="O-GMIT Orchestrator", layout="wide", page_icon="🚀")
+
+# Style CSS
+st.markdown("""
+<style>
+    .stExpander > details > summary > span { font-weight: bold; font-size: 1.05em; }
+    .block-container { padding-top: 2rem; }
+    div[data-testid="stHorizontalBlock"] button {
+        height: 2.5rem; padding-top: 0rem; padding-bottom: 0rem;
+    }
+    /* v10.12.3: Bouton primary en vert pastel (moins agressif) */
+    .stButton > button[kind="primary"],
+    button[data-testid="baseButton-primary"] {
+        background-color: #4ade80 !important;
+        border-color: #4ade80 !important;
+        color: #1a1a2e !important;
+    }
+    .stButton > button[kind="primary"]:hover,
+    button[data-testid="baseButton-primary"]:hover {
+        background-color: #22c55e !important;
+        border-color: #22c55e !important;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+
+# ============================================================
+# AUTHENTIFICATION PAR TOKEN (v10.3 Sécurité + Cookie)
+# ============================================================
+
+def verify_dashboard_token(token: str) -> bool:
+    """Vérifie si le token est valide en appelant l'API."""
+    if not token:
+        return False
+    try:
+        resp = requests.get(
+            f"{API_URL}/api/state",
+            headers={"X-API-Token": token},
+            timeout=3
+        )
+        return resp.status_code == 200
+    except:
+        return False
+
+
+def get_session_token() -> str:
+    """Retourne le token stocké en session, ou le token env si configuré."""
+    # Priorité 1: Token en session (entré par l'utilisateur)
+    if "auth_token" in st.session_state and st.session_state.auth_token:
+        return st.session_state.auth_token
+    # Priorité 2: Token en variable d'environnement (pour usage local/admin)
+    if API_TOKEN:
+        return API_TOKEN
+    return ""
+
+
+def inject_cookie_reader():
+    """
+    Injecte du JavaScript pour lire le cookie et le passer en query param.
+    Workaround car Streamlit ne peut pas lire les cookies côté serveur.
+    """
+    js_code = f"""
+    <script>
+        (function() {{
+            // Vérifier si on a déjà le token en query param
+            const urlParams = new URLSearchParams(window.location.search);
+            if (urlParams.has('_token')) {{
+                return; // Déjà présent, ne rien faire
+            }}
+
+            // Lire le cookie
+            const cookies = document.cookie.split(';');
+            let token = null;
+            for (let cookie of cookies) {{
+                const [name, value] = cookie.trim().split('=');
+                if (name === '{COOKIE_NAME}') {{
+                    token = decodeURIComponent(value);
+                    break;
+                }}
+            }}
+
+            // Si cookie trouvé, rediriger avec le token en query param
+            if (token && token.length > 0) {{
+                const url = new URL(window.location.href);
+                url.searchParams.set('_token', token);
+                window.location.replace(url.toString());
+            }}
+        }})();
+    </script>
+    """
+    st.components.v1.html(js_code, height=0)
+
+
+def clear_token_from_url():
+    """Nettoie le token de l'URL après lecture (sécurité)."""
+    js_code = """
+    <script>
+        (function() {
+            const url = new URL(window.location.href);
+            if (url.searchParams.has('_token')) {
+                url.searchParams.delete('_token');
+                window.history.replaceState({}, document.title, url.toString());
+            }
+        })();
+    </script>
+    """
+    st.components.v1.html(js_code, height=0)
+
+
+def show_login_page():
+    """Affiche la page de connexion."""
+    st.title("🔐 O-GMIT Dashboard")
+    st.markdown("---")
+
+    st.markdown("""
+    ### Accès sécurisé
+    Entrez votre token API pour accéder au dashboard.
+    """)
+
+    with st.form("login_form"):
+        token_input = st.text_input(
+            "Token API",
+            type="password",
+            placeholder="beta_votrenom_xxxxxxxxxxxx",
+            help="Token fourni par l'administrateur"
+        )
+        submit = st.form_submit_button("🔓 Se connecter", use_container_width=True)
+
+        if submit:
+            if verify_dashboard_token(token_input):
+                st.session_state.auth_token = token_input
+                st.session_state.auth_verified = True
+                st.rerun()
+            else:
+                st.error("❌ Token invalide ou serveur inaccessible")
+
+    st.markdown("---")
+    st.caption("O-GMIT Orchestrator v10.3 • Accès réservé aux utilisateurs autorisés")
+
+
+# Vérification de l'authentification
+if "auth_verified" not in st.session_state:
+    st.session_state.auth_verified = False
+
+# Priorité 1: Si token en env (usage local), auto-valider
+if API_TOKEN and not st.session_state.auth_verified:
+    if verify_dashboard_token(API_TOKEN):
+        st.session_state.auth_verified = True
+        st.session_state.auth_token = API_TOKEN
+
+# Si pas authentifié, afficher la page de login
+if not st.session_state.auth_verified:
+    show_login_page()
+    st.stop()
+
+
+# ============================================================
+# DASHBOARD PRINCIPAL (après authentification)
+# ============================================================
+
+# --- 1. INITIALISATION DU SSOT ---
+if 'job_state' not in st.session_state:
+    st.session_state.job_state = []
+if 'drives' not in st.session_state:
+    st.session_state.drives = {}
+if 'heartbeats' not in st.session_state:
+    st.session_state.heartbeats = {}
+if 'pwa_clients' not in st.session_state:
+    st.session_state.pwa_clients = {}  # v10.2 - Clients PWA actifs
+if 'hidden_jobs' not in st.session_state:
+    st.session_state.hidden_jobs = set()
+# UI-M01: Limiter la taille de hidden_jobs pour eviter les fuites memoire
+if len(st.session_state.hidden_jobs) > 1000:
+    # Garder seulement les 500 derniers (approximatif car set n'est pas ordonne)
+    st.session_state.hidden_jobs = set(list(st.session_state.hidden_jobs)[-500:])
+if 'pending_archive_job_id' not in st.session_state:
+    st.session_state.pending_archive_job_id = None
+if 'last_known_drives' not in st.session_state:
+    st.session_state.last_known_drives = set()
+# UI-M02: Tracking des actions en attente pour eviter race condition avec refresh
+if 'pending_actions' not in st.session_state:
+    st.session_state.pending_actions = {}  # {job_id: {"action": "PAUSE", "timestamp": time.time()}}
+
+
+# --- UTILITAIRES ---
+
+def parse_speed_to_mb(speed_str):
+    if not speed_str or speed_str == "N/A": return 0.0
+    try:
+        s = speed_str.upper().replace("/S", "").strip()
+        if "KB" in s: return float(re.findall(r"[\d\.]+", s)[0]) / 1024
+        if "MB" in s: return float(re.findall(r"[\d\.]+", s)[0])
+        if "GB" in s: return float(re.findall(r"[\d\.]+", s)[0]) * 1024
+        return 0.0
+    except:
+        return 0.0
+
+
+def format_speed_fr(speed_str):
+    if not speed_str or speed_str == "N/A": return "N/A"
+    return speed_str.replace("MB/s", " Mo/s").replace("GB/s", " Go/s").replace("KB/s", " Ko/s")
+
+
+def format_eta(eta_str):
+    if not eta_str or eta_str == "N/A" or eta_str == "Calcul...":
+        return "", eta_str
+
+    try:
+        parts = list(map(int, eta_str.split(':')))
+        total_seconds = 0
+
+        # Calcul distinct selon le format reçu de Rsync
+        if len(parts) == 3:  # Format H:M:S
+            total_seconds = parts[0] * 3600 + parts[1] * 60 + parts[2]
+        elif len(parts) == 2:  # Format M:S
+            total_seconds = parts[0] * 60 + parts[1]
+
+        # Calcul pour le format Compact (Arrondi supérieur en minutes)
+        total_minutes = math.ceil(total_seconds / 60)
+        hours = math.floor(total_minutes / 60)
+
+        if hours > 0:
+            compact = f"[~{hours} h]"
+        else:
+            compact = f"[~{total_minutes} m]"
+
+        # Format Verbose
+        if len(parts) == 3:
+            verbose = f"{parts[0]} h {parts[1]} min {parts[2]} s"
+        else:
+            verbose = f"{parts[0]} min {parts[1]} s"
+
+        return compact, verbose
+
+    except:
+        return "", eta_str
+
+
+def format_section_stats(jobs, section_name="Aujourd'hui"):
+    """
+    Génère un résumé intelligent textuel pour une section.
+    N'affiche que les compteurs > 0.
+
+    Ex: "1 en cours, 5 réussies, 1 en erreur, dont 3 archivées" pour Aujourd'hui
+        "10 réussies, 2 en erreur, dont 4 d'aujourd'hui" pour Historique
+    """
+    if not jobs:
+        return "0"
+
+    # v10.12.3: Comptage des tâches en cours (RUNNING, PAUSED, VERIFYING, etc.)
+    running_statuses = {'RUNNING', 'PAUSED', 'PAUSING', 'RESUMING', 'VERIFYING_SERVER', 'PENDING', 'DISCONNECTED'}
+    running_count = len([j for j in jobs if j.get('status') in running_statuses])
+    success_count = len([j for j in jobs if j.get('status') == 'VERIFIED_OK'])
+    error_statuses = {'FAILED', 'CORRUPTED', 'FAILED_EJECT', 'CANCELLED'}
+    error_count = len([j for j in jobs if j.get('status') in error_statuses])
+
+    parts = []
+
+    # v10.12.3: En cours (en premier pour visibilité)
+    if running_count > 0:
+        parts.append(f"{running_count} en cours")
+
+    # Succès
+    if success_count > 0:
+        parts.append(f"{success_count} réussie" + ("s" if success_count > 1 else ""))
+
+    # Erreurs
+    if error_count > 0:
+        parts.append(f"{error_count} en erreur")
+
+    # Pour "Aujourd'hui" : nombre d'archivées
+    if section_name == "Aujourd'hui":
+        archived_count = len([j for j in jobs if j.get('archived', False)])
+        if archived_count > 0:
+            parts.append(f"dont {archived_count} archivée" + ("s" if archived_count > 1 else ""))
+
+    # Pour "Historique" : nombre d'aujourd'hui
+    elif section_name == "Historique":
+        today_str = date.today().strftime("%Y-%m-%d")
+        today_count = len([j for j in jobs if
+            str(j.get('created_at', '')).startswith(today_str) or
+            (isinstance(j.get('created_at'), (int, float)) and
+             datetime.fromtimestamp(j['created_at']).strftime("%Y-%m-%d") == today_str)])
+        if today_count > 0:
+            parts.append(f"dont {today_count} d'aujourd'hui")
+
+    return ", ".join(parts) if parts else f"{len(jobs)}"
+
+
+# --- FONCTIONS HUMANISATION DEBUG ---
+def humanize_timestamp(ts):
+    """Convertit un timestamp float en chaîne lisible."""
+    if isinstance(ts, (int, float)) and ts > 0:
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+    return ts
+
+
+def prepare_human_debug_view(state_heartbeats, state_drives, state_jobs):
+    """Crée une copie des données formatée pour la lecture humaine."""
+    debug_view = {}
+
+    # 1. Heartbeats (Triés par date décroissante)
+    if state_heartbeats:
+        sorted_hb = sorted(state_heartbeats.items(), key=lambda item: item[1], reverse=True)
+        debug_view["heartbeats"] = {k: humanize_timestamp(v) for k, v in sorted_hb}
+
+    # 2. Drives
+    if state_drives:
+        debug_view["drives"] = state_drives
+
+    # 3. Jobs (Triés par date décroissante : le plus récent en haut)
+    if state_jobs:
+        jobs_human = []
+        # CORRECTIF v10.8 : On trie explicitement au lieu d'inverser aveuglément
+        # On s'assure d'avoir les plus récents (timestamp le plus grand) en premier
+        sorted_jobs = sorted(state_jobs, key=lambda x: x.get('created_at', 0), reverse=True)
+
+        for job in sorted_jobs:
+            job_copy = job.copy()
+            for field in ['created_at', 'updated_at']:
+                if field in job_copy:
+                    job_copy[field] = humanize_timestamp(job_copy[field])
+            jobs_human.append(job_copy)
+        debug_view["jobs"] = jobs_human
+
+    return debug_view
+
+
+# --- DETECTION DISQUES ---
+def check_for_new_drives(api_drives):
+    if not api_drives: return
+
+    current_set = set()
+    drive_names = {}
+
+    for agent_id, drives_list in api_drives.items():
+        for d in drives_list:
+            unique_id = f"{agent_id}|{d['mountpoint']}"
+            current_set.add(unique_id)
+            drive_names[unique_id] = d['name']
+
+    previous_set = st.session_state.last_known_drives
+    new_drives = current_set - previous_set
+
+    for unique_id in new_drives:
+        if previous_set:
+            name = drive_names.get(unique_id, "Inconnu")
+            agent = unique_id.split('|')[0]
+            st.toast(f"💾 Nouvelle carte détectée : **{name}** sur {agent}", icon="🔔")
+
+    st.session_state.last_known_drives = current_set
+
+
+# --- FONCTIONS API ---
+
+# UI-M05: Compteur de tentatives echouees pour afficher un warning
+if 'api_failure_count' not in st.session_state:
+    st.session_state.api_failure_count = 0
+if 'api_last_success' not in st.session_state:
+    st.session_state.api_last_success = None
+
+
+def fetch_state():
+    """
+    UI-M05: Fetch avec retry automatique et tracking des echecs.
+    """
+    import time as time_module
+
+    max_retries = 2
+    retry_delay = 0.5  # secondes
+
+    for attempt in range(max_retries + 1):
+        try:
+            resp = requests.get(STATE_ENDPOINT, headers=get_auth_headers(), timeout=2)
+            if resp.status_code == 200:
+                # Succes: reset le compteur d'echecs
+                st.session_state.api_failure_count = 0
+                st.session_state.api_last_success = time_module.time()
+                return resp.json()
+        except requests.exceptions.Timeout:
+            if attempt < max_retries:
+                time_module.sleep(retry_delay)
+                continue
+        except requests.exceptions.ConnectionError:
+            if attempt < max_retries:
+                time_module.sleep(retry_delay)
+                continue
+        except Exception:
+            pass
+
+    # Echec apres tous les retries
+    st.session_state.api_failure_count += 1
+    return None
+
+
+def send_action(job_id, status):
+    try:
+        requests.post(f"{API_URL}/api/jobs/update/{job_id}", json={"status": status}, headers=get_auth_headers(), timeout=1)
+    except:
+        pass
+
+
+def send_archive(job_id):
+    try:
+        requests.post(f"{API_URL}/api/admin/archive/{job_id}", headers=get_auth_headers(), timeout=1)
+    except:
+        pass
+
+
+def send_create(payload):
+    try:
+        requests.post(CREATE_JOB_ENDPOINT, json=payload, headers=get_auth_headers(), timeout=1)
+    except:
+        pass
+
+
+def send_clean():
+    try:
+        requests.post(f"{API_URL}/api/admin/clean?force_all=true", headers=get_auth_headers(), timeout=1)
+    except:
+        pass
+
+
+def send_backup():
+    try:
+        requests.post(f"{API_URL}/api/admin/backup", headers=get_auth_headers(), timeout=1)
+    except:
+        pass
+
+
+def send_clean_agents():
+    try:
+        requests.post(f"{API_URL}/api/admin/clean_agents", headers=get_auth_headers(), timeout=1)
+    except:
+        pass
+
+
+def send_unarchive():
+    try:
+        requests.post(f"{API_URL}/api/admin/unarchive", headers=get_auth_headers(), timeout=1)
+    except:
+        pass
+
+
+def add_official_entry(entry_type: str, name: str) -> bool:
+    """
+    Ajoute un cadreur ou une camera à la liste OFFICIELLE.
+    Utilisé par l'interface Streamlit (agent local macOS).
+
+    Args:
+        entry_type: "operators" ou "cameras"
+        name: Nom à ajouter
+
+    Returns:
+        True si ajouté avec succès
+    """
+    try:
+        resp = requests.post(
+            f"{API_URL}/api/config/{entry_type}",
+            json={"name": name, "official": True},  # official=True pour liste officielle
+            headers=get_auth_headers(),
+            timeout=2
+        )
+        return resp.status_code == 200
+    except:
+        return False
+
+
+# --- LOGIQUE DE SYNCHRONISATION ---
+def sync_state_with_api(api_data):
+    if not api_data: return
+    import time as time_module
+
+    jobs = api_data.get("jobs", [])
+
+    # UI-M02: Preserver l'etat des actions en attente pendant le refresh
+    # et nettoyer les actions expir\u00e9es (plus de 10 secondes)
+    current_time = time_module.time()
+    expired_actions = []
+
+    for job_id, action_info in st.session_state.pending_actions.items():
+        if current_time - action_info.get("timestamp", 0) > 10:
+            expired_actions.append(job_id)
+        else:
+            # Conserver l'etat "PENDING..." pour les actions recentes
+            for job in jobs:
+                if job['id'] == job_id:
+                    # Verifier si le serveur a deja applique l'action
+                    server_status = job.get('status', '')
+                    expected_result = _get_expected_status_after_action(action_info.get("action"))
+                    if server_status in expected_result:
+                        # Action confirmee par le serveur, on peut nettoyer
+                        expired_actions.append(job_id)
+                    else:
+                        # Action pas encore confirmee, garder le status "PENDING..."
+                        job['status'] = action_info.get("display_status", "PENDING...")
+                    break
+
+    # Nettoyer les actions expirees ou confirmees
+    for job_id in expired_actions:
+        st.session_state.pending_actions.pop(job_id, None)
+
+    st.session_state.job_state = jobs
+    st.session_state.drives = api_data.get("drives", {})
+    st.session_state.heartbeats = api_data.get("heartbeats", {})
+    st.session_state.pwa_clients = api_data.get("pwa_clients", {})  # v10.2
+    check_for_new_drives(st.session_state.drives)
+
+
+def _get_expected_status_after_action(action):
+    """UI-M02: Retourne les statuts attendus apres une action."""
+    if action == "PAUSE":
+        return {"PAUSED", "PAUSING"}
+    elif action == "RESUME":
+        return {"RUNNING", "TRANSFERRING", "RESUMING"}
+    elif action == "CANCEL":
+        return {"CANCELLED", "CANCELLING"}
+    elif action == "RETRY":
+        return {"RUNNING", "PENDING", "TRANSFERRING"}
+    return set()
+
+
+# --- CALLBACKS ---
+@st.dialog("Confirmation d'archivage")
+def confirm_archive_dialog():
+    """Dialog de confirmation pour archiver une tâche en erreur."""
+    job_id = st.session_state.get("pending_archive_job_id")
+    if not job_id:
+        st.error("Erreur: Aucun job à archiver.")
+        return
+
+    st.warning("⚠️ Avez-vous corrigé ou réparé cette tâche en échec ?")
+    st.caption("L'archivage déplacera cette tâche vers l'Historique.")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("❌ Annuler", use_container_width=True):
+            st.session_state.pending_archive_job_id = None
+            st.rerun()
+    with col2:
+        if st.button("✅ Confirmer l'archivage", use_container_width=True, type="primary"):
+            st.session_state.hidden_jobs.add(job_id)
+            send_archive(job_id)
+            st.session_state.pending_archive_job_id = None
+            st.toast("Tâche archivée.", icon="🗑️")
+            st.rerun()
+
+
+def on_archive_click(job_id):
+    """
+    Gestion intelligente de l'archivage à double niveau :
+    1. Si tâche PAS ENCORE archivée → archived: true (va dans Historique)
+    2. Si tâche DÉJÀ archivée (dans Historique) → visible: false (masquée définitivement)
+
+    Pour les erreurs, demande confirmation avant archivage initial.
+    """
+    # Trouver le job pour vérifier son status et état
+    job = None
+    for j in st.session_state.job_state:
+        if j['id'] == job_id:
+            job = j
+            break
+
+    if not job:
+        st.toast("Erreur: Job introuvable.", icon="❌")
+        return
+
+    is_already_archived = job.get('archived', False)
+    status = job.get('status', '')
+    error_statuses = {"FAILED", "CORRUPTED", "FAILED_EJECT", "CANCELLED"}
+
+    if is_already_archived:
+        # NIVEAU 2 : Déjà dans Historique → Masquer définitivement
+        st.session_state.hidden_jobs.add(job_id)
+        send_archive(job_id)  # Cette fonction va mettre visible: false
+        st.toast("Tâche masquée définitivement.", icon="🗑️")
+    elif status in error_statuses:
+        # NIVEAU 1 : Erreur non archivée → Demander confirmation
+        st.session_state.pending_archive_job_id = job_id
+        confirm_archive_dialog()
+    else:
+        # NIVEAU 1 : Succès non archivé → Archivage direct
+        st.session_state.hidden_jobs.add(job_id)
+        send_archive(job_id)
+        st.toast("Tâche archivée.", icon="🗑️")
+
+
+def on_action_click(job_id, action):
+    # UI-M02: Enregistrer l'action en attente avec timestamp
+    import time as time_module
+    st.session_state.pending_actions[job_id] = {
+        "action": action,
+        "timestamp": time_module.time(),
+        "display_status": "PENDING..."
+    }
+    for j in st.session_state.job_state:
+        if j['id'] == job_id: j['status'] = "PENDING..."
+    send_action(job_id, action)
+    st.toast(f"Ordre envoyé : {action}", icon="📡")
+
+
+def on_clean_click():
+    send_clean()
+    st.toast("Succès masqués.", icon="✨")
+
+
+def on_backup_click():
+    send_backup()
+    st.toast("Snapshot JSON effectué !", icon="💾")
+
+
+def on_clean_agents_click():
+    send_clean_agents()
+    st.toast("Agents inactifs nettoyés !", icon="🧹")
+
+
+def on_unarchive_click():
+    send_unarchive()
+    st.toast("Tâches masquées rendues visibles !", icon="🔄")
+
+
+# --- COMPOSANT LIGNE ---
+def render_job_card(job):
+    job_id = job['id']
+    if job_id in st.session_state.hidden_jobs: return
+    # Note v9.7: Plus de filtrage ici, on laisse les sections gérer l'archivage
+
+    status = job.get('status', 'UNKNOWN')
+    eta_compact, eta_verbose = format_eta(job.get('eta', ''))
+
+    try:
+        t_val = job.get('created_at', '')
+        if isinstance(t_val, (int, float)):
+            t_str = datetime.fromtimestamp(t_val).strftime("%d/%m %H:%M")
+        else:
+            t_str = datetime.fromisoformat(t_val).strftime("%d/%m %H:%M")
+    except:
+        t_str = "??"
+
+    icon = "⏳"
+    if status == "RUNNING":
+        icon = "🔄"
+    elif status == "VERIFIED_OK":
+        icon = "✅"
+    elif status == "DUPLICATE_DETECTED":
+        icon = "⚠️"
+    elif status in ["FAILED", "CORRUPTED", "CANCELLED", "TRANSFER_ERROR", "FAILED_EJECT"]:
+        icon = "❌"
+    elif status in ["EJECTED", "EJECT_REQUESTED"]:
+        icon = "⏏️"
+
+    title = f"{icon} **{job.get('project_name')}** — {job.get('cadreur')}/{job.get('camera')}"
+    title += f" — *{t_str}*"
+    if eta_compact and status == "RUNNING": title += f" {eta_compact}"
+
+    with st.expander(title, expanded=(status not in ["VERIFIED_OK", "EJECTED"])):
+        c1, c2 = st.columns([1, 2])
+
+        with c1:
+            st.write(f"**Agent:** `{job.get('agent_id')}`")
+            st.write(f"**Source:** `{job.get('drive_mountpoint')}`")
+
+            if status == "RUNNING":
+                st.write(f"**Vitesse:** `{format_speed_fr(job.get('speed'))}`")
+
+            elif status == "VERIFIED_OK":
+                # CALCUL DUREE TOTALE
+                duration_str = ""
+                try:
+                    t_start = job.get('created_at')
+                    t_end = job.get('updated_at')
+                    if t_start and t_end and isinstance(t_start, (int, float)) and isinstance(t_end, (int, float)):
+                        duration = t_end - t_start
+                        m, s = divmod(int(duration), 60)
+                        h, m = divmod(m, 60)
+                        if h > 0:
+                            duration_str = f" en {h} h {m} min"
+                        else:
+                            duration_str = f" en {m} min {s} s"
+                except:
+                    pass
+
+                st.write(f"**Intégrité :** ✅ 100% Vérifié (MHL){duration_str}")
+
+        with c2:
+            sc1, sc2 = st.columns([3, 2])
+
+            if status == "VERIFIED_OK":
+                err_msg = job.get('error_message')
+                if err_msg:
+                    sc1.markdown(f"**Statut:** `{status}` <span style='font-size: 0.75em; color: #888;'>📝 {err_msg}</span>", unsafe_allow_html=True)
+                else:
+                    sc1.write(f"**Statut:** `{status}`")
+            else:
+                sc1.write(f"**Statut:** `{status}`")
+
+            with sc2:
+                if status == "RUNNING":
+                    b1, b2 = st.columns(2)
+                    b1.button("⏸️ Pause", key=f"p_{job_id}", on_click=on_action_click, args=(job_id, "PAUSING"))
+                    b2.button("🛑 Stop", key=f"s_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
+                elif status == "PAUSED":
+                    b1, b2 = st.columns(2)
+                    b1.button("▶️ Reprendre", key=f"r_{job_id}", on_click=on_action_click, args=(job_id, "RESUMING"))
+                    b2.button("🛑 Stop", key=f"s2_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
+                elif status == "DISCONNECTED":
+                    # v10.12: PWA déconnectée - pas de boutons car non contrôlable
+                    st.caption("📴 Relancez la PWA pour reprendre")
+                elif status == "DUPLICATE_DETECTED":
+                    b1, b2, b3 = st.columns(3)
+                    b1.button("🔴 Annuler", key=f"dc_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
+                    b2.button("🟠 Nouveau", key=f"dn_{job_id}", on_click=on_action_click, args=(job_id, "FORCE_NEW"))
+                    b3.button("🟢 Réparer", key=f"dr_{job_id}", on_click=on_action_click, args=(job_id, "RESUME"))
+                elif status in ["VERIFIED_OK", "FAILED", "CORRUPTED", "CANCELLED", "EJECTED", "TRANSFER_ERROR", "FAILED_EJECT"]:
+                    _, bin_col = st.columns([3, 1])
+                    bin_col.button("🗑️", key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,))
+
+            if status in ["RUNNING", "PAUSED", "VERIFYING_SERVER", "DISCONNECTED"]:
+                prog = job.get('progress', 0)
+                if status == "VERIFYING_SERVER":
+                    txt = f"🔎 Vérification... {job.get('verification_progress', 0)}%"
+                elif status == "DISCONNECTED":
+                    txt = f"📴 {prog}% — {job.get('speed', 'PWA déconnectée')}"
+                else:
+                    txt = f"🚀 {prog}%"
+                    if eta_verbose: txt += f" — 🏁 {eta_verbose}"
+
+                st.progress(prog / 100, text=txt)
+
+            elif status == "VERIFIED_OK":
+                msg = f"📂 `{job.get('final_path')}`"
+                st.success(msg)
+
+            elif status == "DUPLICATE_DETECTED":
+                st.warning("⚠️ **Cette carte a déjà été copiée !** Choisissez une action ci-dessus.")
+
+            elif status in ["FAILED", "CORRUPTED"]:
+                st.error(job.get('error_message') or "Erreur inconnue")
+
+            elif status == "CANCELLED":
+                # v10.10 - Message adapté pour annulation (pas une erreur)
+                st.warning("Tâche annulée par l'utilisateur")
+
+            elif status == "TRANSFER_ERROR":
+                st.error(job.get('error_message') or "Erreur de transfert")
+
+
+# --- 4. FRAGMENTS ---
+
+@st.fragment(run_every=2.5)
+def sidebar_fragment():
+    current_time = time.time()
+
+    # CORRECTIF v10.8 : Filtrage des agents actifs (Heatbeat < 30s)
+    # On crée une liste de tuples (agent_id, timestamp) pour pouvoir trier
+    active_agents_data = []
+    if 'heartbeats' in st.session_state:
+        for aid, ts in st.session_state.heartbeats.items():
+            if (current_time - ts) < AGENT_TIMEOUT_SECONDS:
+                active_agents_data.append((aid, ts))
+
+    # Tri par heartbeat le plus récent
+    active_agents_data.sort(key=lambda x: x[1], reverse=True)
+
+    # v10.9 - Comptage des clients PWA actifs (timeout 5 min = 300s)
+    PWA_TIMEOUT_SECONDS = 300
+    active_pwa_clients = []
+    if 'pwa_clients' in st.session_state:
+        for client_id, client_info in st.session_state.pwa_clients.items():
+            last_seen = client_info.get('last_seen', 0)
+            if (current_time - last_seen) < PWA_TIMEOUT_SECONDS:
+                active_pwa_clients.append((client_info.get('name', 'Anonyme'), last_seen))
+
+    running_jobs = [j for j in st.session_state.job_state if j['status'] == 'RUNNING']
+    running_jobs_count = len(running_jobs)
+
+    total_speed_mb = sum(parse_speed_to_mb(j.get('speed')) for j in running_jobs)
+
+    st.header("Statut Système")
+    total_agents = len(active_agents_data) + len(active_pwa_clients)
+    if total_agents == 0:
+        st.error("🔴 **Aucun Agent**")
+    else:
+        st.success(f"🟢 **{total_agents} Agent(s)**")
+        # Agents macOS
+        for agent_id, _ in active_agents_data:
+            st.caption(f"• {agent_id}")
+        # Clients PWA (v10.9)
+        for client_name, _ in active_pwa_clients:
+            st.caption(f"• 🌐 {client_name} (Web)")
+
+    st.divider()
+    if running_jobs_count > 0:
+        st.subheader("Activité")
+        st.metric("Transferts", running_jobs_count)
+        st.metric("Débit Total", f"{total_speed_mb:.1f} Mo/s")
+    else:
+        st.info("Aucun transfert actif.")
+
+    st.divider()
+    debug_mode = st.checkbox("🛠️ Mode Débogage", key="debug_mode_enabled")
+
+    if debug_mode:
+        st.write("--- Maintenance ---")
+        if st.button("💾 Snapshot JSON"): on_backup_click()
+        if st.button("🧹 Nettoyer Agents Inactifs"): on_clean_agents_click()
+        if st.button("✨ Masquer Succès"): on_clean_click()
+        if st.button("🔄 Dé-archiver Tâches"): on_unarchive_click()
+
+        st.write("--- Heartbeats ---")
+        st.warning(f"🕒 Server: {current_time}")
+
+        # FILTRAGE : Afficher uniquement les agents avec timeout < 1h (3600s)
+        # Les agents > 1h sont masqués mais restent dans le JSON (nettoyage manuel via bouton)
+        HEARTBEAT_DISPLAY_TIMEOUT = 3600  # 1 heure
+
+        if 'heartbeats' in st.session_state:
+            sorted_hb = sorted(st.session_state.heartbeats.items(), key=lambda x: x[1], reverse=True)
+            displayed_count = 0
+            hidden_count = 0
+
+            for aid, ts in sorted_hb:
+                delta = current_time - ts
+
+                # Filtrage: n'afficher que les agents < 1h de timeout
+                if delta < HEARTBEAT_DISPLAY_TIMEOUT:
+                    icon = "✅" if delta < AGENT_TIMEOUT_SECONDS else "❌"
+                    st.write(f"{icon} **{aid}** : {delta:.1f}s")
+                    displayed_count += 1
+                else:
+                    hidden_count += 1
+
+            # Info sur les agents masqués
+            if hidden_count > 0:
+                st.caption(f"🔕 {hidden_count} agent(s) ancien(s) masqué(s) (> 1h)")
+
+        # --- Clients PWA actifs (v10.2) ---
+        pwa_clients = st.session_state.get('pwa_clients', {})
+        if pwa_clients:
+            st.markdown("---")
+            st.markdown("**🌐 Clients PWA**")
+            for client_id, client_info in pwa_clients.items():
+                # Support nouveau format {last_seen, name} et ancien format (timestamp)
+                if isinstance(client_info, dict):
+                    last_ts = client_info.get("last_seen", 0)
+                    client_name = client_info.get("name", client_id[:8])
+                else:
+                    last_ts = client_info
+                    client_name = client_id[:8]
+                delta = current_time - last_ts
+                st.write(f"✅ **{client_name}** : {delta:.0f}s")
+
+
+@st.fragment(run_every=2.5)
+def dashboard_fragment():
+    api_data = fetch_state()
+    if api_data:
+        sync_state_with_api(api_data)
+    else:
+        # UI-M05: Afficher un message adapté selon le nombre d'echecs
+        failure_count = st.session_state.get('api_failure_count', 0)
+        if failure_count >= 3:
+            st.error("🔌 Connexion API perdue. Tentatives de reconnexion en cours...")
+            st.caption(f"Échecs consécutifs: {failure_count}")
+        else:
+            st.warning("⏳ Connexion au serveur en cours...")
+        # UI-M05: Ne pas return, continuer avec les dernières données connues
+        # pour permettre à l'utilisateur de voir l'état précédent
+        if not st.session_state.job_state:
+            return  # Pas de données du tout, on ne peut rien afficher
+
+    # Bandeau titre avec boutons (toujours visible)
+    title_col, refresh_col, logout_col = st.columns([6, 0.5, 0.5])
+    with title_col:
+        st.subheader("📥 Nouvelle Importation")
+    with refresh_col:
+        if st.button("🔄", help="Rafraîchir l'interface (sans déconnexion)", key="refresh_lists_top"):
+            refresh_config_lists()
+    with logout_col:
+        if st.button("🚪", help="Se déconnecter", key="logout_btn"):
+            logout_user()
+
+    # Formulaire Agent macOS (replié par défaut - usage PWA privilégié)
+    with st.expander("🖥️ Agent macOS (classique)", expanded=False):
+        drive_options_map = {}
+        jobs = st.session_state.job_state
+        busy_drives = {f"{j['agent_id']}|{j['drive_mountpoint']}" for j in jobs if j['status'] in ['RUNNING', 'PAUSED']}
+
+        active_agents_list = [aid for aid, ts in st.session_state.get('heartbeats', {}).items()
+                              if (time.time() - ts) < AGENT_TIMEOUT_SECONDS]
+
+        for aid, dlist in st.session_state.get('drives', {}).items():
+            if aid in active_agents_list:
+                for d in dlist:
+                    if f"{aid}|{d['mountpoint']}" not in busy_drives:
+                        used = d.get('used_gb', 0);
+                        total = d.get('size_gb', 0)
+                        str_used = f"{used:.2f}".replace(".", ",") if used < 1 else f"{used:.0f}"
+                        str_total = f"{total:.2f}".replace(".", ",") if total < 1 else f"{total:.0f}"
+
+                        label = f"[{aid}] 💾 {d['name']} ({str_used}/{str_total} Go)"
+                        drive_options_map[label] = (aid, d['mountpoint'])
+
+        # Charger les listes dynamiques (v10.1) et config client (v10.2)
+        config_lists = fetch_config_lists()
+        client_config = fetch_client_config()
+        # STREAMLIT v10.2 : Afficher uniquement les listes OFFICIELLES (pas les customs)
+        # Les customs sont réservés aux invités via PWA
+        operators_list = config_lists.get("operators", ["REMI", "SANDRO", "JAVIER"])
+        cameras_list = config_lists.get("cameras", ["FX3", "Ronin4D"])
+        max_days_past = config_lists.get("date_config", {}).get("max_days_past", 14)
+
+        # Config projet depuis admin
+        default_project = client_config.get("project_name", "DEMO-PROJECT")
+        streamlit_settings = client_config.get("streamlit_settings", {})
+        allow_project_edit = streamlit_settings.get("allow_project_edit", True)
+
+        # Ajouter option "Autre..." pour saisie libre (ajoutera en liste OFFICIELLE)
+        operators_with_other = operators_list + ["➕ Autre..."]
+        cameras_with_other = cameras_list + ["➕ Autre..."]
+
+        # Calculer la date minimum autorisee
+        today = date.today()
+        min_date = today - timedelta(days=max_days_past)
+
+        # Initialiser les valeurs session_state pour cadreur/camera
+        if "selected_cadreur" not in st.session_state:
+            st.session_state.selected_cadreur = operators_with_other[0] if operators_with_other else ""
+        if "selected_camera" not in st.session_state:
+            st.session_state.selected_camera = cameras_with_other[0] if cameras_with_other else ""
+
+        # Layout en 2 colonnes
+        c1, c2 = st.columns(2)
+
+        # Colonne 1: Source, Projet, Date
+        with c1:
+            src_label = st.selectbox("💾 Source", options=list(drive_options_map.keys()) if drive_options_map else [
+                "⚠️ Aucune carte détectée..."], key="source_select")
+
+            # Champ projet - grisé si non-éditable
+            proj = st.text_input(
+                "📁 Projet",
+                value=default_project,
+                disabled=not allow_project_edit,
+                help="🔒 Configuration admin" if not allow_project_edit else None
+            )
+
+            # Date de tournage (v10.1)
+            shoot_date_input = st.date_input(
+                "📅 Date de tournage",
+                value=today,
+                min_value=min_date,
+                max_value=today,
+                help=f"Date entre {min_date.strftime('%d/%m/%Y')} et aujourd'hui (max {max_days_past} jours)"
+            )
+
+        # Colonne 2: Cadreur, Camera (HORS du form pour re-render dynamique)
+        with c2:
+            # Selectbox Cadreur avec callback
+            cadr_select = st.selectbox(
+                "🎬 Cadreur",
+                operators_with_other,
+                key="selected_cadreur"
+            )
+
+            # Champ texte si "Autre..." sélectionné
+            if st.session_state.selected_cadreur == "➕ Autre...":
+                cadr_custom = st.text_input(
+                    "Nom du cadreur",
+                    key="custom_cadreur_input",
+                    placeholder="NOUVEAU_CADREUR"
+                ).upper().strip()
+                cadr = cadr_custom
+            else:
+                cadr = st.session_state.selected_cadreur
+
+            # Selectbox Camera avec callback
+            cam_select = st.selectbox(
+                "📷 Caméra",
+                cameras_with_other,
+                key="selected_camera"
+            )
+
+            # Champ texte si "Autre..." sélectionné
+            if st.session_state.selected_camera == "➕ Autre...":
+                cam_custom = st.text_input(
+                    "Nom de la caméra",
+                    key="custom_camera_input",
+                    placeholder="NOUVELLE_CAM"
+                ).upper().strip()
+                cam = cam_custom
+            else:
+                cam = st.session_state.selected_camera
+
+        # Bouton d'action pleine largeur
+        if st.button("🚀 Lancer la sauvegarde", use_container_width=True, type="primary"):
+            if src_label and "Attente" not in src_label and "détectée" not in src_label:
+                if src_label in drive_options_map:
+                    if not cadr:
+                        st.error("⚠️ Veuillez entrer un nom de cadreur.")
+                    elif not cam:
+                        st.error("⚠️ Veuillez entrer un nom de caméra.")
+                    else:
+                        # Si c'est un nouveau cadreur (via "Autre..."), l'ajouter à la liste OFFICIELLE
+                        if st.session_state.selected_cadreur == "➕ Autre..." and cadr:
+                            if add_official_entry("operators", cadr):
+                                st.toast(f"✅ Cadreur '{cadr}' ajouté à la liste officielle", icon="👤")
+                                # Forcer le refresh des listes au prochain chargement
+                                if "config_lists_time" in st.session_state:
+                                    st.session_state.config_lists_time = 0
+
+                        # Si c'est une nouvelle caméra (via "Autre..."), l'ajouter à la liste OFFICIELLE
+                        if st.session_state.selected_camera == "➕ Autre..." and cam:
+                            if add_official_entry("cameras", cam):
+                                st.toast(f"✅ Caméra '{cam}' ajoutée à la liste officielle", icon="📷")
+                                if "config_lists_time" in st.session_state:
+                                    st.session_state.config_lists_time = 0
+
+                        agent_id, mount_point = drive_options_map[src_label]
+                        send_create({
+                            "agent_id": agent_id,
+                            "drive_mountpoint": mount_point,
+                            "project_name": proj, "cadreur": cadr, "camera": cam,
+                            "shoot_date": shoot_date_input.strftime("%Y-%m-%d")
+                        })
+                        st.toast("💾 Ordre de copie envoyé !", icon="🚀")
+                else:
+                    st.error("❌ Erreur: Source invalide.")
+            else:
+                st.warning("⚠️ Veuillez sélectionner une source valide.")
+
+    st.divider()
+
+    # FILTRAGE v9.7 : Exclure les jobs masqués définitivement (visible: false)
+    jobs = [j for j in jobs if j.get('visible', True)]
+
+    def get_ts(j):
+        v = j.get('created_at', 0)
+        return v if isinstance(v, (int, float)) else 0
+
+    jobs.sort(key=get_ts, reverse=True)
+
+    today_str = date.today().strftime("%Y-%m-%d")
+
+    # NOUVEAU v9.7 : Séparation Aujourd'hui (non-archivé) et Historique (ancien OU archivé)
+    todays_all = [j for j in jobs if str(j.get('created_at', '')).startswith(today_str) or (
+            isinstance(j.get('created_at'), (int, float)) and datetime.fromtimestamp(j['created_at']).strftime(
+        "%Y-%m-%d") == today_str)]
+
+    # "Aujourd'hui" : Jobs d'aujourd'hui ET non archivés
+    todays = [j for j in todays_all if not j.get('archived', False)]
+
+    # "Historique" : Jobs anciens OU jobs archivés (triés par date décroissante)
+    olds_by_date = [j for j in jobs if j not in todays_all]
+    archived_today = [j for j in todays_all if j.get('archived', False)]
+    historique = olds_by_date + archived_today
+    # Re-trier l'historique par date décroissante (plus récent en premier)
+    historique.sort(key=get_ts, reverse=True)
+
+    stats_today = format_section_stats(todays_all, "Aujourd'hui")
+    st.markdown(f"### 📅 Aujourd'hui <span style='font-size: 0.7em; color: #888;'>({stats_today})</span>", unsafe_allow_html=True)
+    if not todays:
+        st.caption("Aucune activité aujourd'hui.")
+    else:
+        for job in todays: render_job_card(job)
+
+    if historique:
+        stats_historique = format_section_stats(historique, "Historique")
+        with st.expander(f"🗄️ Historique ({stats_historique})", expanded=False):
+            for job in historique: render_job_card(job)
+
+    if st.session_state.get("debug_mode_enabled"):
+        st.divider()
+        with st.expander("🔍 Inspecteur JSON (Structuré)"):
+            debug_view = prepare_human_debug_view(
+                st.session_state.get('heartbeats'),
+                st.session_state.get('drives'),
+                st.session_state.get('job_state')
+            )
+            st.json(debug_view)
+
+
+# --- MAIN EXECUTION ---
+st.title("🚀 O-GMIT Orchestrator")
+
+with st.sidebar:
+    sidebar_fragment()
+
+dashboard_fragment()

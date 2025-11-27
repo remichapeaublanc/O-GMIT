@@ -1,0 +1,81 @@
+version: '3.8'
+
+services:
+  # SERVICE 1: Le "Cerveau" API (FastAPI)
+  api:
+    build:
+      context: ./api
+    container_name: ogmit-api-server
+    restart: unless-stopped
+    ports:
+      - "${API_PORT}:9000"
+    volumes:
+      - ./config:/app/config
+      - ./data:/app/data
+      # Montage du code source pour le Hot-Reload
+      - ./api/src:/app
+      # Montage du fichier tokens (v9.0 Beta Auth)
+      - ./api/tokens.yaml:/app/tokens.yaml:ro
+      # --- MODIFICATION V7.0 (PHASE A1) ---
+      # Montage du volume de données NAS pour vérification ET uploads PWA (v10.0)
+      # Le chemin hote /volume1/O-GMIT_Data est standard sur Synology.
+      # Le chemin conteneur /app/mnt_data sera utilisé par le script de vérification.
+      # NOTE v10.0: Changé de :ro à :rw pour permettre les uploads PWA
+      - /volume1/O-GMIT_Data:/app/mnt_data:rw
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL}
+      - STATE_FILE_PATH=/app/data/tasks.json
+      - CONFIG_FILE_PATH=/app/config/settings.yaml
+      # Variable pour indiquer au code où chercher les fichiers
+      - NAS_ROOT_MOUNT_POINT=/app/mnt_data
+      # Variable pour le dossier temporaire des uploads PWA (v10.0)
+      - UPLOADS_DIR=/app/mnt_data/.uploads_temp
+      - API_TOKEN=${API_TOKEN}
+      - TZ=Europe/Paris
+
+    # Force le DNS (pour le build et l'accès internet)
+    dns: [ "1.1.1.1" ]
+
+    # On ajoute --log-level warning pour uvicorn (accès HTTP)
+    # Mais l'application (Python) gardera son niveau INFO défini par la variable d'env
+    # --timeout-keep-alive 300: garde les connexions ouvertes 5 min pour gros uploads
+    # --limit-concurrency 50: limite les connexions simultanées
+    command: uvicorn main:app --host 0.0.0.0 --port 9000 --reload --log-level warning --timeout-keep-alive 300
+
+  # SERVICE 2: Le "Visage" UI (Streamlit)
+  ui:
+    build:
+      context: ./ui
+    container_name: ogmit-ui-server
+    restart: unless-stopped
+    ports:
+      - "${UI_PORT}:8501"
+    volumes:
+      - ./ui/src:/app
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL}
+      - API_URL=http://api:9000
+      # API_TOKEN retiré volontairement (v10.2 Sécurité)
+      # Force l'authentification manuelle via le formulaire de login
+      - TZ=Europe/Paris
+
+    # Force le DNS
+    dns: [ "1.1.1.1" ]
+
+  # SERVICE 3: PWA Static Files (v10.0)
+  # Sert les fichiers statiques de la PWA (index.html, manifest.json)
+  pwa:
+    image: nginx:alpine
+    container_name: ogmit-pwa-server
+    restart: unless-stopped
+    ports:
+      - "${PWA_PORT:-8080}:80"
+    volumes:
+      - ./ui/pwa:/usr/share/nginx/html:ro
+      - ./ui/pwa/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    environment:
+      - TZ=Europe/Paris
+
+networks:
+  default:
+    driver: bridge
