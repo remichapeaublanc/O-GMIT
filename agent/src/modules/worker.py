@@ -159,9 +159,15 @@ class AsyncRsyncWorker:
         return local_path
 
     def _ui_to_local_path(self, ui_path):
+        # SEC-01: Protection contre path traversal
         if ui_path.startswith("/nas"):
             rel = ui_path[5:]
-            return os.path.join(NAS_LOCAL_MOUNT, rel)
+            # Normaliser et vérifier que le chemin ne sort pas du NAS
+            full_path = os.path.normpath(os.path.join(NAS_LOCAL_MOUNT, rel))
+            if not full_path.startswith(os.path.normpath(NAS_LOCAL_MOUNT)):
+                logger.error(f"⚠️ Path traversal détecté: {ui_path}")
+                raise ValueError(f"Path traversal attempt detected: {ui_path}")
+            return full_path
         return ui_path
 
     def _compute_card_signature(self) -> str:
@@ -182,7 +188,9 @@ class AsyncRsyncWorker:
                             with open(fp, "rb") as file_obj:
                                 hasher.update(file_obj.read(SAMPLE_SIZE))
                             first_file_hash = hasher.hexdigest()
-                    except:
+                    except (OSError, IOError) as e:
+                        # STAB-02: Log l'erreur au lieu de l'ignorer silencieusement
+                        logger.debug(f"Erreur lecture fichier {fp}: {e}")
                         pass
 
             self.total_source_size = total_size
@@ -279,7 +287,9 @@ class AsyncRsyncWorker:
                         buffer.clear()
                 else:
                     buffer.extend(chunk)
-            except:
+            except (asyncio.CancelledError, asyncio.IncompleteReadError, UnicodeDecodeError) as e:
+                # STAB-02: Gerer proprement les erreurs de lecture stream
+                logger.debug(f"Fin lecture stream rsync: {type(e).__name__}")
                 break
 
     async def run(self):
@@ -410,8 +420,9 @@ class AsyncRsyncWorker:
                         logger.error(f"Erreur envoi MHL: {e}")
                     try:
                         os.remove(self.temp_mhl_path)
-                    except:
-                        pass
+                    except OSError as e:
+                        # STAB-02: Log si on ne peut pas supprimer le fichier temp
+                        logger.debug(f"Impossible de supprimer le MHL temporaire: {e}")
 
                 logger.info("Attente ordre final...")
                 while not self.stop_waiting_event.is_set():
@@ -468,33 +479,47 @@ class AsyncRsyncWorker:
     async def pause(self):
         if self.proc and not self.is_paused:
             try:
-                os.killpg(self.pgid, signal.SIGSTOP); self.is_paused = True; await self._report_status("PAUSED",
-                                                                                                       speed="En Pause")
-            except:
-                pass
+                # STAB-02: Verifier que pgid est valide avant d'envoyer le signal
+                if self.pgid is not None:
+                    os.killpg(self.pgid, signal.SIGSTOP)
+                    self.is_paused = True
+                    await self._report_status("PAUSED", speed="En Pause")
+            except (ProcessLookupError, OSError) as e:
+                # STAB-02: Le processus peut avoir termine entre temps
+                logger.debug(f"Impossible de mettre en pause: {e}")
 
     async def resume(self):
         if self.proc and self.is_paused:
             try:
-                os.killpg(self.pgid, signal.SIGCONT); self.is_paused = False; await self._report_status("RUNNING")
-            except:
-                pass
+                # STAB-02: Verifier que pgid est valide avant d'envoyer le signal
+                if self.pgid is not None:
+                    os.killpg(self.pgid, signal.SIGCONT)
+                    self.is_paused = False
+                    await self._report_status("RUNNING")
+            except (ProcessLookupError, OSError) as e:
+                # STAB-02: Le processus peut avoir termine entre temps
+                logger.debug(f"Impossible de reprendre: {e}")
 
     async def stop(self):
         if self.proc:
+            # STAB-02: Verifier pgid avant chaque operation
+            if self.pgid is None:
+                logger.debug("stop() appelé mais pgid est None")
+                return
+
             if self.is_paused:
                 try:
                     os.killpg(self.pgid, signal.SIGCONT)
-                except:
-                    pass
+                except (ProcessLookupError, OSError) as e:
+                    logger.debug(f"Erreur SIGCONT dans stop: {e}")
             try:
                 os.killpg(self.pgid, signal.SIGTERM)
-            except:
-                pass
+            except (ProcessLookupError, OSError) as e:
+                logger.debug(f"Erreur SIGTERM dans stop: {e}")
             try:
                 await asyncio.wait_for(self.proc.wait(), timeout=1.5)
-            except:
+            except asyncio.TimeoutError:
                 try:
                     os.killpg(self.pgid, signal.SIGKILL)
-                except:
-                    pass
+                except (ProcessLookupError, OSError) as e:
+                    logger.debug(f"Erreur SIGKILL dans stop: {e}")
