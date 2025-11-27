@@ -385,8 +385,15 @@ class AsyncRsyncWorker:
 
         try:
             os.makedirs(self.destination, exist_ok=True)
-        except Exception as e:
-            await self._report_status("FAILED", error=f"Erreur Création Dossier: {e}")
+        except PermissionError:
+            # Message clair pour l'utilisateur novice
+            await self._report_status("FAILED", error=f"❌ Destination inaccessible: {self.destination}. Vérifiez que le dossier NAS est monté en SMB sur ce Mac.")
+            return
+        except FileNotFoundError:
+            await self._report_status("FAILED", error=f"❌ Chemin destination introuvable: {self.destination}. Le volume NAS n'est peut-être pas monté.")
+            return
+        except OSError as e:
+            await self._report_status("FAILED", error=f"❌ Erreur accès destination: {e}. Vérifiez le montage SMB du NAS.")
             return
 
         try:
