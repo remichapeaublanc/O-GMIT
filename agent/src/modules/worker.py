@@ -292,6 +292,16 @@ class AsyncRsyncWorker:
                 logger.debug(f"Fin lecture stream rsync: {type(e).__name__}")
                 break
 
+    def _cleanup_temp_resources(self):
+        """AGT-M05: Nettoyage des ressources temporaires."""
+        if self.temp_mhl_path and os.path.exists(self.temp_mhl_path):
+            try:
+                os.remove(self.temp_mhl_path)
+                logger.debug(f"AGT-M05: Fichier temp supprime: {self.temp_mhl_path}")
+            except OSError as e:
+                logger.debug(f"AGT-M05: Impossible de supprimer {self.temp_mhl_path}: {e}")
+            self.temp_mhl_path = None
+
     async def run(self):
         logger.info(f"Job {self.job_id} : Démarrage Analyse...")
 
@@ -413,9 +423,22 @@ class AsyncRsyncWorker:
                     try:
                         with open(self.temp_mhl_path, 'r') as f:
                             mhl_data = json.load(f)
+
+                        # AGT-M02: Validation du JSON manifeste avant envoi
+                        if not isinstance(mhl_data, dict):
+                            raise ValueError("MHL data doit etre un dictionnaire")
+                        if "files" not in mhl_data:
+                            raise ValueError("MHL data doit contenir une cle 'files'")
+                        if not isinstance(mhl_data["files"], list):
+                            raise ValueError("MHL files doit etre une liste")
+
                         await asyncio.get_running_loop().run_in_executor(None,
                                                                          lambda: send_verification_request(self.job_id,
                                                                                                            mhl_data))
+                    except json.JSONDecodeError as e:
+                        logger.error(f"AGT-M02: MHL JSON invalide: {e}")
+                    except ValueError as e:
+                        logger.error(f"AGT-M02: MHL structure invalide: {e}")
                     except Exception as e:
                         logger.error(f"Erreur envoi MHL: {e}")
                     try:
@@ -450,6 +473,9 @@ class AsyncRsyncWorker:
         except Exception as e:
             logger.error(f"Crash: {e}")
             await self._report_status("FAILED", error=str(e))
+        finally:
+            # AGT-M05: Nettoyage des ressources temporaires dans tous les cas
+            self._cleanup_temp_resources()
 
     async def _report_status(self, s, error=None, **kwargs):
         loop = asyncio.get_running_loop()

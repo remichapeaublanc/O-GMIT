@@ -73,11 +73,16 @@ def get_state_from_api() -> Optional[dict]:
         if API_TOKEN:
             headers["X-API-Token"] = API_TOKEN
 
+        # AGT-M03: Timeout explicite pour poll_server (evite blocage infini)
         response = requests.get(f"{API_URL}/api/state", headers=headers, timeout=TIMEOUT)
         if response.status_code == 200:
             return response.json()
-    except:
-        pass
+    except requests.exceptions.Timeout:
+        logger.debug("AGT-M03: Timeout lors du poll serveur")
+    except requests.exceptions.ConnectionError:
+        logger.debug("AGT-M03: Serveur inaccessible")
+    except Exception as e:
+        logger.debug(f"AGT-M03: Erreur poll serveur: {e}")
     return None
 
 
