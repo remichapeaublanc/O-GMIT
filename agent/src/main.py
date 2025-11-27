@@ -5,6 +5,12 @@ import sys
 from logging.handlers import RotatingFileHandler
 from dotenv import load_dotenv
 
+# AGT-M01: Ajouter le repertoire src au path pour les imports
+# Permet de lancer l'agent depuis n'importe quel repertoire
+_src_dir = os.path.dirname(os.path.abspath(__file__))
+if _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
+
 # Chargement des variables d'environnement (.env généré par le Wizard)
 load_dotenv()
 
