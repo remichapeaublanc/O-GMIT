@@ -811,6 +811,21 @@
         }
 
         // ============================================================
+        // NETTOYAGE TOKEN (v10.13.1)
+        // ============================================================
+
+        // Nettoyage agressif des tokens (espaces invisibles, retours ligne, etc.)
+        function cleanToken(token) {
+            if (!token) return '';
+            // Supprimer tous les caractères de contrôle, espaces invisibles, retours ligne
+            return token
+                .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')  // Caractères de contrôle
+                .replace(/[\u00A0\u2000-\u200F\u2028-\u202F\u205F\u3000]/g, '')  // Espaces spéciaux Unicode
+                .replace(/\s+/g, '')  // Tous les espaces restants (y compris \n, \r, \t)
+                .trim();
+        }
+
+        // ============================================================
         // AUTO-DETECTION DU SERVEUR
         // ============================================================
 
@@ -905,7 +920,7 @@
 
         async function loadConfigLists() {
             const serverUrl = document.getElementById('serverUrl').value.trim().replace(/\/$/, '');
-            const apiToken = document.getElementById('apiToken').value.trim();
+            const apiToken = cleanToken(document.getElementById('apiToken').value);
 
             if (!serverUrl) {
                 // Utiliser des listes par defaut si pas de serveur configure
@@ -1267,7 +1282,7 @@
 
         async function validateConfig() {
             config.serverUrl = document.getElementById('serverUrl').value.trim().replace(/\/$/, '');
-            config.apiToken = document.getElementById('apiToken').value.trim();
+            config.apiToken = cleanToken(document.getElementById('apiToken').value);
             config.projectName = document.getElementById('projectName').value.trim().toUpperCase().replace(/\s+/g, '-');
             config.cadreur = getCadreurValue();
             config.camera = getCameraValue();
@@ -1584,7 +1599,8 @@
                 showStatus('Analyse rapide de la carte...', 'warning');
                 document.getElementById('currentFileName').textContent = 'Calcul des signatures rapides...';
 
-                const quickManifest = await computeQuickManifest();
+                // v10.13.1: let au lieu de const car quickManifest peut être filtré en mode DELTA
+                let quickManifest = await computeQuickManifest();
                 const cardSignature = await computeCardSignature(quickManifest);
 
                 // Stocker pour enregistrement serveur apres upload
@@ -1633,7 +1649,12 @@
                             return newFilePaths.has(path);
                         });
                         uploadState.totalBytes = uploadState.files.reduce((sum, f) => sum + f.size, 0);
-                        console.log(`Upload delta: ${uploadState.files.length} nouveaux fichiers`);
+
+                        // v10.13.1: IMPORTANT - Filtrer aussi quickManifest pour coherence avec serveur
+                        // Sinon le serveur attend N fichiers mais on n'en uploade que M < N
+                        quickManifest = quickManifest.filter(qm => newFilePaths.has(qm.path));
+
+                        console.log(`Upload delta: ${uploadState.files.length} nouveaux fichiers (manifest: ${quickManifest.length})`);
                     }
                 }
 
@@ -1645,6 +1666,7 @@
                 // C'est suffisant et BEAUCOUP plus rapide que le hash complet.
 
                 // Construire le manifest pour l'API init (format attendu par le serveur)
+                // v10.13.1: quickManifest est maintenant filtré en mode DELTA
                 const filesManifest = quickManifest.map(qm => ({
                     path: qm.path,
                     size: qm.size,
@@ -2414,12 +2436,27 @@
             document.getElementById('completeSummary').textContent =
                 `${finalStats.filesCount} fichiers (${formatBytes(finalStats.totalBytes)}) transferes vers ${finalStats.finalPath}`;
 
-            // Notification navigateur si autorise
-            if (Notification.permission === 'granted') {
-                new Notification('O-GMIT Upload Termine', {
-                    body: `${finalStats.filesCount} fichiers transferes avec succes`,
-                    icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">&#127916;</text></svg>'
-                });
+            // Notification navigateur si autorise (avec fallback pour mobile)
+            if ('Notification' in window && Notification.permission === 'granted') {
+                try {
+                    // Essayer d'abord via ServiceWorker (requis sur mobile)
+                    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+                        navigator.serviceWorker.ready.then(registration => {
+                            registration.showNotification('O-GMIT Upload Termine', {
+                                body: `${finalStats.filesCount} fichiers transferes avec succes`,
+                                icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🎬</text></svg>'
+                            });
+                        });
+                    } else {
+                        // Fallback desktop
+                        new Notification('O-GMIT Upload Termine', {
+                            body: `${finalStats.filesCount} fichiers transferes avec succes`
+                        });
+                    }
+                } catch (e) {
+                    // Notification non supportee sur cette plateforme, ignorer silencieusement
+                    console.log('Notification non disponible:', e.message);
+                }
             }
         }
 

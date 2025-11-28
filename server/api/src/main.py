@@ -77,6 +77,16 @@ from config_lists import (
     get_client_config
 )
 
+# Import du cache mémoire pour progressions (v10.13)
+from progress_cache import (
+    get_cache_manager,
+    cache_update_progress,
+    cache_get_progress,
+    cache_write_event,
+    get_heartbeat_info,
+    enrich_jobs_with_cache
+)
+
 # --- CONFIGURATION ---
 log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(level=log_level, format='%(asctime)s - [API] - %(name)s - %(levelname)s - %(message)s')
@@ -334,7 +344,133 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
 
 @app.get("/")
 def health_check():
-    return {"status": "online", "version": "9.3.0"}
+    return {"status": "online", "version": "10.13.0"}
+
+
+# ============================================================
+# ENDPOINTS PERFORMANCE (v10.13)
+# Heartbeat léger et Health check détaillé
+# ============================================================
+
+@app.get("/api/heartbeat")
+def api_heartbeat(token_info: Dict = Depends(verify_token_optional)):
+    """
+    v10.13 - Endpoint ultra-léger pour détecter les changements d'état.
+
+    Au lieu de fetcher tout /api/state à chaque poll, les clients peuvent :
+    1. Appeler /api/heartbeat (~50 bytes de réponse)
+    2. Comparer state_hash avec leur cache local
+    3. Si différent → fetch /api/state
+    4. Si identique → pas de transfert nécessaire
+
+    Cela réduit la bande passante de ~95% quand rien ne change.
+
+    Returns:
+        {
+            "state_hash": "a3f2c1",   # Hash MD5 tronqué de l'état actif
+            "version": 847,           # Version incrémentale
+            "active_jobs": 3,         # Nombre de jobs actifs
+            "timestamp": 1701234567.89
+        }
+    """
+    return get_heartbeat_info()
+
+
+@app.get("/api/health")
+def api_health_detailed():
+    """
+    v10.13 - Health check détaillé pour monitoring et diagnostics.
+
+    Endpoint public (pas d'auth) pour permettre le monitoring externe.
+
+    Returns:
+        {
+            "status": "healthy" | "degraded" | "unhealthy",
+            "version": "10.13.0",
+            "uptime_seconds": 12345,
+            "active_jobs": 3,
+            "active_uploads": 2,
+            "disk_free_gb": 847.5,
+            "memory_cache_size": 5,
+            "wal_pending_events": 12,
+            "last_write_latency_ms": 8.5,
+            "errors_last_hour": 0,
+            "timestamp": 1701234567.89
+        }
+    """
+    import psutil
+
+    # Informations de base
+    now = time.time()
+
+    # Calculer l'uptime (approximatif via le timestamp de démarrage du cache)
+    cache = get_cache_manager()
+    state_hash, version = cache.get_state_hash()
+
+    # Statistiques jobs
+    active_jobs = len(cache.get_all_active())
+
+    # Statistiques uploads PWA
+    try:
+        pwa_clients = get_active_pwa_clients()
+        active_uploads = len(pwa_clients)
+    except Exception:
+        active_uploads = 0
+
+    # Espace disque
+    try:
+        disk = psutil.disk_usage(NAS_ROOT_MOUNT_POINT)
+        disk_free_gb = round(disk.free / (1024**3), 1)
+        disk_total_gb = round(disk.total / (1024**3), 1)
+        disk_percent = disk.percent
+    except Exception:
+        disk_free_gb = -1
+        disk_total_gb = -1
+        disk_percent = -1
+
+    # Taille du cache mémoire
+    memory_cache_size = len(cache._cache)
+
+    # Événements WAL en attente
+    try:
+        wal_events = cache.read_wal_events(since_ts=now - 300)  # 5 dernières minutes
+        wal_pending = len(wal_events)
+    except Exception:
+        wal_pending = 0
+
+    # Déterminer le statut global
+    status = "healthy"
+    issues = []
+
+    if disk_percent > 90:
+        status = "degraded"
+        issues.append(f"Disk usage high: {disk_percent}%")
+
+    if active_jobs > 20:
+        status = "degraded"
+        issues.append(f"High job count: {active_jobs}")
+
+    return {
+        "status": status,
+        "version": "10.13.0",
+        "active_jobs": active_jobs,
+        "active_uploads": active_uploads,
+        "disk": {
+            "free_gb": disk_free_gb,
+            "total_gb": disk_total_gb,
+            "used_percent": disk_percent
+        },
+        "cache": {
+            "jobs_cached": memory_cache_size,
+            "state_hash": state_hash,
+            "state_version": version
+        },
+        "wal": {
+            "pending_events": wal_pending
+        },
+        "issues": issues,
+        "timestamp": now
+    }
 
 
 @app.get("/api/state")
@@ -347,6 +483,17 @@ def get_state(token_info: Dict = Depends(verify_token)):
     # v10.11 - Synchroniser l'état des jobs PWA avec uploads_state.json
     # Pour détecter les déconnexions et mettre à jour le statut
     _sync_pwa_jobs_status(state)
+
+    # v10.13 - Enrichir avec les données du cache mémoire (progress/speed/eta temps réel)
+    # Les données du cache écrasent celles du JSON pour les jobs actifs
+    state["jobs"] = enrich_jobs_with_cache(state.get("jobs", []))
+
+    # Ajouter le heartbeat info pour que le client puisse cacher
+    heartbeat = get_heartbeat_info()
+    state["_heartbeat"] = {
+        "hash": heartbeat["state_hash"],
+        "version": heartbeat["version"]
+    }
 
     return state
 

@@ -288,14 +288,11 @@ if 'heartbeats' not in st.session_state:
     st.session_state.heartbeats = {}
 if 'pwa_clients' not in st.session_state:
     st.session_state.pwa_clients = {}  # v10.2 - Clients PWA actifs
-if 'hidden_jobs' not in st.session_state:
-    st.session_state.hidden_jobs = set()
-# UI-M01: Limiter la taille de hidden_jobs pour eviter les fuites memoire
-if len(st.session_state.hidden_jobs) > 1000:
-    # Garder seulement les 500 derniers (approximatif car set n'est pas ordonne)
-    st.session_state.hidden_jobs = set(list(st.session_state.hidden_jobs)[-500:])
+# v10.13.1: hidden_jobs supprimé - on utilise visible: false côté serveur uniquement
 if 'pending_archive_job_id' not in st.session_state:
     st.session_state.pending_archive_job_id = None
+if 'pending_archive_action' not in st.session_state:
+    st.session_state.pending_archive_action = None  # "archive" ou "delete"
 if 'last_known_drives' not in st.session_state:
     st.session_state.last_known_drives = set()
 # UI-M02: Tracking des actions en attente pour eviter race condition avec refresh
@@ -369,10 +366,12 @@ def format_section_stats(jobs, section_name="Aujourd'hui"):
         return "0"
 
     # v10.12.3: Comptage des tâches en cours (RUNNING, PAUSED, VERIFYING, etc.)
-    running_statuses = {'RUNNING', 'PAUSED', 'PAUSING', 'RESUMING', 'VERIFYING_SERVER', 'PENDING', 'DISCONNECTED'}
+    # v10.13.1: Ajout CANCELLING dans les statuts en cours
+    running_statuses = {'RUNNING', 'PAUSED', 'PAUSING', 'RESUMING', 'VERIFYING_SERVER', 'PENDING', 'DISCONNECTED', 'CANCELLING'}
     running_count = len([j for j in jobs if j.get('status') in running_statuses])
     success_count = len([j for j in jobs if j.get('status') == 'VERIFIED_OK'])
-    error_statuses = {'FAILED', 'CORRUPTED', 'FAILED_EJECT', 'CANCELLED'}
+    # v10.13.1: Ajout TRANSFER_ERROR dans les statuts d'erreur
+    error_statuses = {'FAILED', 'CORRUPTED', 'FAILED_EJECT', 'CANCELLED', 'TRANSFER_ERROR'}
     error_count = len([j for j in jobs if j.get('status') in error_statuses])
 
     parts = []
@@ -642,38 +641,105 @@ def _get_expected_status_after_action(action):
 
 
 # --- CALLBACKS ---
-@st.dialog("Confirmation d'archivage")
+# v10.13.1: Statuts d'erreur centralisés (utilisé partout)
+ERROR_STATUSES = {"FAILED", "CORRUPTED", "FAILED_EJECT", "CANCELLED", "TRANSFER_ERROR"}
+
+
+@st.dialog("Confirmation requise")
 def confirm_archive_dialog():
-    """Dialog de confirmation pour archiver une tâche en erreur."""
+    """
+    v10.13.1: Dialog de confirmation unifié pour archiver OU supprimer une tâche en erreur.
+    Le type d'action (archivage vs suppression) est déterminé par pending_archive_action.
+    """
     job_id = st.session_state.get("pending_archive_job_id")
+    action_type = st.session_state.get("pending_archive_action", "archive")  # "archive" ou "delete"
+
     if not job_id:
-        st.error("Erreur: Aucun job à archiver.")
+        st.error("Erreur: Aucun job sélectionné.")
         return
 
-    st.warning("⚠️ Avez-vous corrigé ou réparé cette tâche en échec ?")
-    st.caption("L'archivage déplacera cette tâche vers l'Historique.")
+    # Trouver le job pour afficher des infos
+    job = None
+    for j in st.session_state.job_state:
+        if j['id'] == job_id:
+            job = j
+            break
+
+    if action_type == "delete":
+        st.warning("🗑️ **Supprimer définitivement cette tâche en erreur ?**")
+        st.caption("La tâche disparaîtra de l'interface mais restera dans les logs.")
+        confirm_text = "Supprimer"
+        confirm_icon = "🗑️"
+        toast_msg = "Tâche supprimée de l'interface."
+    else:
+        st.warning("📦 **Archiver cette tâche en erreur ?**")
+        st.caption("Avez-vous corrigé ou réparé le problème ?")
+        st.caption("La tâche sera déplacée vers l'Historique.")
+        confirm_text = "Archiver"
+        confirm_icon = "📦"
+        toast_msg = "Tâche archivée."
+
+    if job:
+        st.info(f"**{job.get('project_name')}** — {job.get('cadreur')} — Statut: `{job.get('status')}`")
 
     col1, col2 = st.columns(2)
     with col1:
         if st.button("❌ Annuler", use_container_width=True):
             st.session_state.pending_archive_job_id = None
+            st.session_state.pending_archive_action = None
             st.rerun()
     with col2:
-        if st.button("✅ Confirmer l'archivage", use_container_width=True, type="primary"):
-            st.session_state.hidden_jobs.add(job_id)
+        if st.button(f"✅ {confirm_text}", use_container_width=True, type="primary"):
             send_archive(job_id)
             st.session_state.pending_archive_job_id = None
-            st.toast("Tâche archivée.", icon="🗑️")
+            st.session_state.pending_archive_action = None
+            st.toast(toast_msg, icon=confirm_icon)
+            st.rerun()
+
+
+@st.dialog("Masquer toutes les erreurs")
+def confirm_mass_delete_errors_dialog():
+    """v10.13.1: Dialog de confirmation pour masquer toutes les erreurs d'un coup (admin)."""
+    error_jobs = [j for j in st.session_state.job_state
+                  if j.get('status') in ERROR_STATUSES and j.get('visible', True)]
+
+    if not error_jobs:
+        st.success("Aucune tâche en erreur à masquer.")
+        return
+
+    st.warning(f"🗑️ **Masquer {len(error_jobs)} tâche(s) en erreur ?**")
+    st.caption("Toutes les tâches en erreur seront supprimées de l'interface.")
+    st.caption("Elles resteront dans les logs JSON.")
+
+    # Liste des jobs concernés
+    for job in error_jobs[:5]:  # Afficher max 5
+        st.write(f"• {job.get('project_name')} — {job.get('cadreur')} — `{job.get('status')}`")
+    if len(error_jobs) > 5:
+        st.caption(f"... et {len(error_jobs) - 5} autre(s)")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("❌ Annuler", use_container_width=True):
+            st.rerun()
+    with col2:
+        if st.button("🗑️ Tout masquer", use_container_width=True, type="primary"):
+            for job in error_jobs:
+                send_archive(job['id'])
+            st.toast(f"{len(error_jobs)} erreur(s) masquée(s).", icon="🗑️")
             st.rerun()
 
 
 def on_archive_click(job_id):
     """
-    Gestion intelligente de l'archivage à double niveau :
+    v10.13.1: Gestion intelligente de l'archivage à double niveau :
     1. Si tâche PAS ENCORE archivée → archived: true (va dans Historique)
-    2. Si tâche DÉJÀ archivée (dans Historique) → visible: false (masquée définitivement)
+       - Icône 📦 (archiver)
+       - Si erreur → demande confirmation
+    2. Si tâche DÉJÀ archivée (dans Historique) → visible: false (masquée)
+       - Icône 🗑️ (supprimer)
+       - Si erreur → demande confirmation
 
-    Pour les erreurs, demande confirmation avant archivage initial.
+    Pour les erreurs, demande TOUJOURS confirmation (archivage ET suppression).
     """
     # Trouver le job pour vérifier son status et état
     job = None
@@ -688,22 +754,30 @@ def on_archive_click(job_id):
 
     is_already_archived = job.get('archived', False)
     status = job.get('status', '')
-    error_statuses = {"FAILED", "CORRUPTED", "FAILED_EJECT", "CANCELLED"}
+    is_error = status in ERROR_STATUSES
 
     if is_already_archived:
-        # NIVEAU 2 : Déjà dans Historique → Masquer définitivement
-        st.session_state.hidden_jobs.add(job_id)
-        send_archive(job_id)  # Cette fonction va mettre visible: false
-        st.toast("Tâche masquée définitivement.", icon="🗑️")
-    elif status in error_statuses:
-        # NIVEAU 1 : Erreur non archivée → Demander confirmation
-        st.session_state.pending_archive_job_id = job_id
-        confirm_archive_dialog()
+        # NIVEAU 2 : Déjà dans Historique → Supprimer de l'interface
+        if is_error:
+            # Erreur dans historique → Confirmation requise
+            st.session_state.pending_archive_job_id = job_id
+            st.session_state.pending_archive_action = "delete"
+            confirm_archive_dialog()
+        else:
+            # Succès dans historique → Suppression directe
+            send_archive(job_id)
+            st.toast("Tâche supprimée de l'interface.", icon="🗑️")
     else:
-        # NIVEAU 1 : Succès non archivé → Archivage direct
-        st.session_state.hidden_jobs.add(job_id)
-        send_archive(job_id)
-        st.toast("Tâche archivée.", icon="🗑️")
+        # NIVEAU 1 : Dans Aujourd'hui → Archiver vers Historique
+        if is_error:
+            # Erreur → Confirmation requise
+            st.session_state.pending_archive_job_id = job_id
+            st.session_state.pending_archive_action = "archive"
+            confirm_archive_dialog()
+        else:
+            # Succès → Archivage direct
+            send_archive(job_id)
+            st.toast("Tâche archivée.", icon="📦")
 
 
 def on_action_click(job_id, action):
@@ -742,12 +816,21 @@ def on_unarchive_click():
 
 # --- COMPOSANT LIGNE ---
 def render_job_card(job):
+    """
+    v10.13.1: Rendu d'une carte de job avec :
+    - Couleurs différenciées par agent (web = pâle, macOS = moins pâle)
+    - Icônes différenciées (📦 archiver vs 🗑️ supprimer)
+    """
     job_id = job['id']
-    if job_id in st.session_state.hidden_jobs: return
-    # Note v9.7: Plus de filtrage ici, on laisse les sections gérer l'archivage
+    # v10.13.1: Plus de hidden_jobs, on utilise uniquement visible: false côté serveur
 
     status = job.get('status', 'UNKNOWN')
     eta_compact, eta_verbose = format_eta(job.get('eta', ''))
+    is_archived = job.get('archived', False)
+
+    # Déterminer si c'est un agent web ou macOS
+    source = job.get('source', '')
+    is_web_agent = source == "Agent Web"
 
     try:
         t_val = job.get('created_at', '')
@@ -765,14 +848,38 @@ def render_job_card(job):
         icon = "✅"
     elif status == "DUPLICATE_DETECTED":
         icon = "⚠️"
-    elif status in ["FAILED", "CORRUPTED", "CANCELLED", "TRANSFER_ERROR", "FAILED_EJECT"]:
+    elif status in ERROR_STATUSES:
         icon = "❌"
     elif status in ["EJECTED", "EJECT_REQUESTED"]:
         icon = "⏏️"
 
+    # v10.13.1: Couleurs différenciées par agent et statut
+    # Web = couleurs pâles, macOS = couleurs plus saturées
+    title_color = None
+    if status == "VERIFIED_OK":
+        title_color = "#c6f6d5" if is_web_agent else "#68d391"  # Vert pâle / vert
+    elif status in ERROR_STATUSES:
+        title_color = "#fed7d7" if is_web_agent else "#fc8181"  # Rouge pâle / rouge
+
     title = f"{icon} **{job.get('project_name')}** — {job.get('cadreur')}/{job.get('camera')}"
     title += f" — *{t_str}*"
     if eta_compact and status == "RUNNING": title += f" {eta_compact}"
+
+    # Ajouter indicateur web/mac
+    agent_badge = "🌐" if is_web_agent else "🖥️"
+    title = f"{agent_badge} {title}"
+
+    # Appliquer la couleur de fond via CSS inline si définie
+    if title_color:
+        # Utiliser un conteneur avec style
+        st.markdown(f"""
+        <style>
+        div[data-testid="stExpander"]:has(p:contains("{job.get('project_name')}")) {{
+            background-color: {title_color}20;
+            border-radius: 8px;
+        }}
+        </style>
+        """, unsafe_allow_html=True)
 
     with st.expander(title, expanded=(status not in ["VERIFIED_OK", "EJECTED"])):
         c1, c2 = st.columns([1, 2])
@@ -832,9 +939,15 @@ def render_job_card(job):
                     b1.button("🔴 Annuler", key=f"dc_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
                     b2.button("🟠 Nouveau", key=f"dn_{job_id}", on_click=on_action_click, args=(job_id, "FORCE_NEW"))
                     b3.button("🟢 Réparer", key=f"dr_{job_id}", on_click=on_action_click, args=(job_id, "RESUME"))
-                elif status in ["VERIFIED_OK", "FAILED", "CORRUPTED", "CANCELLED", "EJECTED", "TRANSFER_ERROR", "FAILED_EJECT"]:
+                elif status in ["VERIFIED_OK", "EJECTED"] or status in ERROR_STATUSES:
+                    # v10.13.1: Icône différente selon état (archiver vs supprimer)
+                    # 📦 = archiver (déplacer vers historique)
+                    # 🗑️ = supprimer (masquer de l'interface)
+                    btn_icon = "🗑️" if is_archived else "📦"
+                    btn_tooltip = "Supprimer" if is_archived else "Archiver"
                     _, bin_col = st.columns([3, 1])
-                    bin_col.button("🗑️", key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,))
+                    bin_col.button(btn_icon, key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,),
+                                   help=btn_tooltip)
 
             if status in ["RUNNING", "PAUSED", "VERIFYING_SERVER", "DISCONNECTED"]:
                 prog = job.get('progress', 0)
@@ -1192,6 +1305,23 @@ def dashboard_fragment():
 
     if st.session_state.get("debug_mode_enabled"):
         st.divider()
+
+        # v10.13.1: Boutons admin pour masquage en masse
+        admin_col1, admin_col2, admin_col3 = st.columns(3)
+        with admin_col1:
+            if st.button("✨ Masquer succès", use_container_width=True, help="Masque toutes les tâches réussies"):
+                on_clean_click()
+        with admin_col2:
+            # Compter les erreurs visibles
+            error_count = len([j for j in jobs if j.get('status') in ERROR_STATUSES])
+            btn_label = f"🗑️ Masquer erreurs ({error_count})" if error_count > 0 else "🗑️ Masquer erreurs"
+            if st.button(btn_label, use_container_width=True, help="Masque toutes les tâches en erreur",
+                         disabled=(error_count == 0)):
+                confirm_mass_delete_errors_dialog()
+        with admin_col3:
+            if st.button("🔄 Dé-masquer tout", use_container_width=True, help="Rend visibles les tâches masquées (dev)"):
+                on_unarchive_click()
+
         with st.expander("🔍 Inspecteur JSON (Structuré)"):
             debug_view = prepare_human_debug_view(
                 st.session_state.get('heartbeats'),

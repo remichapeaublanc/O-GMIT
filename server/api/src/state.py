@@ -11,6 +11,23 @@ log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(level=log_level, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
+# Import lazy du cache pour éviter import circulaire
+_progress_cache = None
+
+def _get_cache():
+    """Import lazy du cache manager."""
+    global _progress_cache
+    if _progress_cache is None:
+        try:
+            from progress_cache import get_cache_manager, cache_write_event
+            _progress_cache = {
+                'manager': get_cache_manager,
+                'write_event': cache_write_event
+            }
+        except ImportError:
+            _progress_cache = {'manager': None, 'write_event': None}
+    return _progress_cache
+
 STATE_FILE = os.environ.get("STATE_FILE_PATH", "/app/data/tasks.json")
 BACKUP_DIR = os.path.join(os.path.dirname(STATE_FILE), "backups")
 
@@ -204,10 +221,21 @@ def add_new_job(job: Dict[str, Any]) -> bool:
     if "updated_at" not in job:
         job["updated_at"] = time.time()
     job["archived"] = False
+
     with STATE_LOCK:
         state = _read_state()
         state["jobs"].append(job)
         _save_state(state)
+
+    # v10.13: Écrire événement WAL pour nouveau job
+    cache = _get_cache()
+    if cache['write_event']:
+        cache['write_event'](job.get('id', 'unknown'), 'START', {
+            'project_name': job.get('project_name'),
+            'cadreur': job.get('cadreur'),
+            'status': job.get('status', 'PENDING')
+        })
+
     return True
 
 
@@ -220,6 +248,54 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
 
 
 def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
+    """
+    Met à jour le statut d'un job.
+
+    v10.13: Utilise le cache mémoire pour progress/speed/eta.
+    N'écrit sur disque que pour les changements importants :
+    - Changement de statut
+    - Changement de progress > 5%
+    - error_message
+    - final_path
+    - command
+    """
+    cache = _get_cache()
+
+    # Séparer les updates volatiles (cache) des updates persistants (disque)
+    volatile_keys = {'progress', 'speed', 'eta'}
+
+    volatile_updates = {k: v for k, v in updates.items() if k in volatile_keys and v is not None}
+    persistent_updates = {k: v for k, v in updates.items() if k not in volatile_keys and v is not None}
+
+    # v10.13.1: Toujours mettre à jour le cache mémoire pour les données volatiles
+    should_persist = False
+    cache_manager = cache.get('manager')
+    if cache_manager:
+        try:
+            manager_instance = cache_manager()
+            if volatile_updates:
+                should_persist = manager_instance.update_progress(
+                    job_id=job_id,
+                    progress=volatile_updates.get('progress'),
+                    speed=volatile_updates.get('speed'),
+                    eta=volatile_updates.get('eta'),
+                    status=updates.get('status')
+                )
+        except Exception as e:
+            logger.warning(f"⚠️ Erreur mise à jour cache: {e}")
+            # Fallback: écrire sur disque si le cache échoue
+            should_persist = True
+
+    # Si pas de changements persistants et pas de changement significatif, ne pas écrire
+    # MAIS si le cache n'est pas disponible, on doit écrire sur disque
+    if not persistent_updates and not should_persist and cache_manager:
+        return True  # Cache mis à jour, pas besoin d'écrire sur disque
+
+    # v10.13.1: Si le cache n'est pas disponible, inclure les données volatiles pour écriture disque
+    if not cache_manager and volatile_updates:
+        persistent_updates.update(volatile_updates)
+
+    # Écrire sur disque seulement si nécessaire
     with STATE_LOCK:
         state = _read_state()
         job_found = False
@@ -230,8 +306,10 @@ def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
                 new_status = updates.get("status")
                 if current_status == "CANCELLING" and new_status in ["RUNNING", "PAUSED"]:
                     updates.pop("status", None)
+                    persistent_updates.pop("status", None)
                 if current_status == "PAUSING" and new_status == "RUNNING":
                     updates.pop("status", None)
+                    persistent_updates.pop("status", None)
 
                 # STAB-03: Protection contre race condition sur les commandes
                 # Ne pas ecraser une commande si une plus recente existe deja
@@ -244,14 +322,35 @@ def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
                     if existing_cmd == "CANCELLING" and updates["command"] != "CANCELLING":
                         logger.debug(f"STAB-03: Commande {updates['command']} ignoree (CANCELLING en cours)")
                         updates.pop("command", None)
+                        persistent_updates.pop("command", None)
                     else:
                         # Ajouter timestamp de la commande
                         updates["command_time"] = new_cmd_time
+                        persistent_updates["command_time"] = new_cmd_time
 
-                for key, value in updates.items():
-                    if value is not None: job[key] = value
+                # Appliquer les updates persistants
+                for key, value in persistent_updates.items():
+                    if value is not None:
+                        job[key] = value
+
+                # v10.13: Inclure progress dans le JSON seulement si changement significatif
+                if should_persist and 'progress' in volatile_updates:
+                    job['progress'] = volatile_updates['progress']
+
                 job["updated_at"] = time.time()
                 job_found = True
+
+                # v10.13: Écrire événement WAL pour les changements de statut
+                if new_status and new_status != current_status and cache['write_event']:
+                    event_type = "STATUS"
+                    if new_status in ["VERIFIED_OK", "COMPLETED"]:
+                        event_type = "END"
+                    elif new_status in ["FAILED", "CORRUPTED", "TRANSFER_ERROR", "CANCELLED"]:
+                        event_type = "ERROR"
+                    cache['write_event'](job_id, event_type, {
+                        "old_status": current_status,
+                        "new_status": new_status
+                    })
 
                 # NOUVEAU v9.7 : Auto-archivage des échecs réparés
                 if new_status == "VERIFIED_OK":
@@ -260,10 +359,11 @@ def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
                         _auto_archive_failed_duplicates(state, job_id, signature, job.get("created_at", 0))
 
                 break
-        if job_found:
+
+        if job_found and (persistent_updates or should_persist):
             _save_state(state)
             return True
-        return False
+        return job_found
 
 
 def check_duplicate_signature(signature: str, exclude_job_id: str = None) -> Optional[Dict[str, Any]]:
