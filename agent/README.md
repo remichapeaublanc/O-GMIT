@@ -1,5 +1,5 @@
-# 📘 O-GMIT Orchestrator - Agent (Client)
-**Version :** v8.5.2 Stable (Smart Ingest & Surgical Repair)
+# 📘 O-GMIT Orchestrator - Agent macOS (Client)
+**Version :** v10.16 (Smart Ingest & Surgical Repair)
 **Architecture :** Hybride (Local LAN / Distant VPN)
 
 O-GMIT est une solution d'ingest vidéo sécurisée. L'Agent (ce programme) tourne sur le Mac, détecte les cartes mémoires, génère une empreinte numérique unique, et demande instructions au Serveur avant de lancer toute copie.
@@ -124,7 +124,7 @@ L'Agent ne copie plus aveuglément. Il analyse d'abord la carte (Signature Rapid
 
 -----
 
-## 🔒 Note Technique (Architecture v8.5.2)
+## 🔒 Note Technique (Architecture v10.16)
 
   * **Structure Dossiers :** `/nas/PROJET/RUSHES/DATE/CADREUR/CARTE`.
   * **Signature Rapide :** L'agent identifie les cartes par une empreinte unique (Taille + Hash partiel).

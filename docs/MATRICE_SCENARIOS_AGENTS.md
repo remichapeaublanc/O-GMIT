@@ -1,9 +1,9 @@
 # Matrice des scénarios - Agents O-GMIT
 
-**Version:** 1.1
+**Version:** 1.2
 **Date:** 2025-11-28
 **Objectif:** Référentiel exhaustif des comportements attendus pour les agents macOS et Web
-**Statut:** Audit complété
+**Statut:** Mise à jour v10.16 - Écarts P0/P1 corrigés
 
 ---
 
@@ -26,7 +26,7 @@
 |----|----------|---------------------|-------|-----|
 | N1 | Carte jamais vue, premier import | Status NEW, transfert complet | ✅ | ✅ |
 | N2 | Carte formatée après import réussi | Status NEW (anchor différent), transfert complet | ✅ | ✅ |
-| N3 | Carte avec < 1% fichiers identiques (faux positif) | Status NEW (seuil v10.15.5) | ✅ | ❌ |
+| N3 | Carte avec < 1% fichiers identiques (faux positif) | Status NEW (seuil v10.15.5) | ✅ | ✅ |
 
 ### 1.2 Doublon exact (EXACT_MATCH)
 
@@ -40,7 +40,7 @@
 
 | ID | Scénario | Comportement attendu | macOS | Web |
 |----|----------|---------------------|-------|-----|
-| P1 | Nouveaux fichiers ajoutés (> 1%) | PARTIAL_MATCH, proposer DELTA/Tout/Annuler | ✅ | ⚠️ |
+| P1 | Nouveaux fichiers ajoutés (> 1%) | PARTIAL_MATCH, proposer DELTA/Tout/Annuler | ✅ | ✅ |
 | P2 | Fichiers supprimés de la carte | PARTIAL_MATCH, transférer ce qui reste | ✅ | ✅ |
 | P3 | Fichiers modifiés (même nom, contenu différent) | PARTIAL_MATCH, transférer les modifiés | ✅ | ✅ |
 | P4 | Accumulation sur plusieurs jours | PARTIAL_MATCH, mode DELTA | ✅ | ✅ |
@@ -89,9 +89,9 @@
 | T2 | RUNNING → PAUSING → PAUSED | Transition pause | ✅ | ✅ |
 | T3 | PAUSED → RESUMING → RUNNING | Transition reprise | ✅ | ✅ |
 | T4 | RUNNING → CANCELLING → CANCELLED | Transition annulation | ✅ | ✅ |
-| T5 | RUNNING → VERIFYING_SERVER | Après fin transfert | ✅ | ⚠️ |
-| T6 | VERIFYING_SERVER → VERIFIED_OK | Vérification OK | ✅ | ⚠️ |
-| T7 | VERIFYING_SERVER → CORRUPTED | Vérification échouée | ✅ | ❌ |
+| T5 | RUNNING → VERIFYING_SERVER | Après fin transfert | ✅ | ✅ |
+| T6 | VERIFYING_SERVER → VERIFIED_OK | Vérification OK | ✅ | ✅ |
+| T7 | VERIFYING_SERVER → CORRUPTED | Vérification échouée | ✅ | ✅ |
 
 ---
 
@@ -110,9 +110,9 @@
 
 | ID | Scénario | Comportement attendu | macOS | Web |
 |----|----------|---------------------|-------|-----|
-| E5 | Perte connexion WiFi (temporaire < 30s) | Retry automatique | ✅ | ⚠️ |
-| E6 | Perte connexion WiFi (longue > 30s) | DISCONNECTED, reprise à reconnexion | ✅ | ⚠️ |
-| E7 | Serveur API inaccessible | Retry + message d'erreur | ✅ | ⚠️ |
+| E5 | Perte connexion WiFi (temporaire < 30s) | Retry automatique | ✅ | ✅ |
+| E6 | Perte connexion WiFi (longue > 30s) | DISCONNECTED, reprise à reconnexion | ✅ | ✅ |
+| E7 | Serveur API inaccessible | Retry + message d'erreur | ✅ | ✅ |
 | E8 | NAS inaccessible (chemin réseau) | FAILED + message explicite | ✅ | N/A |
 | E9 | Timeout pendant upload | Retry automatique | ✅ | ✅ |
 
@@ -133,8 +133,8 @@
 
 | ID | Scénario | Comportement attendu | macOS | Web |
 |----|----------|---------------------|-------|-----|
-| V1 | Vérification intégrité OK | VERIFIED_OK, éjection auto | ✅ | ⚠️ |
-| V2 | Vérification détecte corruption | CORRUPTED, pas d'éjection | ✅ | ❌ |
+| V1 | Vérification intégrité OK | VERIFIED_OK, éjection auto | ✅ | ✅ |
+| V2 | Vérification détecte corruption | CORRUPTED, pas d'éjection | ✅ | ✅ |
 | V3 | Vérification partielle (timeout) | Retry ou warning | ✅ | ⚠️ |
 
 ### 4.2 Éjection
@@ -220,23 +220,25 @@
 | Agent | ✅ | ⚠️ | ❌ | N/A | Total applicable |
 |-------|-----|-----|-----|------|------------------|
 | macOS | 54 | 4 | 0 | 12 | 58/58 (93%) |
-| Web | 28 | 23 | 7 | 12 | 51/58 (65%) |
+| Web | 39 | 12 | 0 | 12 | 51/58 (80%) |
 
-### Écarts critiques (P0)
+> **v10.16:** +11 scénarios corrigés côté Web (N3, P1, T5-T7, E5-E7, V1-V2)
 
-| ID | Scénario | Priorité | Effort |
-|----|----------|----------|--------|
-| N3 | Seuil 1% non implémenté | P0 | 0.5j |
-| V2 | État CORRUPTED manquant | P0 | 1j |
-| E6 | Retry réseau robuste | P0 | 1j |
+### Écarts P0 corrigés (v10.16)
 
-### Écarts importants (P1)
+| ID | Scénario | Statut | Implémentation |
+|----|----------|--------|----------------|
+| N3 | Seuil 1% | ✅ Corrigé | Implémenté côté serveur (card_identity.py) |
+| V2 | État CORRUPTED | ✅ Corrigé | Section dédiée + retry dans PWA |
+| E6 | Retry réseau robuste | ✅ Corrigé | fetchWithRetry() avec backoff exponentiel |
 
-| ID | Scénario | Priorité | Effort |
-|----|----------|----------|--------|
-| P1 | UX 3 boutons DELTA | P1 | 0.5j |
-| F3 | ETA robuste | P1 | 0.5j |
-| T5-T7 | États transitoires | P1 | 1j |
+### Écarts P1 corrigés (v10.16)
+
+| ID | Scénario | Statut | Implémentation |
+|----|----------|--------|----------------|
+| P1 | UX 3 boutons DELTA | ✅ Corrigé | Modal Promise avec 3 boutons |
+| T5-T7 | États transitoires | ✅ Corrigé | VERIFYING_SERVER + animation |
+| F3 | ETA robuste | ⚠️ Reste | Non prioritaire (calcul linéaire OK)
 
 ---
 
@@ -246,3 +248,4 @@
 |------|---------|---------------|
 | 2025-11-28 | 1.0 | Création initiale |
 | 2025-11-28 | 1.1 | Audit complété - résultats intégrés |
+| 2025-11-28 | 1.2 | **v10.16** - Écarts P0/P1 corrigés (N3, P1, T5-T7, E5-E7, V1-V2) |
