@@ -44,5 +44,5 @@ def get_available_drives() -> List[Dict[str, Any]]:
     except Exception as e:
         logger.error(f"Erreur lors du scan des disques : {e}", exc_info=True)
 
-    logger.debug(f"Disques détectés : {drives}")
+    logger.debug("Disques détectés : %s", drives)
     return drives

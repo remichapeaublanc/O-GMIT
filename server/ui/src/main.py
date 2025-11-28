@@ -51,8 +51,10 @@ def fetch_config_lists(force_refresh=False):
             st.session_state[cache_key] = data
             st.session_state[cache_time_key] = time.time()
             return data
-    except:
-        pass
+    except Exception as e:
+        # UI-M04: Logger l'erreur au lieu de l'ignorer silencieusement
+        import logging
+        logging.getLogger(__name__).debug(f"Erreur fetch_config_lists: {e}")
 
     # Fallback si erreur (et garder l'ancien cache s'il existe)
     if cache_key in st.session_state:
@@ -562,6 +564,34 @@ def send_unarchive():
         pass
 
 
+def fetch_blocked_devices():
+    """v10.14: Récupère la liste des devices bloqués depuis l'API."""
+    try:
+        resp = requests.get(
+            f"{API_URL}/api/admin/blocked-devices",
+            headers=get_auth_headers(),
+            timeout=3
+        )
+        if resp.status_code == 200:
+            return resp.json().get("blocked", [])
+    except:
+        pass
+    return []
+
+
+def clear_all_blocked_devices():
+    """v10.14: Supprime tous les blocages (reset d'urgence)."""
+    try:
+        resp = requests.post(
+            f"{API_URL}/api/admin/clear-all-blocks",
+            headers=get_auth_headers(),
+            timeout=3
+        )
+        return resp.status_code == 200
+    except:
+        return False
+
+
 def add_official_entry(entry_type: str, name: str) -> bool:
     """
     Ajoute un cadreur ou une camera à la liste OFFICIELLE.
@@ -729,6 +759,102 @@ def confirm_mass_delete_errors_dialog():
             st.rerun()
 
 
+@st.dialog("Bloquer ce device ?")
+def confirm_block_device_dialog():
+    """v10.14: Dialog de confirmation pour bloquer un device (fingerprint + IP)."""
+    job_id = st.session_state.get("pending_block_job_id")
+
+    if not job_id:
+        st.error("Erreur: Aucun job sélectionné.")
+        return
+
+    # Trouver le job pour afficher les infos device
+    job = None
+    for j in st.session_state.job_state:
+        if j['id'] == job_id:
+            job = j
+            break
+
+    if not job:
+        st.error("Erreur: Job introuvable.")
+        return
+
+    device_id = job.get('device_id', 'N/A')
+    local_ip = job.get('local_ip', 'N/A')
+    token_name = job.get('agent_id', 'Inconnu')
+
+    st.warning("🚫 **Bloquer ce device ?**")
+    st.markdown(f"""
+    - **Utilisateur:** `{token_name}`
+    - **Device:** `{device_id}`
+    """)
+    st.caption("⚠️ Ce device ne pourra plus créer de transfert tant qu'il n'est pas débloqué.")
+    st.caption("Le blocage s'applique par fingerprint.")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("❌ Annuler", use_container_width=True):
+            st.session_state.pending_block_job_id = None
+            st.rerun()
+    with col2:
+        if st.button("🚫 Bloquer", use_container_width=True, type="primary"):
+            # Appeler l'API de blocage
+            success = send_block_device(device_id, local_ip, token_name, job_id)
+            st.session_state.pending_block_job_id = None
+            if success:
+                st.toast(f"Device {device_id} bloqué.", icon="🚫")
+            else:
+                st.toast("Erreur lors du blocage.", icon="❌")
+            st.rerun()
+
+
+def send_block_device(device_id, local_ip, token_name, job_id):
+    """v10.14: Envoie la requête de blocage à l'API."""
+    try:
+        # v10.14.1: Utiliser API_URL (constante globale) au lieu de session_state
+        resp = requests.post(
+            f"{API_URL}/api/admin/block-device",
+            json={
+                "device_id": device_id,
+                "local_ip": local_ip,
+                "token_name": token_name,
+                "job_id": job_id
+            },
+            headers=get_auth_headers(),  # v10.14.1: Utiliser get_auth_headers() pour cohérence
+            timeout=5
+        )
+        if resp.status_code != 200:
+            st.error(f"Erreur API ({resp.status_code}): {resp.text}")
+        return resp.status_code == 200
+    except Exception as e:
+        st.error(f"Erreur: {e}")
+        return False
+
+
+def send_unblock_device(device_id=None, local_ip=None):
+    """v10.14: Envoie la requête de déblocage à l'API."""
+    try:
+        # v10.14.1: Utiliser API_URL (constante globale) au lieu de session_state
+        resp = requests.post(
+            f"{API_URL}/api/admin/unblock-device",
+            json={"device_id": device_id, "local_ip": local_ip},
+            headers=get_auth_headers(),  # v10.14.1: Utiliser get_auth_headers() pour cohérence
+            timeout=5
+        )
+        if resp.status_code != 200:
+            st.error(f"Erreur API ({resp.status_code}): {resp.text}")
+        return resp.status_code == 200
+    except Exception as e:
+        st.error(f"Erreur: {e}")
+        return False
+
+
+def on_block_device_click(job_id):
+    """v10.14: Déclenche la dialog de confirmation de blocage."""
+    st.session_state.pending_block_job_id = job_id
+    confirm_block_device_dialog()
+
+
 def on_archive_click(job_id):
     """
     v10.13.1: Gestion intelligente de l'archivage à double niveau :
@@ -885,7 +1011,17 @@ def render_job_card(job):
         c1, c2 = st.columns([1, 2])
 
         with c1:
-            st.write(f"**Agent:** `{job.get('agent_id')}`")
+            # v10.14: Afficher Agent + Device sur la même ligne si device_id existe
+            device_id = job.get('device_id')
+            local_ip = job.get('local_ip')
+            agent_name = job.get('agent_id', 'Inconnu')
+
+            if device_id:
+                # v10.14.1: Afficher uniquement le fingerprint (IP non fiable via Docker)
+                st.write(f"**Agent:** `{agent_name}` — *{device_id}*")
+            else:
+                st.write(f"**Agent:** `{agent_name}`")
+
             st.write(f"**Source:** `{job.get('drive_mountpoint')}`")
 
             if status == "RUNNING":
@@ -923,17 +1059,44 @@ def render_job_card(job):
                 sc1.write(f"**Statut:** `{status}`")
 
             with sc2:
+                # v10.14: Variable pour savoir si on peut bloquer ce device
+                can_block = is_web_agent and job.get('device_id')
+
                 if status == "RUNNING":
-                    b1, b2 = st.columns(2)
-                    b1.button("⏸️ Pause", key=f"p_{job_id}", on_click=on_action_click, args=(job_id, "PAUSING"))
-                    b2.button("🛑 Stop", key=f"s_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
+                    if can_block:
+                        b1, b2, b3 = st.columns(3)
+                        b1.button("⏸️ Pause", key=f"p_{job_id}", on_click=on_action_click, args=(job_id, "PAUSING"))
+                        b2.button("🛑 Stop", key=f"s_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
+                        b3.button("🚫", key=f"block_{job_id}", on_click=on_block_device_click, args=(job_id,),
+                                  help="Bloquer ce device")
+                    else:
+                        b1, b2 = st.columns(2)
+                        b1.button("⏸️ Pause", key=f"p_{job_id}", on_click=on_action_click, args=(job_id, "PAUSING"))
+                        b2.button("🛑 Stop", key=f"s_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
                 elif status == "PAUSED":
-                    b1, b2 = st.columns(2)
-                    b1.button("▶️ Reprendre", key=f"r_{job_id}", on_click=on_action_click, args=(job_id, "RESUMING"))
-                    b2.button("🛑 Stop", key=f"s2_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
+                    if can_block:
+                        b1, b2, b3 = st.columns(3)
+                        b1.button("▶️ Reprendre", key=f"r_{job_id}", on_click=on_action_click, args=(job_id, "RESUMING"))
+                        b2.button("🛑 Stop", key=f"s2_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
+                        b3.button("🚫", key=f"block2_{job_id}", on_click=on_block_device_click, args=(job_id,),
+                                  help="Bloquer ce device")
+                    else:
+                        b1, b2 = st.columns(2)
+                        b1.button("▶️ Reprendre", key=f"r_{job_id}", on_click=on_action_click, args=(job_id, "RESUMING"))
+                        b2.button("🛑 Stop", key=f"s2_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
                 elif status == "DISCONNECTED":
-                    # v10.12: PWA déconnectée - pas de boutons car non contrôlable
+                    # v10.14.1: PWA déconnectée - boutons Annuler et Archiver disponibles
                     st.caption("📴 Relancez la PWA pour reprendre")
+                    if can_block:
+                        b1, b2, b3 = st.columns(3)
+                        b1.button("🛑 Annuler", key=f"dc_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
+                        b2.button("📦 Archiver", key=f"arch_{job_id}", on_click=on_archive_click, args=(job_id,))
+                        b3.button("🚫", key=f"block_dc_{job_id}", on_click=on_block_device_click, args=(job_id,),
+                                  help="Bloquer ce device")
+                    else:
+                        b1, b2 = st.columns(2)
+                        b1.button("🛑 Annuler", key=f"dc_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
+                        b2.button("📦 Archiver", key=f"arch_{job_id}", on_click=on_archive_click, args=(job_id,))
                 elif status == "DUPLICATE_DETECTED":
                     b1, b2, b3 = st.columns(3)
                     b1.button("🔴 Annuler", key=f"dc_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
@@ -945,9 +1108,17 @@ def render_job_card(job):
                     # 🗑️ = supprimer (masquer de l'interface)
                     btn_icon = "🗑️" if is_archived else "📦"
                     btn_tooltip = "Supprimer" if is_archived else "Archiver"
-                    _, bin_col = st.columns([3, 1])
-                    bin_col.button(btn_icon, key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,),
-                                   help=btn_tooltip)
+                    if can_block and status in ERROR_STATUSES:
+                        # v10.14: Bouton bloquer pour erreurs d'agents web
+                        _, block_col, bin_col = st.columns([2, 1, 1])
+                        block_col.button("🚫", key=f"block3_{job_id}", on_click=on_block_device_click, args=(job_id,),
+                                         help="Bloquer ce device")
+                        bin_col.button(btn_icon, key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,),
+                                       help=btn_tooltip)
+                    else:
+                        _, bin_col = st.columns([3, 1])
+                        bin_col.button(btn_icon, key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,),
+                                       help=btn_tooltip)
 
             if status in ["RUNNING", "PAUSED", "VERIFYING_SERVER", "DISCONNECTED"]:
                 prog = job.get('progress', 0)
@@ -972,8 +1143,11 @@ def render_job_card(job):
                 st.error(job.get('error_message') or "Erreur inconnue")
 
             elif status == "CANCELLED":
-                # v10.10 - Message adapté pour annulation (pas une erreur)
-                st.warning("Tâche annulée par l'utilisateur")
+                # v10.14.1: Message différent selon qui a annulé
+                if job.get('cancelled_by') == 'admin':
+                    st.warning("Tâche annulée par l'administrateur")
+                else:
+                    st.warning("Tâche annulée par l'utilisateur")
 
             elif status == "TRANSFER_ERROR":
                 st.error(job.get('error_message') or "Erreur de transfert")
@@ -1083,6 +1257,49 @@ def sidebar_fragment():
                     client_name = client_id[:8]
                 delta = current_time - last_ts
                 st.write(f"✅ **{client_name}** : {delta:.0f}s")
+
+        # --- v10.14: Devices bloqués ---
+        st.markdown("---")
+        st.markdown("**🚫 Devices Bloqués**")
+
+        # Récupérer la liste des devices bloqués
+        blocked_devices = fetch_blocked_devices()
+
+        if blocked_devices:
+            for device in blocked_devices:
+                device_id = device.get('device_id', 'N/A')
+                local_ip = device.get('local_ip', 'N/A')
+                token_name = device.get('token_name', 'Inconnu')
+                blocked_at = device.get('blocked_at', 0)
+
+                # Formater la date
+                try:
+                    blocked_date = datetime.fromtimestamp(blocked_at).strftime("%d/%m %H:%M")
+                except:
+                    blocked_date = "?"
+
+                col1, col2 = st.columns([4, 1])
+                with col1:
+                    st.write(f"🚫 **{token_name}** | `{device_id}` | {local_ip}")
+                    st.caption(f"Bloqué le {blocked_date}")
+                with col2:
+                    if st.button("✅", key=f"unblock_{device_id}", help="Débloquer"):
+                        if send_unblock_device(device_id=device_id):
+                            st.toast(f"Device {device_id} débloqué.", icon="✅")
+                            st.rerun()
+                        else:
+                            st.toast("Erreur lors du déblocage.", icon="❌")
+        else:
+            st.caption("Aucun device bloqué.")
+
+        # Bouton reset total
+        if blocked_devices:
+            if st.button("🔓 Débloquer tous", help="Reset tous les blocages"):
+                if clear_all_blocked_devices():
+                    st.toast("Tous les devices ont été débloqués.", icon="🔓")
+                    st.rerun()
+                else:
+                    st.toast("Erreur lors du déblocage.", icon="❌")
 
 
 @st.fragment(run_every=2.5)

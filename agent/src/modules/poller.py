@@ -10,15 +10,20 @@ _workers_lock = asyncio.Lock()
 active_workers = {}
 active_tasks = {}
 
+# STAB-03: Set pour tracker les jobs en cours de traitement (évite double-claim)
+_processing_jobs = set()
+
 
 async def poll_server(agent_id: str, available_drives: list):
     loop = asyncio.get_running_loop()
-    state = await loop.run_in_executor(None, get_state_from_api)
 
-    if not state: return
-
-    # STAB-01: Utiliser le lock pour proteger les acces aux variables partagees
+    # STAB-03: Acquérir le lock AVANT le fetch pour éviter les race conditions
+    # entre deux polls rapides qui verraient le même état
     async with _workers_lock:
+        state = await loop.run_in_executor(None, get_state_from_api)
+
+        if not state: return
+
         for job in state.get("jobs", []):
             job_id = job["id"]
 
