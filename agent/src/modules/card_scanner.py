@@ -32,6 +32,10 @@ IGNORED_FILES = {".DS_Store"}
 SAMPLE_SIZE = 1024 * 1024  # 1 MB
 HASH_THRESHOLD_SIZE = 50 * 1024 * 1024  # 50 MB
 
+# v10.15.5: Seuil de tolérance pour éviter les faux positifs
+# Si moins de 1% des fichiers sont identiques, on considère que c'est une nouvelle carte
+MIN_MATCH_PERCENT_FOR_PARTIAL = 1.0  # 1%
+
 
 class CardScanStatus(Enum):
     """Statuts possibles après scan d'une carte."""
@@ -394,6 +398,8 @@ class CardScanner:
     def _interpret_identify_result(self, scan_result: CardScanResult, identify_result: Dict):
         """
         Interprète le résultat de l'API et met à jour le CardScanResult.
+
+        v10.15.5: Applique le seuil de tolérance pour éviter les faux positifs.
         """
         status = identify_result.get("status", "NEW")
 
@@ -401,14 +407,43 @@ class CardScanner:
             scan_result.status = CardScanStatus.AVAILABLE
 
         elif status == "EXACT_MATCH":
+            # v10.15.5: Vérifier le seuil - si trop peu de fichiers identiques, c'est NEW
+            existing_count = identify_result.get("existing_files_count", 0)
+            total_files = scan_result.total_files
+
+            if total_files > 0:
+                existing_percent = (existing_count / total_files) * 100
+                if existing_percent < MIN_MATCH_PERCENT_FOR_PARTIAL:
+                    logger.info(
+                        f"📊 Seuil non atteint: {existing_count}/{total_files} "
+                        f"({existing_percent:.2f}% < {MIN_MATCH_PERCENT_FOR_PARTIAL}%) → AVAILABLE"
+                    )
+                    scan_result.status = CardScanStatus.AVAILABLE
+                    return
+
             scan_result.status = CardScanStatus.DUPLICATE
             prev_card = identify_result.get("previous_card", {})
             scan_result.previous_card_id = prev_card.get("job_id")
 
         elif status == "PARTIAL_MATCH":
+            # v10.15.5: Vérifier le seuil - si trop peu de fichiers identiques, c'est NEW
+            existing_count = identify_result.get("existing_files_count", 0)
+            new_files_count = identify_result.get("new_files_count", 0)
+            total_files = scan_result.total_files
+
+            if total_files > 0:
+                existing_percent = (existing_count / total_files) * 100
+                if existing_percent < MIN_MATCH_PERCENT_FOR_PARTIAL:
+                    logger.info(
+                        f"📊 Seuil non atteint: {existing_count}/{total_files} "
+                        f"({existing_percent:.2f}% < {MIN_MATCH_PERCENT_FOR_PARTIAL}%) → AVAILABLE"
+                    )
+                    scan_result.status = CardScanStatus.AVAILABLE
+                    return
+
             scan_result.status = CardScanStatus.DELTA_AVAILABLE
-            scan_result.new_files_count = identify_result.get("new_files_count", 0)
-            scan_result.existing_files_count = identify_result.get("existing_files_count", 0)
+            scan_result.new_files_count = new_files_count
+            scan_result.existing_files_count = existing_count
             scan_result.new_files = identify_result.get("new_files", [])
 
         elif status == "RESUMABLE":
