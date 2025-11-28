@@ -32,15 +32,18 @@ async def poll_server(agent_id: str, available_drives: list):
                 server_status = job["status"]
 
                 if server_status == "PAUSING" and not worker.is_paused:
+                    logger.info(f"⏸️  Ordre de PAUSE reçu pour {job_id}")
                     await worker.pause()
                 elif server_status == "RESUMING" and worker.is_paused:
+                    logger.info(f"▶️  Ordre de REPRISE reçu pour {job_id}")
                     await worker.resume()
                 elif server_status == "RUNNING" and worker.is_paused:
+                    logger.info(f"▶️  Ordre de REPRISE reçu pour {job_id} (status RUNNING)")
                     await worker.resume()
 
                 elif server_status == "CANCELLING":
                     if not worker.stop_waiting_event.is_set():
-                        logger.info(f"🛑 Ordre d'annulation pour {job_id}. Arrêt immédiat (Sans éjection).")
+                        logger.info(f"🛑 Ordre de CANCEL reçu pour {job_id}. Arrêt immédiat (Sans éjection).")
                         await worker.stop()
 
                         # CORRECTIF v9.1.2 : Pas d'éjection automatique sur annulation !
@@ -83,16 +86,41 @@ async def poll_server(agent_id: str, available_drives: list):
 
         for job in state.get("jobs", []):
             job_id = job["id"]
+            job_status = job.get("status")
 
             if job.get("agent_id") != agent_id: continue
-            if job.get("status") != "PENDING": continue
             if job_id in active_workers: continue
 
-            if job.get("drive_mountpoint") in drive_map:
-                logger.info(f"Nouvelle tache detectee : {job_id}")
-                claimed_job = await loop.run_in_executor(None, lambda: claim_job(job_id))
-                if claimed_job:
-                    worker = AsyncRsyncWorker(claimed_job)
+            # v10.15.4: Gérer les jobs PENDING normaux
+            if job_status == "PENDING":
+                if job.get("drive_mountpoint") in drive_map:
+                    logger.info(f"Nouvelle tache detectee : {job_id}")
+                    claimed_job = await loop.run_in_executor(None, lambda: claim_job(job_id))
+                    if claimed_job:
+                        worker = AsyncRsyncWorker(claimed_job)
+                        active_workers[job_id] = worker
+                        task = asyncio.create_task(worker.run())
+                        active_tasks[job_id] = task
+
+            # v10.15.4: Gérer les jobs RESUME (utilisateur a cliqué "Réparer")
+            # Quand un job passe de RESUME_AVAILABLE à RESUME, c'est que l'utilisateur
+            # a choisi de reprendre le transfert. On démarre un worker pour ce job.
+            elif job_status == "RESUME":
+                mountpoint = job.get("drive_mountpoint")
+                if mountpoint in drive_map:
+                    logger.info(f"🔧 Reprise de tâche demandée: {job_id}")
+                    # Pas besoin de claim car c'est notre job existant
+                    worker = AsyncRsyncWorker(job)
+                    active_workers[job_id] = worker
+                    task = asyncio.create_task(worker.run())
+                    active_tasks[job_id] = task
+
+            # v10.15.4: Gérer les jobs FORCE_NEW ou DELTA (utilisateur a choisi une action)
+            elif job_status in ["FORCE_NEW", "DELTA"]:
+                mountpoint = job.get("drive_mountpoint")
+                if mountpoint in drive_map:
+                    logger.info(f"🆕 Action utilisateur: {job_status} pour {job_id}")
+                    worker = AsyncRsyncWorker(job)
                     active_workers[job_id] = worker
                     task = asyncio.create_task(worker.run())
                     active_tasks[job_id] = task

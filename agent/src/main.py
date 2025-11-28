@@ -53,30 +53,112 @@ if os.environ.get("LOG_TO_FILE") == "TRUE":
 try:
     from modules.scanner import get_available_drives
     from modules.poller import poll_server
-    from api_client import update_drives
+    from modules.card_scanner import (
+        CardScanner,
+        CardScanStatus,
+        init_card_scanner,
+        get_card_scanner
+    )
+    from api_client import (
+        update_drives,
+        notify_card_available,
+        update_failed_job_to_resume_available,
+        notify_card_removed
+    )
 except ImportError as e:
     logging.critical(f"Erreur d'importation : {e}. L'installation semble corrompue.")
     sys.exit(1)
 
 AGENT_ID = os.environ.get("AGENT_ID", "Unknown-Agent")
 
+# v10.15.4: Nom du projet par défaut (sera mis à jour dynamiquement si possible)
+DEFAULT_PROJECT_NAME = os.environ.get("PROJECT_NAME", "Unknown")
+
+
+async def handle_card_scan_result(scan_result):
+    """
+    v10.15.4: Gère le résultat d'un scan automatique de carte.
+
+    Cette fonction est appelée automatiquement quand une nouvelle carte est détectée.
+    Elle notifie le serveur et met à jour les jobs FAILED si nécessaire.
+    """
+    status = scan_result.status
+    mountpoint = scan_result.mountpoint
+
+    logging.info(f"📋 Carte scannée: {mountpoint} -> {status.value}")
+
+    # Convertir en dict pour l'API
+    result_dict = scan_result.to_dict()
+
+    # Cas 1: Carte correspond à un job FAILED → Mettre à jour le job
+    if status == CardScanStatus.RESUME_AVAILABLE and scan_result.failed_job_id:
+        logging.info(f"🔄 Reprise détectée! Job FAILED: {scan_result.failed_job_id}")
+
+        # Mettre à jour le job FAILED → RESUME_AVAILABLE
+        success = await asyncio.get_running_loop().run_in_executor(
+            None,
+            lambda: update_failed_job_to_resume_available(
+                scan_result.failed_job_id,
+                mountpoint
+            )
+        )
+
+        if success:
+            logging.info(f"✅ Job {scan_result.failed_job_id} mis à jour: RESUME_AVAILABLE")
+        else:
+            logging.warning(f"⚠️ Impossible de mettre à jour le job {scan_result.failed_job_id}")
+
+    # Cas 2: Notifier le serveur de la carte disponible (pour tous les cas)
+    await asyncio.get_running_loop().run_in_executor(
+        None,
+        lambda: notify_card_available(result_dict)
+    )
+
 
 async def main_loop():
     logging.info(f"🚀 Agent O-GMIT démarré. ID: {AGENT_ID}")
     logging.info(f"📡 Cerveau (API) : {os.environ.get('API_BASE_URL')}")
 
+    # v10.15.4: Initialiser le scanner de cartes avec callback
+    card_scanner = init_card_scanner(
+        api_notify_func=handle_card_scan_result,
+        project_name=DEFAULT_PROJECT_NAME
+    )
+
+    # Garder trace des cartes précédemment vues pour détecter les retraits
+    previous_mountpoints = set()
+
     while True:
         try:
             # 1. Scan du matériel (Disques)
             drives = get_available_drives()
+            current_mountpoints = {d["mountpoint"] for d in drives}
 
-            # 2. Envoi de l'état au serveur
+            # 2. Envoi de l'état au serveur (Heartbeat)
             if update_drives(drives):
                 pass  # Succès silencieux
             else:
                 logging.warning("Impossible de contacter le serveur (Heartbeat échoué).")
 
-            # 3. Polling des tâches (Commandes du serveur)
+            # 3. v10.15.4: Détecter les cartes retirées
+            removed_cards = previous_mountpoints - current_mountpoints
+            for mp in removed_cards:
+                logging.info(f"📤 Carte retirée: {mp}")
+                await asyncio.get_running_loop().run_in_executor(
+                    None,
+                    lambda mp=mp: notify_card_removed(mp)
+                )
+
+            previous_mountpoints = current_mountpoints
+
+            # 4. v10.15.4: Scanner les nouvelles cartes automatiquement
+            # Le scanner gère lui-même le cache des cartes déjà scannées
+            new_scans = await card_scanner.check_new_cards(drives)
+            if new_scans:
+                for scan in new_scans:
+                    logging.debug(f"Nouveau scan: {scan.mountpoint} -> {scan.status.value}")
+
+            # 5. Polling des tâches (Commandes du serveur)
             await poll_server(AGENT_ID, drives)
 
         except Exception as e:

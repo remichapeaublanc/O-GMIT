@@ -13,7 +13,21 @@ import shutil
 import math
 from typing import Optional, List, Dict
 
-from api_client import update_job_status, send_verification_request, check_duplicate_request, get_state_from_api
+from api_client import (
+    update_job_status,
+    send_verification_request,
+    check_duplicate_request,
+    get_state_from_api,
+    identify_card_request,
+    register_card_request
+)
+
+# v10.15.4: Import optionnel du card_scanner pour marquer carte busy/free
+try:
+    from modules.card_scanner import get_card_scanner
+    _CARD_SCANNER_AVAILABLE = True
+except ImportError:
+    _CARD_SCANNER_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
 
@@ -26,12 +40,28 @@ IGNORED_FILES = {".DS_Store"}
 SAMPLE_SIZE = 1024 * 1024  # 1 MB
 HASH_THRESHOLD_SIZE = 50 * 1024 * 1024
 
+# --- RETRY AUTOMATIQUE (v10.15) ---
+MAX_RETRIES = 3
+RETRY_DELAY_BASE = 5  # secondes
+RETRY_BACKOFF = 2     # multiplicateur
+
 # --- ALGORITHME ETA (v9.6) ---
 SMOOTHING_ALPHA = 0.05
 MIN_SAMPLE_INTERVAL = 0.5
 WARMUP_SAMPLES = 10
 PESSIMISM_BASE = 0.5
 PESSIMISM_START = 1.0
+
+
+# --- EXCEPTIONS POUR RETRY (v10.15) ---
+class RsyncRecoverableError(Exception):
+    """Erreurs qui peuvent être résolues par retry (réseau, timeout)."""
+    pass
+
+
+class RsyncFatalError(Exception):
+    """Erreurs qui ne peuvent pas être résolues (carte éjectée, corruption)."""
+    pass
 
 
 class RobustEtaEstimator:
@@ -126,6 +156,13 @@ class AsyncRsyncWorker:
         self.eta_estimator = RobustEtaEstimator()
         self.total_source_size = 0
 
+        # v10.15: Mode DELTA et retry
+        self.manifest: List[Dict] = []  # Liste complète des fichiers
+        self.files_to_transfer: List[Dict] = []  # Fichiers à transférer (peut être filtré en DELTA)
+        self.delta_mode = False  # True si on transfère seulement les nouveaux fichiers
+        self.retry_count = 0
+        self.delta_files_list_path = None  # Fichier temporaire pour --files-from
+
         server_path_raw = job["destination_path"]
         if server_path_raw.startswith("/nas"):
             self.rel_root_path = server_path_raw[4:].lstrip("/")
@@ -176,7 +213,8 @@ class AsyncRsyncWorker:
         first_file_hash = "nohash"
         try:
             for root, dirs, files in os.walk(self.source):
-                dirs[:] = [d for d in dirs if d not in IGNORED_DIRS]
+                # v10.15.2: Filtrer aussi les dossiers cachés (commençant par .)
+                dirs[:] = [d for d in dirs if d not in IGNORED_DIRS and not d.startswith(".")]
                 for f in files:
                     if f.startswith("."): continue
                     fp = os.path.join(root, f)
@@ -209,10 +247,13 @@ class AsyncRsyncWorker:
                 self.temp_mhl_path = tmp_file.name
 
             for root, dirs, files in os.walk(self.source):
-                dirs[:] = [d for d in dirs if d not in IGNORED_DIRS]
+                # v10.15.2: Filtrer aussi les dossiers cachés (commençant par .)
+                dirs[:] = [d for d in dirs if d not in IGNORED_DIRS and not d.startswith(".")]
                 for file_name in files:
-                    if file_name in IGNORED_FILES or file_name.startswith("._") or file_name.endswith(
-                        ".mhl.json"): continue
+                    # v10.15.2: Filtrer TOUS les fichiers cachés (commençant par .)
+                    # Cela inclut .DS_Store, ._*, .TemporaryItems, etc.
+                    if file_name.startswith(".") or file_name.endswith(".mhl.json"):
+                        continue
                     full_path = os.path.join(root, file_name)
                     relative_path = os.path.relpath(full_path, self.source)
                     try:
@@ -220,6 +261,7 @@ class AsyncRsyncWorker:
                         f_size = stats.st_size
 
                         if f_size > HASH_THRESHOLD_SIZE:
+                            # Gros fichiers: hash du début + fin (lecture disque)
                             hasher = xxhash.xxh64()
                             with open(full_path, 'rb') as f:
                                 hasher.update(f.read(SAMPLE_SIZE))
@@ -229,8 +271,15 @@ class AsyncRsyncWorker:
                             q_hash = hasher.hexdigest()
                             method = "quick_v1"
                         else:
-                            q_hash = "skipped_small_file"
-                            method = "size_mtime_only"
+                            # Petits fichiers: signature virtuelle sans lecture disque
+                            # v10.15.2: Basée sur taille + chemin SEULEMENT (pas mtime)
+                            # Le mtime peut changer quand on ajoute des fichiers sur la carte,
+                            # ce qui casserait l'identification de la carte
+                            hasher = xxhash.xxh64()
+                            sig_data = f"{f_size}_{relative_path}"
+                            hasher.update(sig_data.encode('utf-8'))
+                            q_hash = f"small_{hasher.hexdigest()}"
+                            method = "virtual_sig_v2"
 
                         manifest.append({
                             "path": relative_path,
@@ -302,187 +351,615 @@ class AsyncRsyncWorker:
                 logger.debug(f"AGT-M05: Impossible de supprimer {self.temp_mhl_path}: {e}")
             self.temp_mhl_path = None
 
-    async def run(self):
-        logger.info(f"Job {self.job_id} : Démarrage Analyse...")
+        # v10.15: Nettoyer le fichier delta si présent
+        if self.delta_files_list_path and os.path.exists(self.delta_files_list_path):
+            try:
+                os.remove(self.delta_files_list_path)
+                logger.debug(f"Fichier delta supprimé: {self.delta_files_list_path}")
+            except OSError:
+                pass
+            self.delta_files_list_path = None
 
-        self.card_signature = self._compute_card_signature()
+    def _classify_rsync_error(self, return_code: int, stderr: str) -> Exception:
+        """
+        v10.15: Classifie l'erreur rsync en récupérable ou fatale.
 
-        await self._report_status("RUNNING",
-                                  progress=0,
-                                  speed="Analyse...",
-                                  eta="Calcul...",
-                                  signature=self.card_signature)
+        Returns:
+            RsyncRecoverableError ou RsyncFatalError selon le type d'erreur
+        """
+        # Erreurs fatales (ne pas retry)
+        if "Device not configured" in stderr:
+            return RsyncFatalError("Carte éjectée pendant le transfert")
+        if "No such file or directory" in stderr and self.source in stderr:
+            return RsyncFatalError("Carte source introuvable (éjectée?)")
+        if return_code == 11:  # File vanished
+            return RsyncFatalError("Fichier disparu (carte éjectée?)")
+        if return_code == 28:  # No space left
+            return RsyncFatalError("Espace disque insuffisant sur le NAS")
+        if return_code == 5:  # I/O error
+            if "Input/output error" in stderr:
+                return RsyncFatalError("Erreur I/O - carte corrompue ou éjectée")
 
-        check_result = await asyncio.get_running_loop().run_in_executor(
-            None, lambda: check_duplicate_request(self.job_id, self.source, self.card_signature)
-        )
+        # Erreurs récupérables (retry possible)
+        if return_code == 12:  # Protocol error
+            return RsyncRecoverableError("Erreur protocole réseau - retry possible")
+        if return_code == 30:  # Timeout
+            return RsyncRecoverableError("Timeout réseau - retry possible")
+        if return_code == 35:  # Connection refused
+            return RsyncRecoverableError("Connexion refusée (NAS redémarré?) - retry possible")
+        if return_code == 10:  # Connection unexpectedly closed
+            return RsyncRecoverableError("Connexion interrompue - retry possible")
+        if return_code == 23:  # Partial transfer
+            # Erreur partielle: peut être réseau ou I/O
+            if "Connection" in stderr or "connection" in stderr:
+                return RsyncRecoverableError("Transfert partiel (réseau) - retry possible")
+            return RsyncRecoverableError("Transfert partiel - retry possible")
 
-        mode = "STANDARD"
+        # Par défaut: récupérable
+        return RsyncRecoverableError(f"Rsync code {return_code} - retry possible")
 
-        if check_result.get("status") == "DUPLICATE_FOUND":
-            prev_job = check_result.get("previous_job", {})
-            logger.warning(f"⚠️ Doublon détecté avec Job {prev_job.get('id')}")
+    def _build_rsync_command(self, mode: str = "STANDARD") -> List[str]:
+        """
+        v10.15: Construit la commande rsync selon le mode.
 
-            await self._report_status("DUPLICATE_DETECTED",
-                                      error_message=f"Doublon potentiel ({prev_job.get('status')})",
-                                      progress=0)
+        Args:
+            mode: "STANDARD", "RESUME", ou "DELTA"
 
-            decision = None
-            while not decision:
-                if self.stop_waiting_event.is_set(): return
-                state = await asyncio.get_running_loop().run_in_executor(None, get_state_from_api)
-                if state:
-                    for j in state.get("jobs", []):
-                        if j["id"] == self.job_id:
-                            if j["status"] == "RESUME":
-                                # --- CORRECTIF CRITIQUE v9.7 : Validation de Reprise ---
-                                # On vérifie si le job précédent avait un chemin valide.
-                                # Si annulé trop tôt, final_path est vide.
-                                prev_path_ui = prev_job.get("final_path")
-
-                                if prev_path_ui and prev_path_ui.startswith("/nas/"):
-                                    decision = "RESUME"
-                                    self.destination = self._ui_to_local_path(prev_path_ui)
-                                    self.final_path_for_ui = prev_path_ui
-                                    logger.info(f"🛠️ Mode REPRISE activé. Cible : {self.destination}")
-                                else:
-                                    # Si chemin invalide (Annulé), on bascule en Force New
-                                    logger.warning(
-                                        "⚠️ Reprise impossible (Chemin invalide/Annulé). Bascule en NOUVEAU.")
-                                    decision = "FORCE_NEW"
-
-                            elif j["status"] == "FORCE_NEW":
-                                decision = "FORCE_NEW"
-                                logger.info("🆕 Mode NOUVELLE COPIE forcé.")
-                            elif j["status"] == "CANCELLING":
-                                return
-
-                if not decision:
-                    await asyncio.sleep(2)
-
-            mode = decision
-
-        if mode != "RESUME":
-            self.destination = self._calculate_next_free_path()
-            self.final_path_for_ui = self._local_to_ui_path(self.destination)
-            logger.info(f"📂 Nouvelle destination calculée : {self.destination}")
-
-        await self._report_status("RUNNING", final_path=self.final_path_for_ui)
-
+        Returns:
+            Liste des arguments de la commande rsync
+        """
         rsync_flags = ["-av", "--info=progress2", "--outbuf=L", "--no-inc-recursive", "--exclude", "*.mhl.json"]
-        for d in IGNORED_DIRS: rsync_flags.extend(["--exclude", d])
-        for f in IGNORED_FILES: rsync_flags.extend(["--exclude", f])
+
+        for d in IGNORED_DIRS:
+            rsync_flags.extend(["--exclude", d])
+        for f in IGNORED_FILES:
+            rsync_flags.extend(["--exclude", f])
 
         if mode == "RESUME":
             rsync_flags.extend(["--inplace", "--no-whole-file", "--size-only", "-i"])
 
-        cmd = [RSYNC_BIN] + rsync_flags + [f"{self.source.rstrip('/')}/", self.destination]
+        elif mode == "DELTA" and self.delta_files_list_path:
+            # Mode DELTA: utiliser --files-from pour ne copier que les nouveaux fichiers
+            # IMPORTANT: --relative (-R) conserve la structure des répertoires
+            # --no-relative copie les fichiers à plat (BUG corrigé v10.15.1)
+            rsync_flags.extend([
+                "--files-from", self.delta_files_list_path,
+                "--relative"  # Conserver la structure relative des répertoires
+            ])
+            logger.info(f"🆕 Mode DELTA: {len(self.files_to_transfer)} fichiers à transférer")
 
-        mhl_temp_path = self._generate_quick_manifest()
-        if not mhl_temp_path:
-            await self._report_status("FAILED", error="Erreur Manifeste.")
+        return [RSYNC_BIN] + rsync_flags + [f"{self.source.rstrip('/')}/", self.destination]
+
+    def _prepare_delta_files_list(self) -> bool:
+        """
+        v10.15: Prépare le fichier de liste pour --files-from en mode DELTA.
+
+        Returns:
+            True si le fichier a été créé avec succès
+        """
+        if not self.files_to_transfer:
+            logger.warning("Aucun fichier à transférer en mode DELTA")
+            return False
+
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', delete=False, suffix='_delta.txt') as f:
+                for file_info in self.files_to_transfer:
+                    path = file_info.get("path", "")
+                    if path:
+                        f.write(path + '\n')
+                self.delta_files_list_path = f.name
+
+            logger.info(f"Fichier delta créé: {self.delta_files_list_path} ({len(self.files_to_transfer)} fichiers)")
+            return True
+
+        except Exception as e:
+            logger.error(f"Erreur création fichier delta: {e}")
+            return False
+
+    async def run(self):
+        """
+        v10.15.4: Méthode principale avec support DELTA, retry automatique et pré-scan.
+
+        Scénarios supportés:
+        - A: Nouvelle carte → transfert complet
+        - B: Transfert interrompu → reprise (RESUME)
+        - C: Carte formatée → nouvelle carte
+        - D: Même contenu (doublon) → prompt utilisateur
+        - E: Nouveaux fichiers ajoutés → mode DELTA
+        - F: Accumulation sur plusieurs jours → mode DELTA
+        - G: Fichiers supprimés → transfert ce qui reste
+        - H: Cartes identiques (backup) → doublon détecté
+        """
+        logger.info(f"Job {self.job_id} : Démarrage Analyse v10.15.4...")
+
+        # v10.15.4: Marquer la carte comme occupée (empêche le re-scan)
+        if _CARD_SCANNER_AVAILABLE:
+            try:
+                card_scanner = get_card_scanner()
+                card_scanner.mark_card_busy(self.source)
+                logger.debug(f"Carte {self.source} marquée comme occupée")
+            except Exception as e:
+                logger.debug(f"Impossible de marquer la carte: {e}")
+
+        try:
+            await self._run_internal()
+        finally:
+            # v10.15.4: Libérer la carte quand le job est terminé
+            if _CARD_SCANNER_AVAILABLE:
+                try:
+                    card_scanner = get_card_scanner()
+                    card_scanner.mark_card_free(self.source)
+                    logger.debug(f"Carte {self.source} libérée")
+                except Exception as e:
+                    logger.debug(f"Impossible de libérer la carte: {e}")
+
+    async def _run_internal(self):
+        """Logique interne du worker (extraite pour le try/finally)."""
+        # v10.15.4: Essayer d'utiliser le pré-scan si disponible
+        prescan_result = None
+        if _CARD_SCANNER_AVAILABLE:
+            try:
+                card_scanner = get_card_scanner()
+                prescan_result = card_scanner.get_scan_result(self.source)
+                if prescan_result:
+                    logger.info(f"📋 Utilisation du pré-scan: {prescan_result.status.value}, {prescan_result.total_files} fichiers")
+            except Exception as e:
+                logger.debug(f"Pré-scan non disponible: {e}")
+
+        # Étape 1: Calculer la signature de la carte (utiliser pré-scan si disponible)
+        await self._report_status("RUNNING",
+                                  progress=0,
+                                  speed="Analyse carte...",
+                                  eta="Calcul...")
+
+        if prescan_result and prescan_result.signature:
+            self.card_signature = prescan_result.signature
+            self.total_source_size = prescan_result.total_size
+            logger.info(f"⚡ Signature récupérée du pré-scan: {self.card_signature}")
+        else:
+            self.card_signature = self._compute_card_signature()
+
+        # Étape 2: Scanner la carte et générer le manifeste
+        await self._report_status("RUNNING",
+                                  progress=0,
+                                  speed="Scan fichiers...",
+                                  eta="Calcul...",
+                                  signature=self.card_signature)
+
+        # v10.15.4: Utiliser le manifeste du pré-scan si disponible
+        if prescan_result and prescan_result.manifest:
+            self.manifest = prescan_result.manifest
+            logger.info(f"⚡ Manifeste récupéré du pré-scan: {len(self.manifest)} fichiers")
+            # Créer un fichier MHL temporaire quand même pour la vérification finale
+            mhl_temp_path = self._generate_quick_manifest()
+        else:
+            mhl_temp_path = self._generate_quick_manifest()
+            if not mhl_temp_path:
+                await self._report_status("FAILED", error="Erreur lors du scan de la carte.")
+                return
+
+            # Charger le manifeste pour l'identification
+            try:
+                with open(self.temp_mhl_path, 'r') as f:
+                    mhl_data = json.load(f)
+                self.manifest = mhl_data.get("files", [])
+            except Exception as e:
+                logger.error(f"Erreur lecture manifeste: {e}")
+                await self._report_status("FAILED", error="Erreur lecture manifeste.")
+                return
+
+        if not self.manifest:
+            await self._report_status("FAILED", error="Carte vide ou illisible.")
             return
 
+        logger.info(f"📋 Manifeste: {len(self.manifest)} fichiers, signature: {self.card_signature}")
+
+        # v10.15.4: Vérifier si le job démarre déjà avec un statut d'action utilisateur
+        # Cela arrive quand l'utilisateur a choisi une action depuis le Dashboard
+        # après que le scan automatique ait détecté un cas spécial
+        initial_status = self.job.get("status", "PENDING")
+        mode = "STANDARD"
+        project_name = self.job.get("project_name", "Unknown")
+
+        if initial_status == "RESUME":
+            # L'utilisateur a cliqué "Réparer" sur un job RESUME_AVAILABLE
+            # On passe directement en mode RESUME sans refaire l'identification
+            prev_path = self.job.get("final_path") or self.job.get("destination_path")
+            prev_progress = self.job.get("progress", 0)
+
+            if prev_path:
+                logger.info(f"🔧 Démarrage direct en mode RESUME: {prev_path} ({prev_progress}%)")
+                mode = "RESUME"
+                # Convertir le path UI en path local si nécessaire
+                if prev_path.startswith("/nas/"):
+                    self.destination = self._ui_to_local_path(prev_path)
+                    self.final_path_for_ui = prev_path
+                else:
+                    self.destination = prev_path
+                    self.final_path_for_ui = self._local_to_ui_path(prev_path)
+
+                await self._report_status("RUNNING",
+                                          progress=prev_progress,
+                                          speed="Reprise en cours...",
+                                          eta="Calcul...",
+                                          error_message="")
+            else:
+                logger.warning("⚠️ Mode RESUME mais pas de chemin précédent, bascule en STANDARD")
+
+        elif initial_status == "FORCE_NEW":
+            # L'utilisateur a cliqué "Nouvelle copie"
+            logger.info("🆕 Démarrage direct en mode STANDARD (FORCE_NEW)")
+            mode = "STANDARD"
+            self.files_to_transfer = self.manifest
+
+        elif initial_status == "DELTA":
+            # L'utilisateur a cliqué "Nouveaux uniquement"
+            # On doit récupérer la liste des nouveaux fichiers depuis le pré-scan
+            logger.info("🆕 Démarrage direct en mode DELTA")
+            mode = "DELTA"
+            self.delta_mode = True
+            if prescan_result and prescan_result.new_files:
+                self.files_to_transfer = prescan_result.new_files
+                logger.info(f"📦 {len(self.files_to_transfer)} fichiers à transférer (depuis pré-scan)")
+            else:
+                # Fallback: on doit refaire l'identification pour obtenir les fichiers
+                logger.warning("⚠️ Pas de pré-scan avec new_files, refaire l'identification")
+                initial_status = "PENDING"  # Force l'identification normale
+
+        # Si pas de statut d'action, faire l'identification normale
+        if initial_status not in ["RESUME", "FORCE_NEW", "DELTA"] or (mode == "DELTA" and not self.files_to_transfer):
+            # Étape 3: Identifier la carte via le nouveau système v10.15
+            await self._report_status("RUNNING",
+                                      progress=0,
+                                      speed="Identification...",
+                                      eta="Calcul...",
+                                      signature=self.card_signature)
+
+            # v10.15.2: Passer la signature pour détecter les jobs FAILED existants
+            identify_result = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: identify_card_request(self.manifest, project_name, self.card_signature)
+            )
+
+            card_status = identify_result.get("status", "NEW")
+
+            # v10.15.2: Log complet du résultat d'identification pour debug
+            logger.info(f"🔍 Résultat identification: {card_status}")
+            logger.debug(f"🔍 Détails identification: {identify_result}")
+
+            # Étape 4: Gérer les différents cas selon l'identification
+            if card_status == "EXACT_MATCH":
+                # Scénario D/H: Doublon exact détecté
+                user_message = identify_result.get("user_message", "Cette carte a déjà été importée.")
+                logger.warning(f"⚠️ Doublon exact détecté: {user_message}")
+
+                await self._report_status("DUPLICATE_DETECTED",
+                                          error_message=user_message,
+                                          progress=0)
+
+                # Attendre décision utilisateur (FORCE_NEW, RESUME ou CANCELLING)
+                # RESUME = "Réparer" dans le Dashboard (même effet que FORCE_NEW pour un doublon)
+                decision = await self._wait_for_user_decision(accept_resume=True)
+                if decision is None or decision == "CANCELLING":
+                    return
+                elif decision in ["FORCE_NEW", "RESUME"]:
+                    mode = "STANDARD"
+                    logger.info("🆕 Mode NOUVELLE COPIE forcé par l'utilisateur.")
+
+            elif card_status == "PARTIAL_MATCH":
+                # Scénario E/F: Nouveaux fichiers détectés → Mode DELTA
+                new_files = identify_result.get("new_files", [])
+                new_count = identify_result.get("new_files_count", len(new_files))
+                existing_count = identify_result.get("existing_files_count", 0)
+                user_message = identify_result.get("user_message", f"{new_count} nouveaux fichiers, {existing_count} déjà importés")
+
+                logger.info(f"🆕 PARTIAL_MATCH: {new_count} nouveaux fichiers, {existing_count} déjà importés")
+
+                # v10.15.1: TOUJOURS demander confirmation pour DELTA
+                # L'utilisateur doit choisir entre copier uniquement les nouveaux ou tout recopier
+                await self._report_status("DELTA_DETECTED",
+                                          error_message=user_message,
+                                          progress=0,
+                                          new_files_count=new_count,
+                                          existing_files_count=existing_count)
+
+                decision = await self._wait_for_user_decision(accept_delta=True)
+                if decision is None or decision == "CANCELLING":
+                    return
+                elif decision == "FORCE_NEW":
+                    mode = "STANDARD"
+                    self.files_to_transfer = self.manifest
+                    logger.info("🆕 Mode STANDARD forcé par l'utilisateur (tout recopier)")
+                elif decision in ["DELTA", "RESUME"]:
+                    mode = "DELTA"
+                    self.files_to_transfer = new_files
+                    self.delta_mode = True
+                    logger.info(f"🆕 Mode DELTA confirmé: {new_count} fichiers à transférer")
+
+            elif card_status == "RESUMABLE":
+                # Scénario B: Transfert interrompu, reprise possible
+                # v10.15.2: previous_path peut être directement dans la réponse ou dans previous_card
+                prev_card = identify_result.get("previous_card", {})
+                prev_path = identify_result.get("previous_path") or prev_card.get("final_path")
+                prev_job_id = prev_card.get("job_id")
+                prev_progress = prev_card.get("progress", 0)
+                user_message = identify_result.get("user_message", "Reprise possible.")
+
+                logger.info(f"🔄 RESUMABLE détecté - job_id: {prev_job_id}, previous_path: {prev_path}, progress: {prev_progress}%")
+
+                if prev_path and prev_path.startswith("/nas/"):
+                    logger.info(f"🔄 Reprise détectée: {prev_path}")
+                    await self._report_status("RESUME_AVAILABLE",
+                                              error_message=user_message,
+                                              progress=prev_progress)
+
+                    decision = await self._wait_for_user_decision(accept_resume=True)
+                    if decision is None or decision == "CANCELLING":
+                        return
+                    elif decision == "RESUME":
+                        mode = "RESUME"
+                        self.destination = self._ui_to_local_path(prev_path)
+                        self.final_path_for_ui = prev_path
+
+                        # v10.15.3: Réutiliser le job FAILED existant au lieu d'en créer un nouveau
+                        # Cela permet de garder l'historique et la progression dans le même job
+                        if prev_job_id:
+                            old_job_id = self.job_id
+                            self.job_id = prev_job_id
+                            logger.info(f"🔄 Réutilisation du job FAILED: {prev_job_id} (remplace {old_job_id})")
+
+                            # Annuler le nouveau job orphelin (celui créé par le Dashboard)
+                            # On le masque simplement (visible=false) sans changer son statut
+                            # pour éviter qu'il apparaisse comme "annulé par l'utilisateur"
+                            await asyncio.get_running_loop().run_in_executor(
+                                None,
+                                lambda: update_job_status(old_job_id, "PENDING",
+                                                          error="",
+                                                          visible=False)
+                            )
+                            logger.info(f"🗑️ Job orphelin {old_job_id} masqué (visible=false)")
+
+                            # Mettre à jour le statut du job FAILED → RUNNING
+                            await self._report_status("RUNNING",
+                                                      progress=prev_progress,
+                                                      speed="Reprise en cours...",
+                                                      eta="Calcul...",
+                                                      error_message="")
+                    elif decision == "FORCE_NEW":
+                        mode = "STANDARD"
+                else:
+                    # Chemin invalide, traiter comme nouveau
+                    logger.warning(f"⚠️ RESUMABLE mais chemin invalide: {prev_path} - traitement comme nouvelle carte")
+                    mode = "STANDARD"
+
+            else:
+                # Scénario A/C: Nouvelle carte
+                mode = "STANDARD"
+                self.files_to_transfer = self.manifest
+                logger.info("✨ Nouvelle carte détectée - transfert complet")
+
+        # Étape 5: Préparer la destination
+        if mode != "RESUME":
+            self.destination = self._calculate_next_free_path()
+            self.final_path_for_ui = self._local_to_ui_path(self.destination)
+            logger.info(f"📂 Destination: {self.destination}")
+
+        await self._report_status("RUNNING", final_path=self.final_path_for_ui)
+
+        # Préparer le mode DELTA si nécessaire
+        if mode == "DELTA":
+            if not self._prepare_delta_files_list():
+                logger.warning("Impossible de préparer DELTA, bascule en STANDARD")
+                mode = "STANDARD"
+                self.delta_mode = False
+
+            # Recalculer la taille à transférer pour l'ETA
+            self.total_source_size = sum(f.get("size", 0) for f in self.files_to_transfer)
+            logger.info(f"📦 DELTA: {len(self.files_to_transfer)} fichiers, {self.total_source_size} octets")
+
+        # Créer le répertoire destination
         try:
             os.makedirs(self.destination, exist_ok=True)
         except PermissionError:
-            # Message clair pour l'utilisateur novice
-            await self._report_status("FAILED", error=f"❌ Destination inaccessible: {self.destination}. Vérifiez que le dossier NAS est monté en SMB sur ce Mac.")
+            await self._report_status("FAILED", error=f"❌ Destination inaccessible: {self.destination}. Vérifiez le montage SMB.")
             return
         except FileNotFoundError:
-            await self._report_status("FAILED", error=f"❌ Chemin destination introuvable: {self.destination}. Le volume NAS n'est peut-être pas monté.")
+            await self._report_status("FAILED", error=f"❌ Chemin introuvable: {self.destination}. Volume NAS non monté?")
             return
         except OSError as e:
-            await self._report_status("FAILED", error=f"❌ Erreur accès destination: {e}. Vérifiez le montage SMB du NAS.")
+            await self._report_status("FAILED", error=f"❌ Erreur accès: {e}")
             return
 
+        # Étape 6: Exécuter rsync avec retry automatique
+        cmd = self._build_rsync_command(mode)
+
+        transfer_success = False
+        self.retry_count = 0
+
+        while self.retry_count <= MAX_RETRIES:
+            try:
+                return_code, stderr = await self._execute_rsync(cmd)
+
+                if return_code == 0 or return_code == 24:
+                    # Succès
+                    transfer_success = True
+                    break
+
+                elif return_code in [20, -15, -2, -9]:
+                    # Arrêt utilisateur
+                    await self._report_status("FAILED", error="Arrêt utilisateur.")
+                    return
+
+                else:
+                    # Classifier l'erreur
+                    error = self._classify_rsync_error(return_code, stderr)
+
+                    if isinstance(error, RsyncFatalError):
+                        # Erreur fatale - pas de retry
+                        logger.error(f"❌ Erreur fatale: {error}")
+                        await self._report_status("FAILED", error=str(error))
+                        return
+
+                    elif isinstance(error, RsyncRecoverableError):
+                        # Erreur récupérable - retry possible
+                        self.retry_count += 1
+
+                        if self.retry_count > MAX_RETRIES:
+                            await self._report_status("FAILED",
+                                                      error=f"Échec après {MAX_RETRIES} tentatives: {error}")
+                            return
+
+                        delay = RETRY_DELAY_BASE * (RETRY_BACKOFF ** (self.retry_count - 1))
+                        logger.warning(f"⚠️ Retry {self.retry_count}/{MAX_RETRIES} dans {delay}s: {error}")
+
+                        await self._report_status("RETRYING",
+                                                  error_message=f"Tentative {self.retry_count}/{MAX_RETRIES}...",
+                                                  progress=self.eta_estimator.sample_count > 0 and
+                                                           int((self.eta_estimator.last_bytes / self.total_source_size) * 100) or 0)
+
+                        await asyncio.sleep(delay)
+
+                        # Reconstruire la commande en mode RESUME pour reprendre
+                        cmd = self._build_rsync_command("RESUME")
+
+            except asyncio.CancelledError:
+                await self.stop()
+                return
+
+            except Exception as e:
+                logger.error(f"Erreur inattendue rsync: {e}")
+                self.retry_count += 1
+                if self.retry_count > MAX_RETRIES:
+                    await self._report_status("FAILED", error=f"Erreur: {e}")
+                    return
+                await asyncio.sleep(RETRY_DELAY_BASE)
+
+        if not transfer_success:
+            await self._report_status("FAILED", error="Échec du transfert.")
+            return
+
+        # Étape 7: Transfert réussi
+        # v10.15.1: Envoyer le nombre de fichiers transférés
+        files_transferred = len(self.files_to_transfer) if self.files_to_transfer else len(self.manifest)
+        logger.info(f"✅ Copie terminée: {files_transferred} fichiers transférés.")
+        await self._report_status("TRANSFER_COMPLETE",
+                                  progress=100,
+                                  verification_progress=0,
+                                  final_path=self.final_path_for_ui,
+                                  files_count=files_transferred,
+                                  eta="")
+
+        # Étape 8: Envoyer le manifeste pour vérification
+        # v10.15.1: En mode DELTA, vérifier seulement les fichiers transférés
+        if self.temp_mhl_path and os.path.exists(self.temp_mhl_path):
+            try:
+                with open(self.temp_mhl_path, 'r') as f:
+                    mhl_data = json.load(f)
+
+                if not isinstance(mhl_data, dict) or "files" not in mhl_data:
+                    raise ValueError("MHL structure invalide")
+
+                # En mode DELTA, remplacer la liste des fichiers par ceux effectivement transférés
+                if self.delta_mode and self.files_to_transfer:
+                    logger.info(f"📋 Mode DELTA: vérification de {len(self.files_to_transfer)} fichiers (sur {len(mhl_data['files'])} total)")
+                    mhl_data["files"] = self.files_to_transfer
+                    mhl_data["delta_mode"] = True
+
+                await asyncio.get_running_loop().run_in_executor(
+                    None, lambda: send_verification_request(self.job_id, mhl_data)
+                )
+            except Exception as e:
+                logger.error(f"Erreur envoi MHL: {e}")
+
+        # Étape 9: Enregistrer la carte dans l'index (v10.15)
         try:
-            self.proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True
+            card_id = f"{self.job_id}_{self.card_signature[:16]}"
+            register_success = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: register_card_request(
+                    card_id=card_id,
+                    files=self.manifest,
+                    project_name=project_name,
+                    cadreur=self.job.get("cadreur", "Unknown"),
+                    camera=self.job.get("camera", "Unknown"),
+                    shoot_date=self.job.get("shoot_date", datetime.date.today().strftime("%Y-%m-%d"))
+                )
             )
-            self.pgid = os.getpgid(self.proc.pid)
-            last_update = 0
-
-            async for line in self._read_stream_until_cr(self.proc.stdout):
-                if not line: continue
-
-                transferred_bytes, progress, speed = self._parse_rsync_line(line)
-
-                if transferred_bytes is not None:
-                    now = asyncio.get_running_loop().time()
-                    if not self.is_paused and ((now - last_update > 1.0) or (progress == 100)):
-                        eta_str = self.eta_estimator.update(transferred_bytes, self.total_source_size)
-
-                        await self._report_status("RUNNING",
-                                                  progress=progress,
-                                                  speed=speed,
-                                                  eta=eta_str)
-                        last_update = now
-
-            return_code = await self.proc.wait()
-
-            if return_code == 0 or return_code == 24:
-                logger.info("Copie terminee.")
-                await self._report_status("TRANSFER_COMPLETE", progress=100, verification_progress=0,
-                                          final_path=self.final_path_for_ui, eta="")
-
-                if self.temp_mhl_path and os.path.exists(self.temp_mhl_path):
-                    try:
-                        with open(self.temp_mhl_path, 'r') as f:
-                            mhl_data = json.load(f)
-
-                        # AGT-M02: Validation du JSON manifeste avant envoi
-                        if not isinstance(mhl_data, dict):
-                            raise ValueError("MHL data doit etre un dictionnaire")
-                        if "files" not in mhl_data:
-                            raise ValueError("MHL data doit contenir une cle 'files'")
-                        if not isinstance(mhl_data["files"], list):
-                            raise ValueError("MHL files doit etre une liste")
-
-                        await asyncio.get_running_loop().run_in_executor(None,
-                                                                         lambda: send_verification_request(self.job_id,
-                                                                                                           mhl_data))
-                    except json.JSONDecodeError as e:
-                        logger.error(f"AGT-M02: MHL JSON invalide: {e}")
-                    except ValueError as e:
-                        logger.error(f"AGT-M02: MHL structure invalide: {e}")
-                    except Exception as e:
-                        logger.error(f"Erreur envoi MHL: {e}")
-                    try:
-                        os.remove(self.temp_mhl_path)
-                    except OSError as e:
-                        # STAB-02: Log si on ne peut pas supprimer le fichier temp
-                        logger.debug(f"Impossible de supprimer le MHL temporaire: {e}")
-
-                logger.info("Attente ordre final...")
-                while not self.stop_waiting_event.is_set():
-                    try:
-                        await asyncio.wait_for(self.stop_waiting_event.wait(), timeout=5.0)
-                    except asyncio.TimeoutError:
-                        pass
-
-            elif return_code in [20, -15, -2, -9]:
-                await self._report_status("FAILED", error="Arrêt utilisateur.")
+            if register_success:
+                logger.info(f"✅ Carte enregistrée: {len(self.manifest)} fichiers indexés")
             else:
-                err_bytes = await self.proc.stderr.read()
-                err_msg = err_bytes.decode()
-                clean_err = f"Rsync Code {return_code}"
-                if return_code == 23:
-                    clean_err = "Erreur 23: I/O (Disque ?)"
-                elif return_code == 12:
-                    clean_err = "Erreur 12: Espace/Réseau"
-                elif "Device not configured" in err_msg:
-                    clean_err = "Erreur Critique: Carte éjectée !"
-                await self._report_status("FAILED", error=clean_err)
-
-        except asyncio.CancelledError:
-            await self.stop()
+                logger.warning(f"⚠️ Enregistrement carte échoué (serveur a retourné erreur)")
         except Exception as e:
-            logger.error(f"Crash: {e}")
-            await self._report_status("FAILED", error=str(e))
-        finally:
-            # AGT-M05: Nettoyage des ressources temporaires dans tous les cas
-            self._cleanup_temp_resources()
+            logger.warning(f"⚠️ Enregistrement carte échoué: {e}")
+
+        # Attendre ordre final (éjection)
+        logger.info("Attente ordre final...")
+        while not self.stop_waiting_event.is_set():
+            try:
+                await asyncio.wait_for(self.stop_waiting_event.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _wait_for_user_decision(self, accept_delta: bool = False, accept_resume: bool = False) -> Optional[str]:
+        """
+        v10.15: Attend une décision utilisateur via polling de l'API.
+
+        Args:
+            accept_delta: Si True, accepte aussi DELTA comme décision
+            accept_resume: Si True, accepte aussi RESUME comme décision
+
+        Returns:
+            La décision ("FORCE_NEW", "DELTA", "RESUME", "CANCELLING") ou None si timeout/arrêt
+        """
+        valid_decisions = {"FORCE_NEW", "CANCELLING"}
+        if accept_delta:
+            valid_decisions.add("DELTA")
+            valid_decisions.add("RESUME")  # RESUME = accepter DELTA
+        if accept_resume:
+            valid_decisions.add("RESUME")
+
+        while not self.stop_waiting_event.is_set():
+            state = await asyncio.get_running_loop().run_in_executor(None, get_state_from_api)
+            if state:
+                for j in state.get("jobs", []):
+                    if j["id"] == self.job_id:
+                        status = j.get("status", "")
+                        if status in valid_decisions:
+                            return status
+            await asyncio.sleep(2)
+
+        return None
+
+    async def _execute_rsync(self, cmd: List[str]) -> tuple:
+        """
+        v10.15: Exécute rsync et retourne (return_code, stderr).
+        """
+        self.proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True
+        )
+        self.pgid = os.getpgid(self.proc.pid)
+        last_update = 0
+
+        async for line in self._read_stream_until_cr(self.proc.stdout):
+            if not line:
+                continue
+
+            transferred_bytes, progress, speed = self._parse_rsync_line(line)
+
+            if transferred_bytes is not None:
+                now = asyncio.get_running_loop().time()
+                if not self.is_paused and ((now - last_update > 1.0) or (progress == 100)):
+                    eta_str = self.eta_estimator.update(transferred_bytes, self.total_source_size)
+
+                    await self._report_status("RUNNING",
+                                              progress=progress,
+                                              speed=speed,
+                                              eta=eta_str)
+                    last_update = now
+
+        return_code = await self.proc.wait()
+        stderr_bytes = await self.proc.stderr.read()
+        stderr = stderr_bytes.decode('utf-8', errors='replace')
+
+        return return_code, stderr
 
     async def _report_status(self, s, error=None, **kwargs):
         loop = asyncio.get_running_loop()

@@ -116,3 +116,181 @@ def check_duplicate_request(job_id: str, mountpoint: str, signature: str) -> dic
         return {"status": "NEW"}
 
     return result
+
+
+# --- v10.15 : Nouvel endpoint d'identification de carte ---
+def identify_card_request(files: List[Dict], project_name: str, signature: str = None) -> dict:
+    """
+    Identifie une carte via le nouvel endpoint v10.15.
+
+    Args:
+        files: Liste des fichiers avec {path, size, quick_hash/xxhash64}
+        project_name: Nom du projet
+        signature: Signature de la carte (v10.15.2 - pour détecter les jobs FAILED)
+
+    Returns:
+        {
+            "status": "NEW" | "EXACT_MATCH" | "PARTIAL_MATCH" | "RESUMABLE",
+            "new_files": [...] si PARTIAL_MATCH,
+            "new_files_count": N,
+            "existing_files_count": N,
+            "user_message": "...",
+            "prompt_required": bool,
+            "previous_card": {...} si RESUMABLE
+        }
+    """
+    endpoint = "/api/cards/identify"
+    payload = {
+        "files": files,
+        "project_name": project_name,
+        "source": "agent"
+    }
+    # v10.15.2: Ajouter la signature pour détecter les jobs FAILED existants
+    if signature:
+        payload["signature"] = signature
+
+    result = _post(endpoint, payload)
+
+    if not result:
+        # En cas d'erreur, considérer comme nouvelle carte (sécurité)
+        logger.warning("Identification carte échouée - traitement comme nouvelle carte")
+        return {"status": "NEW", "new_files": files, "new_files_count": len(files)}
+
+    return result
+
+
+def register_card_request(
+    card_id: str,
+    files: List[Dict],
+    project_name: str,
+    cadreur: str,
+    camera: str,
+    shoot_date: str
+) -> bool:
+    """
+    Enregistre une carte après transfert réussi (v10.15).
+
+    Returns:
+        True si succès
+    """
+    endpoint = "/api/cards/register-v2"
+    payload = {
+        "card_id": card_id,
+        "files": files,
+        "project_name": project_name,
+        "cadreur": cadreur,
+        "camera": camera,
+        "shoot_date": shoot_date,
+        "source": "agent"
+    }
+
+    result = _post(endpoint, payload)
+
+    if result and result.get("status") == "success":
+        logger.info(f"✅ Carte enregistrée: {result.get('files_indexed', 0)} fichiers indexés")
+        return True
+    else:
+        logger.error(f"Erreur enregistrement carte: {result}")
+        return False
+
+
+# --- v10.15.4 : Endpoints pour scan automatique des cartes ---
+
+def notify_card_available(scan_result: dict) -> dict:
+    """
+    v10.15.4: Notifie le serveur qu'une carte scannée est disponible.
+
+    Appelé automatiquement après le scan d'une nouvelle carte.
+    Le serveur stocke cette information pour que le Dashboard puisse
+    afficher les cartes disponibles et leurs statuts.
+
+    Args:
+        scan_result: Résultat du scan {
+            "mountpoint": str,
+            "status": "AVAILABLE" | "RESUME_AVAILABLE" | "DELTA_AVAILABLE" | "DUPLICATE",
+            "signature": str,
+            "total_files": int,
+            "total_size": int,
+            "failed_job_id": str (si RESUME_AVAILABLE),
+            "failed_job_path": str (si RESUME_AVAILABLE),
+            "new_files_count": int (si DELTA_AVAILABLE),
+            ...
+        }
+
+    Returns:
+        Réponse de l'API ou {"status": "error"} si échec
+    """
+    endpoint = "/api/cards/notify-available"
+    payload = {
+        "agent_id": AGENT_ID,
+        **scan_result
+    }
+
+    result = _post(endpoint, payload)
+
+    if result:
+        logger.debug(f"Notification carte: {scan_result.get('status')} -> {result.get('status')}")
+        return result
+
+    logger.warning(f"Échec notification carte {scan_result.get('mountpoint')}")
+    return {"status": "error"}
+
+
+def update_failed_job_to_resume_available(job_id: str, mountpoint: str) -> bool:
+    """
+    v10.15.4: Met à jour un job FAILED vers RESUME_AVAILABLE.
+
+    Appelé quand le scan automatique détecte qu'une carte correspond
+    à un job FAILED existant. Le Dashboard affichera alors les boutons
+    "Annuler", "Nouvelle copie", "Réparer".
+
+    Args:
+        job_id: ID du job FAILED à mettre à jour
+        mountpoint: Point de montage de la carte (pour vérification)
+
+    Returns:
+        True si succès
+    """
+    endpoint = f"/api/jobs/update/{job_id}"
+    payload = {
+        "status": "RESUME_AVAILABLE",
+        "error_message": "Carte réinsérée - reprise possible",
+        "drive_mountpoint": mountpoint
+    }
+
+    result = _post(endpoint, payload)
+
+    if result and result.get("status") in ["updated", "success"]:
+        logger.info(f"✅ Job {job_id} mis à jour: FAILED → RESUME_AVAILABLE")
+        return True
+    else:
+        logger.error(f"Échec mise à jour job {job_id}: {result}")
+        return False
+
+
+def notify_card_removed(mountpoint: str) -> bool:
+    """
+    v10.15.4: Notifie le serveur qu'une carte a été retirée.
+
+    Permet au Dashboard de savoir que la carte n'est plus disponible
+    et éventuellement de mettre à jour l'état d'un job RESUME_AVAILABLE.
+
+    Args:
+        mountpoint: Point de montage de la carte retirée
+
+    Returns:
+        True si succès
+    """
+    endpoint = "/api/cards/notify-removed"
+    payload = {
+        "agent_id": AGENT_ID,
+        "mountpoint": mountpoint
+    }
+
+    result = _post(endpoint, payload)
+
+    if result and result.get("status") == "ok":
+        logger.debug(f"Carte retirée notifiée: {mountpoint}")
+        return True
+
+    return False
