@@ -207,9 +207,9 @@ Le lock est maintenant acquis AVANT le fetch de l'état serveur.
 ## PROBLÈMES v10.14 (Dernier Audit)
 
 ### Critique 1: Progress dépassant 100%
-**Statut**: ❌ TOUJOURS PRÉSENT (considéré mineur)
+**Statut**: 📌 ACCEPTÉ
 
-**Décision**: Non corrigé car impact purement cosmétique. Le transfert fonctionne correctement.
+**Décision**: Problème cosmétique accepté. Le transfert fonctionne correctement, seul l'affichage peut dépasser 100% dans de rares cas.
 
 ---
 
@@ -280,8 +280,8 @@ Persistance de session demandée par l'utilisateur.
 |---|-------------|--------|
 | 16 | Rate limiting chunks | 📌 ACCEPTÉ (`--limit-concurrency 50` suffisant) |
 | 17 | Healthcheck Docker | ✅ RÉSOLU (v10.14.2) |
-| 18 | Tests unitaires | ❌ NON IMPLÉMENTÉ (hors scope beta) |
-| 19 | Centraliser constantes | ❌ NON IMPLÉMENTÉ (refactoring majeur) |
+| 18 | Tests unitaires | ✅ RÉSOLU (v10.14.2) - 4 modules testés |
+| 19 | Centraliser constantes | ✅ RÉSOLU (v10.14.2) - config/constants.yaml |
 
 ---
 

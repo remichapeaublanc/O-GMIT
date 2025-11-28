@@ -1,0 +1,119 @@
+# =============================================================================
+# O-GMIT - CONSTANTES DE CONFIGURATION CENTRALISÉES
+# =============================================================================
+# Version: 10.14.2
+# Date: 28 novembre 2025
+#
+# Ce fichier centralise toutes les constantes utilisées par l'API.
+# Les constantes de l'agent macOS restent dans le code car l'agent
+# ne lit pas ce fichier (il est sur les machines clientes).
+#
+# ATTENTION: Après modification, redémarrer les containers Docker.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# UPLOAD - Configuration des uploads PWA
+# -----------------------------------------------------------------------------
+upload:
+  # Taille des chunks en bytes (60 Mo)
+  # Doit être > quick_hash_threshold pour que le hash fonctionne
+  chunk_size_bytes: 62914560  # 60 * 1024 * 1024
+
+  # Timeout après lequel un upload inactif est nettoyé (heures)
+  timeout_hours: 24
+
+  # Taille maximale d'un upload (Go)
+  max_size_gb: 500
+
+  # Nombre maximum d'uploads simultanés
+  max_concurrent: 10
+
+# -----------------------------------------------------------------------------
+# HASH - Configuration du Quick Hash
+# -----------------------------------------------------------------------------
+hash:
+  # Taille de l'échantillon pour le quick hash (bytes)
+  # Premier Mo + dernier Mo du fichier
+  sample_size_bytes: 1048576  # 1 * 1024 * 1024
+
+  # Seuil au-dessus duquel on utilise quick hash au lieu de hash complet (bytes)
+  # Fichiers > 50 Mo utilisent quick hash
+  threshold_bytes: 52428800  # 50 * 1024 * 1024
+
+# -----------------------------------------------------------------------------
+# STATE - Gestion de l'état (tasks.json)
+# -----------------------------------------------------------------------------
+state:
+  # Intervalle de compaction du WAL (secondes)
+  wal_compaction_interval: 300  # 5 minutes
+
+  # Seuil de changement de progress pour écrire dans le WAL (%)
+  progress_update_threshold: 5
+
+# -----------------------------------------------------------------------------
+# POLLING - Fréquences de rafraîchissement
+# -----------------------------------------------------------------------------
+polling:
+  # Intervalle de polling PWA vers API (secondes)
+  pwa_interval: 1.5
+
+  # Intervalle de refresh dashboard (secondes)
+  dashboard_interval: 2.5
+
+  # Intervalle de polling agent macOS (secondes)
+  agent_interval: 2.0
+
+  # Timeout de détection déconnexion PWA (secondes)
+  disconnection_timeout: 10
+
+# -----------------------------------------------------------------------------
+# ETA - Paramètres de l'estimateur de temps restant (Agent)
+# -----------------------------------------------------------------------------
+eta:
+  # Facteur de lissage pour la moyenne mobile
+  smoothing_alpha: 0.05
+
+  # Intervalle minimum entre deux échantillons (secondes)
+  min_sample_interval: 0.5
+
+  # Nombre d'échantillons avant de commencer l'estimation
+  warmup_samples: 10
+
+  # Facteur de pessimisme de base
+  pessimism_base: 0.5
+
+  # Facteur de pessimisme au début du transfert
+  pessimism_start: 1.0
+
+# -----------------------------------------------------------------------------
+# FICHIERS IGNORÉS - Ne pas transférer ces fichiers/dossiers
+# -----------------------------------------------------------------------------
+ignored:
+  # Dossiers système à ignorer
+  directories:
+    - ".Spotlight-V100"
+    - ".fseventsd"
+    - ".Trashes"
+    - "System Volume Information"
+    - "$RECYCLE.BIN"
+
+  # Fichiers à ignorer
+  files:
+    - ".DS_Store"
+
+  # Volumes macOS à ignorer (agent)
+  volumes:
+    - "Macintosh HD"
+    - "Time Machine"
+    - "O-GMIT_tests"
+    - "docker"
+
+# -----------------------------------------------------------------------------
+# CACHE - Configuration du cache dashboard
+# -----------------------------------------------------------------------------
+cache:
+  # Durée de vie du cache config lists (secondes)
+  config_lists_ttl: 120  # 2 minutes
+
+  # Durée de vie du cache état (secondes)
+  state_ttl: 5
