@@ -335,6 +335,84 @@
             font-weight: 600;
         }
 
+        /* v10.16: Animation de vérification */
+        .progress-bar.verifying {
+            background: linear-gradient(90deg, var(--primary), #f39c12, var(--primary));
+            background-size: 200% 100%;
+            animation: verifying-pulse 1.5s ease-in-out infinite;
+        }
+
+        @keyframes verifying-pulse {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+
+        /* v10.16: Modal de décision utilisateur */
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.7);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+            backdrop-filter: blur(4px);
+        }
+
+        .modal-content {
+            background: var(--bg-card);
+            border-radius: 16px;
+            padding: 32px;
+            max-width: 480px;
+            width: 90%;
+            text-align: center;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+        }
+
+        .modal-stats {
+            display: flex;
+            justify-content: center;
+            gap: 32px;
+            margin: 16px 0;
+            padding: 16px;
+            background: var(--bg-secondary);
+            border-radius: 8px;
+        }
+
+        .modal-stats .stat-existing {
+            color: var(--success);
+            font-weight: 600;
+        }
+
+        .modal-stats .stat-new {
+            color: var(--primary);
+            font-weight: 600;
+        }
+
+        .modal-buttons {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .modal-buttons .btn {
+            width: 100%;
+            padding: 14px 20px;
+        }
+
+        .modal-buttons .btn-recommended {
+            background: var(--success);
+            border-color: var(--success);
+        }
+
+        .modal-buttons .btn-recommended:hover {
+            background: #1e8449;
+        }
+
         .progress-stats {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
@@ -718,19 +796,60 @@
                 </div>
             </div>
         </section>
+
+        <!-- v10.16: Step 4b: Corrupted/Error -->
+        <section id="corruptedSection" class="config-section">
+            <div class="card" style="text-align: center;">
+                <div style="font-size: 64px; margin-bottom: 20px; color: var(--error);">&#9888;</div>
+                <h2 style="justify-content: center; color: var(--error);">Erreur de verification</h2>
+                <p style="color: var(--text-muted); margin: 20px 0;" id="corruptedMessage">
+                    Certains fichiers n'ont pas ete transferes correctement.
+                </p>
+                <div id="corruptedDetails" style="text-align: left; max-height: 200px; overflow-y: auto; background: var(--bg-secondary); padding: 12px; border-radius: 8px; margin: 16px 0; font-family: monospace; font-size: 0.85rem; display: none;">
+                </div>
+                <div class="actions" style="justify-content: center; gap: 12px;">
+                    <button class="btn btn-secondary" onclick="resetUploader()">
+                        Abandonner
+                    </button>
+                    <button class="btn btn-primary" onclick="retryUpload()">
+                        Reessayer
+                    </button>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- v10.16: Modal pour choix utilisateur (DELTA, DUPLICATE, RESUME) -->
+    <div id="decisionModal" class="modal-overlay" style="display: none;">
+        <div class="modal-content">
+            <div id="modalIcon" style="font-size: 48px; margin-bottom: 16px;">📁</div>
+            <h3 id="modalTitle">Choix requis</h3>
+            <p id="modalMessage" style="color: var(--text-muted); margin: 16px 0;"></p>
+            <div id="modalStats" class="modal-stats" style="display: none;">
+                <span class="stat-existing">✓ <span id="modalExisting">0</span> déjà copiés</span>
+                <span class="stat-new">➕ <span id="modalNew">0</span> nouveaux</span>
+            </div>
+            <div id="modalButtons" class="modal-buttons" style="margin-top: 24px;">
+                <!-- Boutons dynamiques ajoutés par JavaScript -->
+            </div>
+        </div>
     </div>
 
     <script>
         // ============================================================
         // O-GMIT PWA Uploader - Client JavaScript
-        // Version 10.7 - Optimisation gros fichiers + Fix crypto.subtle HTTP
+        // Version 10.16 - Retry réseau robuste avec backoff exponentiel
         // ============================================================
 
         // Configuration
         const CHUNK_SIZE = 60 * 1024 * 1024; // 60MB chunks (v10.9 - above 50MB quick hash threshold)
         const MAX_CONCURRENT_CHUNKS = 3;
-        const RETRY_ATTEMPTS = 3;
-        const RETRY_DELAY = 1000;
+
+        // v10.16: Retry réseau robuste avec backoff exponentiel plus agressif
+        const RETRY_ATTEMPTS = 5;           // 5 tentatives au lieu de 3
+        const RETRY_DELAY_BASE = 5000;      // 5s de base (au lieu de 1s)
+        const RETRY_DELAY_MAX = 60000;      // 60s maximum
+        const RETRY_DELAY = RETRY_DELAY_BASE; // Compatibilité avec ancien code
 
         // Configuration Hash Rapide (compatible agent macOS)
         const QUICK_HASH_SAMPLE_SIZE = 1024 * 1024; // 1 MB
@@ -743,6 +862,86 @@
 
         // PWA-M01: Configuration detection doublons
         const DUPLICATE_HISTORY_DAYS = 30; // Garder historique 30 jours pour detection doublons
+
+        // ============================================================
+        // v10.16: FETCH AVEC RETRY ROBUSTE
+        // ============================================================
+
+        /**
+         * Wrapper fetch avec retry automatique et backoff exponentiel.
+         * Utiliser pour toutes les requêtes critiques (init, complete, etc.)
+         *
+         * @param {string} url - URL à appeler
+         * @param {object} options - Options fetch standard
+         * @param {object} retryOptions - Options de retry
+         * @returns {Promise<Response>} - Réponse fetch
+         */
+        async function fetchWithRetry(url, options = {}, retryOptions = {}) {
+            const maxRetries = retryOptions.maxRetries ?? RETRY_ATTEMPTS;
+            const baseDelay = retryOptions.baseDelay ?? RETRY_DELAY_BASE;
+            const maxDelay = retryOptions.maxDelay ?? RETRY_DELAY_MAX;
+            const timeout = retryOptions.timeout ?? 30000;  // 30s par défaut
+            const showRetryUI = retryOptions.showRetryUI ?? true;
+            const context = retryOptions.context ?? 'requête';
+
+            let lastError;
+
+            for (let attempt = 0; attempt < maxRetries; attempt++) {
+                // Créer un AbortController pour le timeout
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), timeout);
+
+                try {
+                    const response = await fetch(url, {
+                        ...options,
+                        signal: controller.signal
+                    });
+
+                    clearTimeout(timeoutId);
+
+                    // Succès ou erreur client (4xx) = pas de retry
+                    if (response.ok || (response.status >= 400 && response.status < 500)) {
+                        return response;
+                    }
+
+                    // Erreur serveur (5xx) = retry
+                    throw new Error(`HTTP ${response.status}`);
+
+                } catch (error) {
+                    clearTimeout(timeoutId);
+                    lastError = error;
+
+                    // Déterminer le message d'erreur
+                    let errorType = 'réseau';
+                    if (error.name === 'AbortError') {
+                        errorType = 'timeout';
+                    } else if (error.message.includes('HTTP 5')) {
+                        errorType = 'serveur';
+                    }
+
+                    // Dernière tentative = on abandonne
+                    if (attempt >= maxRetries - 1) {
+                        console.error(`❌ ${context}: échec après ${maxRetries} tentatives (${errorType})`);
+                        throw lastError;
+                    }
+
+                    // Calculer le délai avec backoff exponentiel (5s, 10s, 20s, 40s, 60s max)
+                    const delay = Math.min(baseDelay * Math.pow(2, attempt), maxDelay);
+
+                    console.warn(`⚠️ ${context}: tentative ${attempt + 1}/${maxRetries} échouée (${errorType}), retry dans ${delay/1000}s...`);
+
+                    // Afficher l'indicateur de reconnexion
+                    if (showRetryUI && typeof showStatus === 'function') {
+                        showStatus(`Reconnexion... (${attempt + 1}/${maxRetries})`, 'warning');
+                    }
+
+                    // Attendre avant de réessayer
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                }
+            }
+
+            throw lastError;
+        }
 
         // State
         let config = {
@@ -1670,52 +1869,57 @@
 
                 console.log(`Signature carte: ${cardSignature.substring(0, 16)}... (${quickManifest.length} fichiers)`);
 
-                // Verifier avec le serveur
-                showStatus('Verification serveur...', 'warning');
-                document.getElementById('currentFileName').textContent = 'Recherche de doublons...';
+                // v10.15: Identification carte via nouveau systeme HashMap+SQLite (ultra-rapide)
+                showStatus('Identification carte...', 'warning');
+                document.getElementById('currentFileName').textContent = 'Analyse en cours...';
 
-                const checkResponse = await fetch(`${config.serverUrl}/api/cards/check-v2`, {
+                const identifyResponse = await fetch(`${config.serverUrl}/api/cards/identify`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
                         'X-API-Token': config.apiToken
                     },
                     body: JSON.stringify({
-                        signature: cardSignature,
+                        files: quickManifest.map(qm => ({
+                            path: qm.path,
+                            size: qm.size,
+                            quick_hash: qm.quick_hash
+                        })),
                         project_name: config.projectName,
-                        files: quickManifest
+                        source: 'pwa'
                     })
                 });
 
-                if (!checkResponse.ok) {
-                    console.warn('Verification doublons echouee, on continue...');
+                if (!identifyResponse.ok) {
+                    console.warn('Identification echouee, on continue comme nouvelle carte...');
                 } else {
-                    const checkResult = await checkResponse.json();
-                    console.log('Resultat verification:', checkResult);
+                    const identifyResult = await identifyResponse.json();
+                    console.log('Resultat identification v10.15:', identifyResult);
 
-                    // Gerer les differents cas
-                    const userChoice = await handleDuplicateCheck(checkResult, quickManifest);
+                    // Gerer les differents cas avec le nouveau format
+                    const userChoice = await handleCardIdentification(identifyResult, quickManifest);
 
                     if (userChoice === 'CANCEL') {
                         showSection('uploadSection');
                         showStatus('Upload annule par l\'utilisateur', 'warning');
+                        uploadState.isUploading = false;
                         return;
                     }
 
                     if (userChoice === 'DELTA') {
                         // Filtrer pour ne garder que les nouveaux fichiers
-                        const newFilePaths = new Set(checkResult.new_files.map(f => f.path));
+                        const newFilePaths = new Set(identifyResult.new_files.map(f => f.path));
                         uploadState.files = uploadState.files.filter(f => {
                             const path = f.webkitRelativePath || f.name;
                             return newFilePaths.has(path);
                         });
                         uploadState.totalBytes = uploadState.files.reduce((sum, f) => sum + f.size, 0);
 
-                        // v10.13.1: IMPORTANT - Filtrer aussi quickManifest pour coherence avec serveur
-                        // Sinon le serveur attend N fichiers mais on n'en uploade que M < N
+                        // Filtrer aussi quickManifest pour coherence avec serveur
                         quickManifest = quickManifest.filter(qm => newFilePaths.has(qm.path));
 
-                        console.log(`Upload delta: ${uploadState.files.length} nouveaux fichiers (manifest: ${quickManifest.length})`);
+                        console.log(`Mode DELTA: ${uploadState.files.length} nouveaux fichiers`);
+                        showStatus(`${uploadState.files.length} nouveaux fichiers a uploader`, 'warning');
                     }
                 }
 
@@ -1946,6 +2150,12 @@
                     }
                 }
 
+                // v10.16: Si l'état est CORRUPTED, afficher la section dédiée
+                if (uploadState.status === 'CORRUPTED') {
+                    showCorruptedSection(error.message);
+                    return;
+                }
+
                 // Proposer de reprendre ou abandonner
                 const errorMsg = error.message.includes('fetch')
                     ? 'Connexion perdue. Cliquez sur Reprendre quand le reseau est retabli.'
@@ -1969,6 +2179,24 @@
                 cancelBtn.textContent = '❌ Abandonner';
                 cancelBtn.onclick = () => abandonUpload();
             }
+        }
+
+        // v10.16: Afficher l'écran d'erreur de vérification (CORRUPTED)
+        function showCorruptedSection(errorMessage) {
+            document.getElementById('corruptedMessage').textContent = errorMessage || 'Certains fichiers n\'ont pas ete transferes correctement.';
+
+            // Afficher les détails si disponibles
+            const detailsEl = document.getElementById('corruptedDetails');
+            if (uploadState.corruptedFiles && uploadState.corruptedFiles.length > 0) {
+                detailsEl.innerHTML = uploadState.corruptedFiles.map(f =>
+                    `<div style="color: var(--error);">❌ ${escapeHtml(f)}</div>`
+                ).join('');
+                detailsEl.style.display = 'block';
+            } else {
+                detailsEl.style.display = 'none';
+            }
+
+            showSection('corruptedSection');
         }
 
         // v10.12.2: Abandonner proprement un upload en erreur
@@ -2094,46 +2322,141 @@
         }
 
         async function handleDuplicateCheck(checkResult, quickManifest) {
-            // Gere le resultat de la verification de doublons
+            // DEPRECATED v10.15: Utiliser handleCardIdentification a la place
+            // Conserve pour compatibilite avec ancien endpoint check-v2
+            console.warn('handleDuplicateCheck est deprecated, utiliser handleCardIdentification');
+            return handleCardIdentification(checkResult, quickManifest);
+        }
+
+        // ============================================================
+        // v10.16: MODAL DE DÉCISION UTILISATEUR
+        // ============================================================
+
+        // Variable pour stocker le resolver de la promesse du modal
+        let modalResolver = null;
+
+        /**
+         * Affiche le modal de décision et retourne une promesse avec le choix
+         */
+        function showDecisionModal(options) {
+            return new Promise((resolve) => {
+                modalResolver = resolve;
+
+                // Configurer le modal
+                document.getElementById('modalIcon').textContent = options.icon || '📁';
+                document.getElementById('modalTitle').textContent = options.title || 'Choix requis';
+                document.getElementById('modalMessage').textContent = options.message || '';
+
+                // Stats (si présentes)
+                const statsEl = document.getElementById('modalStats');
+                if (options.existingCount !== undefined && options.newCount !== undefined) {
+                    document.getElementById('modalExisting').textContent = options.existingCount;
+                    document.getElementById('modalNew').textContent = options.newCount;
+                    statsEl.style.display = 'flex';
+                } else {
+                    statsEl.style.display = 'none';
+                }
+
+                // Générer les boutons
+                const buttonsEl = document.getElementById('modalButtons');
+                buttonsEl.innerHTML = '';
+
+                options.buttons.forEach((btn, index) => {
+                    const button = document.createElement('button');
+                    button.className = `btn ${btn.primary ? 'btn-primary' : 'btn-secondary'} ${btn.recommended ? 'btn-recommended' : ''}`;
+                    button.textContent = btn.label;
+                    button.onclick = () => {
+                        hideDecisionModal();
+                        modalResolver(btn.value);
+                    };
+                    buttonsEl.appendChild(button);
+                });
+
+                // Afficher le modal
+                document.getElementById('decisionModal').style.display = 'flex';
+            });
+        }
+
+        function hideDecisionModal() {
+            document.getElementById('decisionModal').style.display = 'none';
+            modalResolver = null;
+        }
+
+        async function handleCardIdentification(result, quickManifest) {
+            // v10.16: Gere le resultat du nouveau systeme d'identification
             // Retourne: 'CONTINUE', 'CANCEL', 'DELTA', 'FORCE'
 
-            if (checkResult.status === 'NEW') {
+            const status = result.status;
+
+            if (status === 'NEW') {
                 // Carte nouvelle, on continue normalement
+                console.log('Nouvelle carte detectee');
                 return 'CONTINUE';
             }
 
-            if (checkResult.status === 'EXACT_MATCH') {
-                // Carte identique deja uploadee
-                const prev = checkResult.previous_card || {};
-                const statusIcon = prev.status === 'success' ? '✓' : '✗';
-                const projectInfo = prev.project_name || 'Projet inconnu';
-                const dateInfo = prev.shoot_date || 'Date inconnue';
-                const cadreurInfo = prev.cadreur || 'Cadreur inconnu';
-                const message =
-                    `⚠️ DOUBLON DETECTE\n\n` +
-                    `${projectInfo} | ${dateInfo} | ${cadreurInfo} ${statusIcon}\n\n` +
-                    `OK = Forcer copie | Annuler = Stop`;
+            if (status === 'EXACT_MATCH') {
+                // v10.16: Modal 2 boutons pour doublon exact
+                console.log('Doublon exact detecte:', result);
 
-                console.log('Carte doublon détectée:', prev);
-                const proceed = confirm(message);
-                return proceed ? 'FORCE' : 'CANCEL';
+                return await showDecisionModal({
+                    icon: '⚠️',
+                    title: 'Carte déjà importée',
+                    message: result.user_message || 'Cette carte a déjà été transférée.',
+                    existingCount: result.existing_files_count || quickManifest.length,
+                    newCount: 0,
+                    buttons: [
+                        { label: 'Annuler', value: 'CANCEL', primary: false },
+                        { label: 'Forcer nouvelle copie', value: 'FORCE', primary: true }
+                    ]
+                });
             }
 
-            if (checkResult.status === 'PARTIAL_MATCH') {
-                // Certains fichiers existent deja
-                const matchCount = checkResult.matching_files_count || 0;
-                const newCount = checkResult.new_files_count || 0;
+            if (status === 'PARTIAL_MATCH') {
+                const newCount = result.new_files_count || 0;
+                const existingCount = result.existing_files_count || 0;
 
-                const message =
-                    `📁 FICHIERS EXISTANTS\n\n` +
-                    `${matchCount} deja copies, ${newCount} nouveaux\n\n` +
-                    `OK = Copier ${newCount} nouveaux | Annuler = Stop`;
+                // Si prompt requis, demander confirmation
+                if (result.prompt_required) {
+                    // v10.16: Modal 3 boutons pour PARTIAL_MATCH
+                    console.log('PARTIAL_MATCH avec prompt:', result);
 
-                const proceed = confirm(message);
-                return proceed ? 'DELTA' : 'CANCEL';
+                    return await showDecisionModal({
+                        icon: '📁',
+                        title: 'Fichiers existants détectés',
+                        message: result.user_message || `${existingCount} fichiers déjà copiés, ${newCount} nouveaux.`,
+                        existingCount: existingCount,
+                        newCount: newCount,
+                        buttons: [
+                            { label: 'Annuler', value: 'CANCEL', primary: false },
+                            { label: 'Tout recopier', value: 'FORCE', primary: false },
+                            { label: `Copier ${newCount} nouveaux`, value: 'DELTA', primary: true, recommended: true }
+                        ]
+                    });
+                } else {
+                    // DELTA automatique (peu de nouveaux fichiers)
+                    console.log(`Mode DELTA automatique: ${newCount} nouveaux fichiers`);
+                    return 'DELTA';
+                }
             }
 
-            // Cas inconnu, on continue
+            if (status === 'RESUMABLE') {
+                // v10.16: Modal 3 boutons pour reprise
+                console.log('RESUMABLE detecte:', result);
+
+                return await showDecisionModal({
+                    icon: '🔄',
+                    title: 'Transfert interrompu',
+                    message: result.user_message || 'Un transfert précédent peut être repris.',
+                    buttons: [
+                        { label: 'Annuler', value: 'CANCEL', primary: false },
+                        { label: 'Recommencer à zéro', value: 'FORCE', primary: false },
+                        { label: 'Reprendre', value: 'DELTA', primary: true, recommended: true }
+                    ]
+                });
+            }
+
+            // Cas inconnu, on continue comme nouvelle carte (securite)
+            console.warn('Status inconnu:', status);
             return 'CONTINUE';
         }
 
@@ -2303,27 +2626,28 @@
                     `Verification: ${filePath} (${fileSizeGB.toFixed(1)} GB)...`;
             }
 
-            // Timeout court - la verification quick_hash est rapide (~1s par fichier)
-            const verifyTimeout = 60000; // 1 minute max
-            const verifyController = new AbortController();
-            const verifyTimeoutId = setTimeout(() => verifyController.abort(), verifyTimeout);
-
-            const completeResponse = await fetch(`${config.serverUrl}/api/uploads/${uploadState.uploadId}/complete-file`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-API-Token': config.apiToken
+            // v10.16: Utiliser fetchWithRetry pour la vérification de fichier
+            const completeResponse = await fetchWithRetry(
+                `${config.serverUrl}/api/uploads/${uploadState.uploadId}/complete-file`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-API-Token': config.apiToken
+                    },
+                    body: JSON.stringify({
+                        file_path: filePath,
+                        total_chunks: totalChunks,
+                        expected_hash: manifestItem.xxhash64,
+                        expected_size: file.size
+                    })
                 },
-                body: JSON.stringify({
-                    file_path: filePath,
-                    total_chunks: totalChunks,
-                    expected_hash: manifestItem.xxhash64,
-                    expected_size: file.size
-                }),
-                signal: verifyController.signal
-            });
+                {
+                    timeout: 60000,  // 1 minute max
+                    context: `Vérification ${filePath.split('/').pop()}`
+                }
+            );
 
-            clearTimeout(verifyTimeoutId);
             const completeResult = await completeResponse.json();
 
             // Verifier l'integrite cote serveur
@@ -2377,19 +2701,33 @@
 
                     // Message d'erreur plus explicite
                     let errorMsg = error.message;
+                    let errorType = 'réseau';
                     if (error.name === 'AbortError') {
                         errorMsg = `Timeout (${CHUNK_TIMEOUT_MS/1000}s) - connexion trop lente`;
+                        errorType = 'timeout';
                     } else if (error.message.includes('fetch')) {
                         errorMsg = 'Connexion perdue - verifiez votre reseau';
+                        errorType = 'réseau';
+                    } else if (error.message.includes('HTTP 5')) {
+                        errorType = 'serveur';
                     }
 
-                    console.warn(`Chunk ${chunkIndex}/${totalChunks} tentative ${attempt + 1}/${RETRY_ATTEMPTS} echouee:`, errorMsg);
+                    console.warn(`Chunk ${chunkIndex}/${totalChunks} tentative ${attempt + 1}/${RETRY_ATTEMPTS} echouee (${errorType}):`, errorMsg);
 
                     if (attempt < RETRY_ATTEMPTS - 1) {
-                        // Attente exponentielle entre les tentatives
-                        const delay = RETRY_DELAY * Math.pow(2, attempt);
+                        // v10.16: Backoff exponentiel plus agressif (5s, 10s, 20s, 40s, 60s max)
+                        const delay = Math.min(RETRY_DELAY_BASE * Math.pow(2, attempt), RETRY_DELAY_MAX);
                         console.log(`Nouvelle tentative dans ${delay/1000}s...`);
+
+                        // v10.16: Afficher indicateur de reconnexion
+                        showStatus(`Reconnexion... (${attempt + 1}/${RETRY_ATTEMPTS})`, 'warning');
+                        document.getElementById('currentFileName').textContent =
+                            `Reconnexion en cours... Prochaine tentative dans ${delay/1000}s`;
+
                         await new Promise(resolve => setTimeout(resolve, delay));
+
+                        // Restaurer l'affichage normal
+                        document.getElementById('currentFileName').textContent = filePath;
                     } else {
                         throw new Error(`Echec upload chunk ${chunkIndex}: ${errorMsg}`);
                     }
@@ -2430,15 +2768,53 @@
             // v10.10 - Arreter le polling des commandes
             stopCommandPolling();
 
-            const response = await fetch(
+            // v10.16: État transitoire - TRANSFER_COMPLETE
+            uploadState.status = 'TRANSFER_COMPLETE';
+            document.getElementById('progressBar').style.width = '100%';
+            document.getElementById('progressBar').textContent = 'Transfert terminé';
+            document.getElementById('currentFileName').textContent = 'Vérification en cours...';
+            showStatus('Vérification des fichiers...', 'warning');
+
+            // Notifier le serveur du changement d'état
+            try {
+                await fetchWithRetry(
+                    `${config.serverUrl}/api/jobs/${uploadState.jobId}/status`,
+                    {
+                        method: 'PUT',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-API-Token': config.apiToken
+                        },
+                        body: JSON.stringify({ status: 'VERIFYING_SERVER' })
+                    },
+                    { timeout: 10000, showRetryUI: false, context: 'Mise à jour statut' }
+                );
+            } catch (e) {
+                console.warn('Notification VERIFYING_SERVER échouée (non bloquant):', e);
+            }
+
+            // v10.16: État transitoire - VERIFYING_SERVER
+            uploadState.status = 'VERIFYING_SERVER';
+            document.getElementById('progressBar').classList.add('verifying');
+            document.getElementById('progressBar').textContent = 'Vérification...';
+
+            // v10.16: Utiliser fetchWithRetry pour la finalisation (critique)
+            const response = await fetchWithRetry(
                 `${config.serverUrl}/api/uploads/${uploadState.uploadId}/complete`,
                 {
                     method: 'POST',
                     headers: {
                         'X-API-Token': config.apiToken
                     }
+                },
+                {
+                    timeout: 120000,  // 2 minutes (peut prendre du temps pour les gros transferts)
+                    context: 'Finalisation transfert'
                 }
             );
+
+            // Retirer l'animation de vérification
+            document.getElementById('progressBar').classList.remove('verifying');
 
             if (!response.ok) {
                 throw new Error('Erreur finalisation');
@@ -2449,45 +2825,56 @@
 
             // Vérifier le status retourné par le serveur (pas juste HTTP 200)
             if (data.status === 'incomplete') {
+                // v10.16: État CORRUPTED - fichiers incomplets
+                uploadState.status = 'CORRUPTED';
                 throw new Error(`Fichiers incomplets: ${data.completed}/${data.total} - certains fichiers n'ont pas été transférés`);
             }
             if (data.status === 'error') {
+                uploadState.status = 'CORRUPTED';
                 throw new Error(data.error || 'Erreur serveur lors de la finalisation');
             }
+
+            // v10.16: État VERIFIED_OK
+            uploadState.status = 'VERIFIED_OK';
 
             // Enregistrer dans l'historique LOCAL pour detection doublons futurs
             recordUpload(filesManifest, config.projectName, config.cadreur, config.camera, config.shootDate);
             console.log('Upload enregistre dans historique local');
 
-            // Enregistrer la carte dans le registre SERVEUR pour detection cross-agent
-            if (uploadState.cardSignature && uploadState.quickManifest) {
+            // v10.15: Enregistrer la carte dans le nouvel index HashMap+SQLite
+            if (uploadState.quickManifest && uploadState.quickManifest.length > 0) {
                 try {
-                    const registerResponse = await fetch(`${config.serverUrl}/api/cards/register`, {
+                    const cardId = `${data.job_id || uploadState.uploadId}_${uploadState.cardSignature?.substring(0, 16) || Date.now()}`;
+
+                    const registerResponse = await fetch(`${config.serverUrl}/api/cards/register-v2`, {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
                             'X-API-Token': config.apiToken
                         },
                         body: JSON.stringify({
-                            signature: uploadState.cardSignature,
-                            files: uploadState.quickManifest,
+                            card_id: cardId,
+                            files: uploadState.quickManifest.map(qm => ({
+                                path: qm.path,
+                                size: qm.size,
+                                quick_hash: qm.quick_hash
+                            })),
                             project_name: config.projectName,
-                            job_id: data.job_id || uploadState.uploadId,
                             cadreur: config.cadreur,
                             camera: config.camera,
                             shoot_date: config.shootDate,
-                            status: 'success',
                             source: 'pwa'
                         })
                     });
 
                     if (registerResponse.ok) {
-                        console.log('Carte enregistree dans registre serveur:', uploadState.cardSignature.substring(0, 16) + '...');
+                        const regData = await registerResponse.json();
+                        console.log(`✅ Carte indexee: ${regData.files_indexed || uploadState.quickManifest.length} fichiers`);
                     } else {
-                        console.warn('Echec enregistrement carte serveur (non bloquant)');
+                        console.warn('Echec indexation carte (non bloquant)');
                     }
                 } catch (regError) {
-                    console.warn('Erreur enregistrement carte serveur (non bloquant):', regError);
+                    console.warn('Erreur indexation carte (non bloquant):', regError);
                 }
             }
 
@@ -2564,11 +2951,12 @@
                 // Arreter le polling
                 stopCommandPolling();
 
-                // v10.13.2: Nettoyer l'état sauvegardé (pas de reprise après annulation volontaire)
-                clearUploadState();
+                // v10.15.1: Ne PAS effacer l'état - permettre la reprise après annulation
+                // L'utilisateur pourra reprendre là où il s'était arrêté
+                // clearUploadState(); // Commenté pour permettre la reprise
 
                 showSection('uploadSection');
-                showStatus('Upload annule', 'warning');
+                showStatus('Upload annulé - vous pourrez reprendre plus tard', 'warning');
             }
         }
 
@@ -2583,8 +2971,9 @@
             // v10.10 - Arrêter le polling si actif
             stopCommandPolling();
 
-            // v10.13.2: Nettoyer aussi l'état localStorage
-            clearUploadState();
+            // v10.15.1: Ne PAS effacer l'état localStorage - la reprise sera proposée
+            // si l'utilisateur sélectionne le même dossier
+            // clearUploadState(); // Commenté pour permettre la reprise
 
             uploadState = {
                 files: [],
@@ -2717,12 +3106,14 @@
                     break;
 
                 case 'BLOCK':
-                    // v10.14: Nouveau - Device bloqué par admin
+                    // v10.14: Device bloqué par admin
+                    // v10.15.1: Continue à vérifier périodiquement si débloqué
                     isDeviceBlocked = true;
                     uploadState.isCancelled = true;
                     stopCommandPolling();
                     syncStatusToServer('BLOCKED');
                     showBlockedUI();
+                    startUnblockPolling(); // v10.15.1: Vérifier périodiquement le déblocage
                     setTimeout(() => {
                         showSection('uploadSection');
                     }, 1000);
@@ -2904,6 +3295,30 @@
         // État de blocage (vérifié périodiquement)
         let isDeviceBlocked = false;
         let blockMessage = '';
+        let unblockCheckInterval = null;
+
+        // v10.15.1: Démarre un polling pour vérifier si on est débloqué
+        function startUnblockPolling() {
+            if (unblockCheckInterval) return; // Déjà en cours
+
+            console.log('🔄 Démarrage polling de déblocage (toutes les 5s)');
+            unblockCheckInterval = setInterval(async () => {
+                const stillBlocked = await checkDeviceBlocked();
+                if (!stillBlocked) {
+                    console.log('✅ Device débloqué !');
+                    stopUnblockPolling();
+                    showStatus('✅ Vous avez été débloqué par l\'administrateur', 'success');
+                }
+            }, 5000); // Vérifier toutes les 5 secondes
+        }
+
+        function stopUnblockPolling() {
+            if (unblockCheckInterval) {
+                clearInterval(unblockCheckInterval);
+                unblockCheckInterval = null;
+                console.log('⏹️ Arrêt polling de déblocage');
+            }
+        }
 
         async function checkDeviceBlocked() {
             if (!config.serverUrl || !config.apiToken) return false;
@@ -2934,8 +3349,10 @@
 
                     if (isDeviceBlocked) {
                         showBlockedUI();
+                        startUnblockPolling(); // v10.15.1: Vérifier périodiquement
                     } else {
                         hideBlockedUI();
+                        stopUnblockPolling(); // v10.15.1: Arrêter si débloqué
                     }
 
                     return isDeviceBlocked;
@@ -3216,11 +3633,15 @@
                 ].filter(Boolean).join('_') || savedConfig.projectName || 'dossier inconnu';
                 const progressPercent = status.progress_percent || 0;
 
+                // v10.15.1: Utiliser completed_count (nombre) ou calculer depuis la liste
+                const completedCount = status.completed_count ?? status.completed_files?.length ?? 0;
+                const totalFiles = status.total_files || savedState.totalFiles;
+
                 // Proposer la reprise
                 const doResume = confirm(
                     `Un upload interrompu a ete detecte:\n\n` +
                     `Dossier: ${folderName}\n` +
-                    `Fichiers: ${status.completed_files?.length || 0}/${status.total_files || savedState.totalFiles} completes\n` +
+                    `Fichiers: ${completedCount}/${totalFiles} completes\n` +
                     `Progres: ${progressPercent}%\n\n` +
                     `Voulez-vous reprendre cet upload?`
                 );
