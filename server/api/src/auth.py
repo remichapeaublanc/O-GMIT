@@ -37,7 +37,8 @@ DEFAULT_PERMISSIONS = {
     "can_archive_jobs": False,
     "can_hide_jobs": False,
     "can_view_debug": False,
-    "can_reload_config": False
+    "can_reload_config": False,
+    "can_edit_metadata": False  # v10.17 - F01: Modification cadreur/caméra/date après transfert
 }
 
 

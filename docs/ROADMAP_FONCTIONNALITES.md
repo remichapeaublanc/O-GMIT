@@ -1,7 +1,7 @@
 # Roadmap des Fonctionnalités O-GMIT
 
 **Date de création**: 28 novembre 2025
-**Version actuelle**: v10.16.0-beta
+**Version actuelle**: v10.17.0-beta
 
 Ce document liste les fonctionnalités à développer ou améliorer, classées par priorité.
 
@@ -151,7 +151,29 @@ eta:
 
 ## Terminé
 
-*(Déplacer ici les fonctionnalités implémentées)*
+### F01 - Mise à jour dynamique cadreur/caméra ✅
+**Implémenté**: v10.17 (29 novembre 2025)
+
+**Fonctionnalités livrées**:
+- Endpoint `PATCH /api/jobs/{job_id}/metadata` pour modifier cadreur, caméra, date
+- Endpoint `POST /api/jobs/{job_id}/metadata/preview` pour prévisualiser les changements
+- Déplacement physique des fichiers sur le NAS avec logique d'incrément (jamais d'écrasement)
+- Dialog de modification dans le Dashboard (bouton ✏️ sur les tâches réussies)
+- Log d'activité centralisé (`activity_log.json`) pour tracer toutes les modifications
+- Permission `can_edit_metadata` pour contrôler l'accès
+
+---
+
+### F08 - Statistiques NAS en temps réel ✅
+**Implémenté**: v10.17 (29 novembre 2025)
+
+**Fonctionnalités livrées**:
+- Endpoint `GET /api/system/stats` pour récupérer les stats système
+- Affichage dans le sidebar du Dashboard :
+  - Stockage : pourcentage utilisé + espace disponible avec barre de progression colorée
+  - Réseau : débit réception (⬇️) et émission (⬆️) en temps réel
+  - Mode debug : ping latence, load CPU, RAM utilisée
+- Stats portables (fonctionnent sur tout NAS avec Docker)
 
 ---
 

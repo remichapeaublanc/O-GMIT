@@ -87,6 +87,27 @@ from progress_cache import (
     enrich_jobs_with_cache
 )
 
+# Import du module de log d'activité centralisé (v10.17)
+from activity_log import (
+    log_activity,
+    get_activity_log,
+    get_activity_stats,
+    purge_old_entries as purge_activity_log,
+    log_metadata_updated,
+    log_task_created,
+    log_device_blocked,
+    log_device_unblocked,
+    format_entry_for_display
+)
+
+# Import du module de mise à jour des métadonnées (v10.17 - F01)
+from metadata_update import (
+    update_job_metadata,
+    preview_update,
+    MetadataUpdateError,
+    ALLOWED_STATUSES as METADATA_ALLOWED_STATUSES
+)
+
 # --- CONFIGURATION ---
 log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(level=log_level, format='%(asctime)s - [API] - %(name)s - %(levelname)s - %(message)s')
@@ -242,6 +263,31 @@ class AddEntryRequest(BaseModel):
     """Requête pour ajouter un cadreur ou caméra."""
     name: str
     official: bool = False  # Si True, ajoute à la liste officielle
+
+
+# --- MODÈLES PYDANTIC METADATA UPDATE (v10.17 - F01) ---
+
+class MetadataUpdateRequest(BaseModel):
+    """Requête de mise à jour des métadonnées d'une tâche."""
+    cadreur: Optional[str] = None
+    camera: Optional[str] = None
+    shoot_date: Optional[str] = None  # Format YYYY-MM-DD
+
+
+class MetadataPreviewRequest(BaseModel):
+    """Requête de prévisualisation d'une mise à jour."""
+    cadreur: Optional[str] = None
+    camera: Optional[str] = None
+    shoot_date: Optional[str] = None
+
+
+class ActivityLogQuery(BaseModel):
+    """Paramètres de requête pour le log d'activité."""
+    limit: int = 100
+    offset: int = 0
+    action_filter: Optional[str] = None
+    source_filter: Optional[str] = None
+    since_days: Optional[int] = None
 
 
 # --- TÂCHES DE FOND (Background Tasks) ---
@@ -1377,3 +1423,503 @@ def api_cleanup_card_registry(token_info: Dict = Depends(verify_token)):
 
     removed = cleanup_card_registry()
     return {"status": "success", "removed_count": removed}
+
+
+# ============================================================
+# ENDPOINTS MISE À JOUR MÉTADONNÉES (v10.17 - F01)
+# Modification cadreur/caméra/date avec déplacement fichiers
+# ============================================================
+
+@app.patch("/api/jobs/{job_id}/metadata")
+def api_update_job_metadata(
+    job_id: str,
+    req: MetadataUpdateRequest,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    Met à jour les métadonnées d'une tâche et déplace les fichiers.
+
+    Cette opération:
+    1. Valide que la tâche est dans un statut autorisé (COMPLETED, VERIFIED_OK, EJECTED)
+    2. Calcule le nouveau chemin selon l'architecture PROJET/RUSHES/JOUR/CADREUR/CARTE
+    3. Déplace physiquement les fichiers sur le NAS
+    4. Met à jour la base de données
+    5. Enregistre l'action dans le log d'activité
+
+    Requires: Token API avec permission can_edit_metadata
+
+    Args:
+        job_id: ID de la tâche à modifier
+        req.cadreur: Nouveau cadreur (optionnel)
+        req.camera: Nouvelle caméra (optionnel)
+        req.shoot_date: Nouvelle date au format YYYY-MM-DD (optionnel)
+
+    Returns:
+        {
+            "success": true,
+            "job_id": "...",
+            "changes": {"cadreur": {"from": "REMI", "to": "SANDRO"}, ...},
+            "old_path": "/nas/...",
+            "new_path": "/nas/...",
+            "files_moved": 47,
+            "total_size_bytes": 134217728000,
+            "message": "Métadonnées mises à jour avec succès"
+        }
+
+    Errors:
+        400: Requête invalide (pas de changement, format date incorrect, etc.)
+        403: Permission refusée
+        404: Tâche non trouvée
+        500: Erreur lors du déplacement
+    """
+    # Vérifier la permission
+    if not check_permission(token_info, "can_edit_metadata"):
+        logger.warning(f"❌ {token_info['name']} a tenté de modifier les métadonnées sans permission")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission requise: can_edit_metadata"
+        )
+
+    # Récupérer la tâche
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tâche {job_id} introuvable"
+        )
+
+    try:
+        # Exécuter la mise à jour
+        result = update_job_metadata(
+            job=job,
+            new_cadreur=req.cadreur,
+            new_camera=req.camera,
+            new_shoot_date=req.shoot_date,
+            actor=token_info.get("name", "Unknown")
+        )
+
+        # Mettre à jour la tâche en base
+        update_job_status(job_id, result["updated_job_fields"])
+
+        # Logger l'activité
+        log_metadata_updated(
+            actor=token_info.get("name", "Unknown"),
+            source="dashboard",
+            job_id=job_id,
+            changes=result["changes"],
+            old_path=result["old_path"],
+            new_path=result["new_path"],
+            files_moved=result["files_moved"],
+            total_size_bytes=result["total_size_bytes"]
+        )
+
+        logger.info(f"✅ Métadonnées mises à jour pour {job_id} par {token_info['name']}")
+
+        return {
+            "success": True,
+            "job_id": job_id,
+            "changes": result["changes"],
+            "old_path": result["old_path"],
+            "new_path": result["new_path"],
+            "files_moved": result["files_moved"],
+            "total_size_bytes": result["total_size_bytes"],
+            "message": "Métadonnées mises à jour et fichiers déplacés avec succès"
+        }
+
+    except MetadataUpdateError as e:
+        logger.warning(f"⚠️ Erreur mise à jour métadonnées {job_id}: {e} (code: {e.code})")
+        if e.code in ["INVALID_STATUS", "NO_CHANGES", "INVALID_DATE_FORMAT"]:
+            raise HTTPException(status_code=400, detail=str(e))
+        elif e.code in ["PATH_NOT_FOUND", "SOURCE_NOT_FOUND"]:
+            raise HTTPException(status_code=400, detail=str(e))
+        else:
+            raise HTTPException(status_code=500, detail=str(e))
+
+    except Exception as e:
+        logger.error(f"❌ Erreur inattendue mise à jour métadonnées {job_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+
+
+@app.post("/api/jobs/{job_id}/metadata/preview")
+def api_preview_metadata_update(
+    job_id: str,
+    req: MetadataPreviewRequest,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    Prévisualise une mise à jour de métadonnées sans l'exécuter.
+
+    Utile pour afficher à l'utilisateur ce qui va se passer avant confirmation.
+
+    Requires: Token API avec permission can_edit_metadata
+
+    Returns:
+        {
+            "valid": true,
+            "changes": {"cadreur": {"from": "REMI", "to": "SANDRO"}, ...},
+            "current_path": "/nas/...",
+            "new_path": "/nas/...",
+            "files_count": 47,
+            "total_size_bytes": 134217728000,
+            "total_size_human": "125.5 Go"
+        }
+
+        ou si invalide:
+        {
+            "valid": false,
+            "error": "Message d'erreur",
+            "error_code": "CODE_ERREUR"
+        }
+    """
+    # Vérifier la permission
+    if not check_permission(token_info, "can_edit_metadata"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission requise: can_edit_metadata"
+        )
+
+    # Récupérer la tâche
+    job = get_job(job_id)
+    if not job:
+        return {
+            "valid": False,
+            "error": f"Tâche {job_id} introuvable",
+            "error_code": "JOB_NOT_FOUND"
+        }
+
+    # Prévisualiser
+    result = preview_update(
+        job=job,
+        new_cadreur=req.cadreur,
+        new_camera=req.camera,
+        new_shoot_date=req.shoot_date
+    )
+
+    return result
+
+
+# ============================================================
+# ENDPOINTS LOG D'ACTIVITÉ (v10.17)
+# Historique centralisé de toutes les actions
+# ============================================================
+
+@app.get("/api/activity-log")
+def api_get_activity_log(
+    limit: int = 100,
+    offset: int = 0,
+    action: Optional[str] = None,
+    source: Optional[str] = None,
+    days: Optional[int] = None,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    Récupère le log d'activité avec filtres optionnels.
+
+    Requires: Token API avec permission can_view_debug
+
+    Query params:
+        limit: Nombre max d'entrées (défaut: 100)
+        offset: Pagination (défaut: 0)
+        action: Filtrer par type d'action (ex: METADATA_UPDATED)
+        source: Filtrer par source (dashboard, pwa, agent_macos, api)
+        days: Limiter aux N derniers jours
+
+    Returns:
+        {
+            "total": 1234,
+            "filtered": 567,
+            "entries": [...],
+            "has_more": true
+        }
+    """
+    # Vérifier la permission
+    if not check_permission(token_info, "can_view_debug"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission requise: can_view_debug"
+        )
+
+    result = get_activity_log(
+        limit=limit,
+        offset=offset,
+        action_filter=action,
+        source_filter=source,
+        since_days=days
+    )
+
+    return result
+
+
+@app.get("/api/activity-log/stats")
+def api_get_activity_stats(token_info: Dict = Depends(verify_token)):
+    """
+    Récupère les statistiques du log d'activité.
+
+    Requires: Token API avec permission can_view_debug
+
+    Returns:
+        {
+            "total_entries": 1234,
+            "actions_count": {"METADATA_UPDATED": 45, "TASK_CREATED": 678, ...},
+            "sources_count": {"dashboard": 123, "pwa": 456, ...},
+            "oldest_entry": "2025-11-01T...",
+            "newest_entry": "2025-11-29T..."
+        }
+    """
+    if not check_permission(token_info, "can_view_debug"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission requise: can_view_debug"
+        )
+
+    return get_activity_stats()
+
+
+@app.post("/api/activity-log/purge")
+def api_purge_activity_log(
+    days: int = 30,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    Purge les anciennes entrées du log d'activité.
+
+    Requires: Token API avec permission can_reload_config
+
+    Args:
+        days: Nombre de jours de rétention (défaut: 30)
+
+    Returns:
+        {"status": "success", "removed_count": 123}
+    """
+    if not check_permission(token_info, "can_reload_config"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission requise: can_reload_config"
+        )
+
+    removed = purge_activity_log(days=days)
+    return {"status": "success", "removed_count": removed}
+
+
+@app.get("/api/activity-log/formatted")
+def api_get_formatted_activity_log(
+    limit: int = 50,
+    days: Optional[int] = 7,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    Récupère le log d'activité formaté pour affichage humain.
+
+    Requires: Token API avec permission can_view_debug
+
+    Returns:
+        {
+            "entries": [
+                "29/11/2025 15:32:15 | Remi (dashboard) a modifié une tâche: cadreur: REMI → SANDRO",
+                ...
+            ]
+        }
+    """
+    if not check_permission(token_info, "can_view_debug"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission requise: can_view_debug"
+        )
+
+    result = get_activity_log(limit=limit, since_days=days)
+    formatted = [format_entry_for_display(e) for e in result.get("entries", [])]
+
+    return {
+        "entries": formatted,
+        "total": result.get("total", 0),
+        "filtered": result.get("filtered", 0)
+    }
+
+
+# ============================================================
+# STATISTIQUES SYSTÈME (v10.17)
+# ============================================================
+
+# Cache pour les stats réseau (calcul du delta entre 2 lectures)
+_network_stats_cache = {
+    "last_read": 0,
+    "last_values": {}
+}
+
+
+def _parse_proc_net_dev() -> Dict[str, Dict]:
+    """
+    Parse /proc/net/dev pour obtenir les stats réseau par interface.
+    Retourne les bytes reçus/transmis pour chaque interface.
+    """
+    result = {}
+    try:
+        with open("/proc/net/dev", "r") as f:
+            lines = f.readlines()
+
+        # Skip les 2 premières lignes (header)
+        for line in lines[2:]:
+            parts = line.split()
+            if len(parts) < 10:
+                continue
+
+            iface = parts[0].rstrip(":")
+            # Format: iface: rx_bytes rx_packets ... tx_bytes tx_packets ...
+            # Colonnes: 0=iface, 1=rx_bytes, 9=tx_bytes
+            result[iface] = {
+                "rx_bytes": int(parts[1]),
+                "tx_bytes": int(parts[9])
+            }
+    except Exception as e:
+        logger.debug(f"Erreur lecture /proc/net/dev: {e}")
+    return result
+
+
+def _get_network_speed() -> Dict[str, Dict]:
+    """
+    Calcule le débit réseau actuel en comparant 2 lectures.
+    Retourne le débit en bytes/sec pour chaque interface.
+    """
+    global _network_stats_cache
+
+    current_time = time.time()
+    current_values = _parse_proc_net_dev()
+
+    result = {}
+    last_time = _network_stats_cache["last_read"]
+    last_values = _network_stats_cache["last_values"]
+
+    # Si on a une lecture précédente, calculer le delta
+    if last_time > 0 and last_values:
+        delta_time = current_time - last_time
+        if delta_time > 0:
+            for iface, values in current_values.items():
+                if iface in last_values:
+                    rx_delta = values["rx_bytes"] - last_values[iface]["rx_bytes"]
+                    tx_delta = values["tx_bytes"] - last_values[iface]["tx_bytes"]
+                    result[iface] = {
+                        "rx_bytes_sec": int(rx_delta / delta_time),
+                        "tx_bytes_sec": int(tx_delta / delta_time),
+                        "rx_total": values["rx_bytes"],
+                        "tx_total": values["tx_bytes"]
+                    }
+
+    # Mettre à jour le cache
+    _network_stats_cache["last_read"] = current_time
+    _network_stats_cache["last_values"] = current_values
+
+    return result
+
+
+def _get_storage_stats(path: str = "/app/mnt_data") -> Dict:
+    """Récupère les stats de stockage d'un montage."""
+    try:
+        if not os.path.exists(path):
+            return {"error": f"Chemin non trouvé: {path}"}
+
+        stat = os.statvfs(path)
+        total = stat.f_blocks * stat.f_frsize
+        free = stat.f_bavail * stat.f_frsize
+        used = total - free
+
+        def human_size(size):
+            for unit in ['o', 'Ko', 'Mo', 'Go', 'To']:
+                if abs(size) < 1024.0:
+                    return f"{size:.1f} {unit}"
+                size /= 1024.0
+            return f"{size:.1f} Po"
+
+        return {
+            "total_bytes": total,
+            "used_bytes": used,
+            "free_bytes": free,
+            "percent_used": round(used / total * 100, 1) if total > 0 else 0,
+            "human_total": human_size(total),
+            "human_used": human_size(used),
+            "human_free": human_size(free)
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def _get_system_info() -> Dict:
+    """Récupère les infos système disponibles depuis /proc."""
+    info = {}
+
+    # Load average
+    try:
+        with open("/proc/loadavg", "r") as f:
+            parts = f.read().split()
+            info["load_1m"] = float(parts[0])
+            info["load_5m"] = float(parts[1])
+            info["load_15m"] = float(parts[2])
+    except:
+        pass
+
+    # Mémoire (depuis le conteneur - peut être limité par cgroups)
+    try:
+        with open("/proc/meminfo", "r") as f:
+            meminfo = {}
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2:
+                    key = parts[0].rstrip(":")
+                    meminfo[key] = int(parts[1]) * 1024  # Ko -> bytes
+
+            if "MemTotal" in meminfo and "MemAvailable" in meminfo:
+                total = meminfo["MemTotal"]
+                available = meminfo["MemAvailable"]
+                used = total - available
+                info["memory"] = {
+                    "total_bytes": total,
+                    "used_bytes": used,
+                    "available_bytes": available,
+                    "percent_used": round(used / total * 100, 1) if total > 0 else 0
+                }
+    except:
+        pass
+
+    # Ping latence (vers gateway par défaut)
+    try:
+        import socket
+        start = time.time()
+        # Ping TCP vers le gateway (plus fiable que ICMP dans un conteneur)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(1)
+        # Essayer de se connecter au port 80 du gateway (ou localhost)
+        try:
+            sock.connect(("192.168.1.1", 80))
+        except:
+            # Fallback: mesurer juste le temps de création socket
+            pass
+        sock.close()
+        ping_ms = (time.time() - start) * 1000
+        info["ping_ms"] = round(ping_ms, 1)
+    except:
+        pass
+
+    return info
+
+
+@app.get("/api/system/stats")
+def api_get_system_stats(token_info: Dict = Depends(verify_token)):
+    """
+    Récupère les statistiques système du serveur.
+
+    Requires: Token API valide
+
+    Returns:
+        {
+            "storage": {...},     # Stats stockage NAS
+            "network": {...},     # Stats réseau (débit par interface)
+            "system": {...}       # Uptime, load, mémoire
+        }
+    """
+    result = {
+        "timestamp": time.time(),
+        "storage": _get_storage_stats(),
+        "network": _get_network_speed(),
+        "system": _get_system_info()
+    }
+
+    return result

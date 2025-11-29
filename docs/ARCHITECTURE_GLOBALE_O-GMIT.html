@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>O-GMIT : Architecture Globale et Vision Long Terme</title>
+    <style>
+        :root {
+            --primary: #2563eb;
+            --secondary: #64748b;
+            --success: #22c55e;
+            --warning: #f59e0b;
+            --bg: #ffffff;
+            --text: #1e293b;
+            --border: #e2e8f0;
+        }
+
+        @media print {
+            body { font-size: 11pt; }
+            h1 { page-break-before: avoid; }
+            h2 { page-break-before: always; }
+            h2:first-of-type { page-break-before: avoid; }
+            table, pre { page-break-inside: avoid; }
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            line-height: 1.6;
+            color: var(--text);
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 40px 20px;
+            background: var(--bg);
+        }
+
+        h1 {
+            color: var(--primary);
+            border-bottom: 3px solid var(--primary);
+            padding-bottom: 10px;
+            font-size: 2em;
+        }
+
+        h2 {
+            color: var(--primary);
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 8px;
+            margin-top: 40px;
+        }
+
+        h3 {
+            color: var(--secondary);
+            margin-top: 25px;
+        }
+
+        .meta {
+            background: #f1f5f9;
+            padding: 15px 20px;
+            border-radius: 8px;
+            margin-bottom: 30px;
+        }
+
+        .meta p {
+            margin: 5px 0;
+            color: var(--secondary);
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+            font-size: 0.9em;
+        }
+
+        th, td {
+            border: 1px solid var(--border);
+            padding: 10px 12px;
+            text-align: left;
+        }
+
+        th {
+            background: #f8fafc;
+            font-weight: 600;
+            color: var(--primary);
+        }
+
+        tr:nth-child(even) {
+            background: #fafafa;
+        }
+
+        pre {
+            background: #1e293b;
+            color: #e2e8f0;
+            padding: 20px;
+            border-radius: 8px;
+            overflow-x: auto;
+            font-size: 0.85em;
+            line-height: 1.5;
+        }
+
+        code {
+            background: #f1f5f9;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.9em;
+        }
+
+        pre code {
+            background: none;
+            padding: 0;
+        }
+
+        .diagram {
+            background: #f8fafc;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 20px;
+            font-family: 'SF Mono', Monaco, monospace;
+            font-size: 0.8em;
+            line-height: 1.4;
+            overflow-x: auto;
+            white-space: pre;
+        }
+
+        .status-done { color: var(--success); }
+        .status-planned { color: var(--warning); }
+
+        blockquote {
+            border-left: 4px solid var(--primary);
+            margin: 20px 0;
+            padding: 10px 20px;
+            background: #f8fafc;
+            font-style: italic;
+        }
+
+        ul, ol {
+            padding-left: 25px;
+        }
+
+        li {
+            margin: 8px 0;
+        }
+
+        .footer {
+            margin-top: 60px;
+            padding-top: 20px;
+            border-top: 1px solid var(--border);
+            text-align: center;
+            color: var(--secondary);
+            font-size: 0.9em;
+        }
+
+        .toc {
+            background: #f8fafc;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 20px 30px;
+            margin: 30px 0;
+        }
+
+        .toc h3 {
+            margin-top: 0;
+            color: var(--primary);
+        }
+
+        .toc ul {
+            list-style: none;
+            padding-left: 0;
+        }
+
+        .toc li {
+            margin: 8px 0;
+        }
+
+        .toc a {
+            color: var(--text);
+            text-decoration: none;
+        }
+
+        .toc a:hover {
+            color: var(--primary);
+        }
+
+        .highlight-box {
+            background: linear-gradient(135deg, #eff6ff 0%, #f0fdf4 100%);
+            border: 1px solid #bfdbfe;
+            border-radius: 8px;
+            padding: 20px;
+            margin: 20px 0;
+        }
+    </style>
+</head>
+<body>
+
+<h1>O-GMIT : Architecture Globale et Vision Long Terme</h1>
+
+<div class="meta">
+    <p><strong>Version:</strong> 1.0</p>
+    <p><strong>Date:</strong> 28 novembre 2025</p>
+    <p><strong>Auteur:</strong> Rémi Chapeaublanc & Claude Code</p>
+</div>
+
+<div class="toc">
+    <h3>Table des Matières</h3>
+    <ul>
+        <li>1. Vision du Projet</li>
+        <li>2. Les 4 Briques Logicielles</li>
+        <li>3. Schéma de Données Unifié</li>
+        <li>4. Roadmap de Développement</li>
+        <li>5. Principes d'Architecture</li>
+        <li>6. Stack Technique</li>
+        <li>7. Risques et Mitigations</li>
+        <li>8. Métriques de Succès</li>
+        <li>9. Conclusion</li>
+    </ul>
+</div>
+
+<h2>1. Vision du Projet</h2>
+
+<h3>1.1 Le Problème</h3>
+
+<p>La post-production vidéo professionnelle implique une chaîne de tâches répétitives et chronophages :</p>
+
+<ol>
+    <li><strong>Sauvegarde</strong> : Copier manuellement des dizaines de cartes SD/CFexpress par jour</li>
+    <li><strong>Organisation</strong> : Trier, renommer, classer des milliers de fichiers vidéo</li>
+    <li><strong>Documentation</strong> : Récupérer les notes des cadreurs sur ce qu'ils ont filmé</li>
+    <li><strong>Préparation montage</strong> : Importer dans Premiere Pro, créer les multicams, appliquer les LUTs</li>
+</ol>
+
+<p>Pour un événement de 8 jours avec 6 cadreurs, cela représente :</p>
+<ul>
+    <li>~1 000 000 fichiers</li>
+    <li>~100 To de données</li>
+    <li>Des dizaines d'heures de travail manuel</li>
+</ul>
+
+<h3>1.2 La Solution : O-GMIT Ecosystem</h3>
+
+<p>O-GMIT (Outil de Gestion des Médias et d'Ingestion Technique) est un écosystème de 4 briques logicielles interconnectées qui automatisent l'intégralité de la chaîne de post-production.</p>
+
+<div class="diagram">
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                                                                             │
+│                         O-GMIT ECOSYSTEM                                    │
+│                    "Du Rush au Film, Automatisé"                            │
+│                                                                             │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│   TERRAIN                    SERVEUR                      POST-PRODUCTION   │
+│   (Cadreurs)                 (NAS)                        (Monteur)         │
+│                                                                             │
+│   ┌─────────┐           ┌─────────────┐                                     │
+│   │  Carte  │           │             │                                     │
+│   │   SD    │──────────▶│  BRIQUE 1   │                                     │
+│   └─────────┘           │   Rushes    │                                     │
+│                         │   Backup    │                                     │
+│   ┌─────────┐           │  ✅ v10.16  │                                     │
+│   │  Agent  │──────────▶│             │                                     │
+│   │  macOS  │           └──────┬──────┘                                     │
+│   └─────────┘                  │                                            │
+│                                │ files_index.db                             │
+│   ┌─────────┐                  ▼                                            │
+│   │  Agent  │           ┌─────────────┐                                     │
+│   │   PWA   │──────────▶│  BRIQUE 2   │──────▶ /Volumes/EDIT/               │
+│   └─────────┘           │   Rushes    │       (liens symboliques)           │
+│                         │ Preparation │                                     │
+│                         └──────┬──────┘                                     │
+│                                │                                            │
+│   ┌─────────┐                  ▼                                            │
+│   │ Cadreur │           ┌─────────────┐                                     │
+│   │  Notes  │──────────▶│  BRIQUE 3   │                                     │
+│   │  (App)  │           │  Operators  │                                     │
+│   └─────────┘           │    Notes    │                                     │
+│                         └──────┬──────┘                                     │
+│                                │                                            │
+│                                ▼                                            │
+│                         ┌─────────────┐           ┌─────────────┐           │
+│                         │  BRIQUE 4   │──────────▶│  PREMIERE   │           │
+│                         │   Editor    │  FCP7.xml │    PRO      │           │
+│                         │  Assistant  │  + LUTs   │             │           │
+│                         └─────────────┘           └─────────────┘           │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+</div>
+
+<h2>2. Les 4 Briques Logicielles</h2>
+
+<h3>2.1 BRIQUE 1 : Rushes Backup (O-GMIT Core)</h3>
+
+<p><strong>Statut</strong> : <span class="status-done">✅ En production (v10.16.0-beta)</span></p>
+
+<p><strong>Responsabilité</strong> : Sauvegarder les rushs vidéo depuis les cartes mémoire vers le NAS avec vérification d'intégrité.</p>
+
+<table>
+    <tr>
+        <th>Composant</th>
+        <th>Technologie</th>
+        <th>Rôle</th>
+    </tr>
+    <tr>
+        <td>API Server</td>
+        <td>FastAPI (Python)</td>
+        <td>Cerveau central, gestion d'état</td>
+    </tr>
+    <tr>
+        <td>Dashboard</td>
+        <td>Streamlit</td>
+        <td>Interface admin</td>
+    </tr>
+    <tr>
+        <td>Agent macOS</td>
+        <td>Python + rsync</td>
+        <td>Transfert natif depuis Mac</td>
+    </tr>
+    <tr>
+        <td>Agent PWA</td>
+        <td>JavaScript</td>
+        <td>Upload depuis navigateur</td>
+    </tr>
+    <tr>
+        <td>files_index.db</td>
+        <td>SQLite</td>
+        <td>Index des fichiers transférés</td>
+    </tr>
+</table>
+
+<h3>2.2 BRIQUE 2 : Rushes Preparation</h3>
+
+<p><strong>Statut</strong> : <span class="status-planned">📋 Planifié</span></p>
+
+<p><strong>Responsabilité</strong> : Organiser les rushs bruts en une arborescence propre et logique pour le monteur, en utilisant des liens symboliques (pas de duplication de données).</p>
+
+<p><strong>Objectifs</strong> :</p>
+<ol>
+    <li>Créer une structure de dossiers par jour/cadreur/caméra</li>
+    <li>Filtrer les petits fichiers (thumbnails, metadata) → seulement les vrais rushs</li>
+    <li>Générer des liens symboliques vers les fichiers originaux</li>
+    <li>Préparer les dossiers pour import Premiere Pro</li>
+</ol>
+
+<h3>2.3 BRIQUE 3 : Operators Notes</h3>
+
+<p><strong>Statut</strong> : <span class="status-planned">📋 Planifié</span></p>
+
+<p><strong>Responsabilité</strong> : Permettre aux cadreurs d'annoter leurs prises pendant ou après le tournage, et lier ces notes aux fichiers vidéo correspondants.</p>
+
+<blockquote>
+    "J'ai filmé une moto qui doublait une autre moto, devant un magnifique coucher de soleil aujourd'hui vers 19h30 et il y avait aussi Sandro qui a filmé cette scène sous un autre angle"
+</blockquote>
+
+<table>
+    <tr>
+        <th>Méthode de matching</th>
+        <th>Précision</th>
+        <th>Automatisation</th>
+    </tr>
+    <tr>
+        <td>Timecode exact</td>
+        <td>100%</td>
+        <td>Manuelle</td>
+    </tr>
+    <tr>
+        <td>Plage horaire ±5min</td>
+        <td>~80%</td>
+        <td>Semi-auto</td>
+    </tr>
+    <tr>
+        <td>Numéro de clip (C0042)</td>
+        <td>100%</td>
+        <td>Manuelle</td>
+    </tr>
+    <tr>
+        <td>IA sur description</td>
+        <td>~60%</td>
+        <td>Automatique</td>
+    </tr>
+    <tr>
+        <td>GPS + timestamp</td>
+        <td>~90%</td>
+        <td>Automatique</td>
+    </tr>
+</table>
+
+<h3>2.4 BRIQUE 4 : Editor Assistant (Premiere Pro Integration)</h3>
+
+<p><strong>Statut</strong> : <span class="status-planned">📋 Planifié (le plus complexe)</span></p>
+
+<p><strong>Responsabilité</strong> : Générer automatiquement un projet Premiere Pro avec :</p>
+<ul>
+    <li>Tous les rushs importés et organisés en bins</li>
+    <li>Les séquences multicam pré-synchronisées</li>
+    <li>Les LUTs appliquées selon le profil caméra</li>
+    <li>Les pistes audio correctement configurées</li>
+    <li>Les métadonnées des clips (cadreur, notes)</li>
+</ul>
+
+<div class="highlight-box">
+    <strong>Contrainte technique importante :</strong> L'API ExtendScript d'Adobe sera obsolète en septembre 2026 et remplacée par UXP. L'architecture "Thin Wrapper" (logique en Python, exécution minimale en ExtendScript) facilitera cette migration.
+</div>
+
+<h2>3. Roadmap de Développement</h2>
+
+<h3>3.1 Court Terme (1-2 mois) : Finaliser Brique 1</h3>
+
+<table>
+    <tr>
+        <th>ID</th>
+        <th>Tâche</th>
+        <th>Priorité</th>
+    </tr>
+    <tr>
+        <td>F01</td>
+        <td>Mise à jour dynamique cadreur/caméra</td>
+        <td>Haute</td>
+    </tr>
+    <tr>
+        <td>F05</td>
+        <td>Amélioration ETA (plus rapide)</td>
+        <td>Haute</td>
+    </tr>
+    <tr>
+        <td>F06</td>
+        <td>Meilleure gestion des erreurs</td>
+        <td>Haute</td>
+    </tr>
+    <tr>
+        <td>F07</td>
+        <td>Vérifier reprise/réparation rsync</td>
+        <td>Haute</td>
+    </tr>
+    <tr>
+        <td>META-01</td>
+        <td><strong>Ajouter extraction ffprobe à l'ingestion</strong></td>
+        <td>Haute</td>
+    </tr>
+    <tr>
+        <td>META-02</td>
+        <td><strong>Enrichir files_index.db avec timecode/codec</strong></td>
+        <td>Haute</td>
+    </tr>
+</table>
+
+<h3>3.2 Moyen Terme (3-6 mois) : Briques 2 et 3</h3>
+
+<p><strong>Phase 2A : Rushes Preparation</strong></p>
+<ul>
+    <li>Définir règles de filtrage (extensions, taille min)</li>
+    <li>Développer générateur de liens symboliques</li>
+    <li>Interface Dashboard pour configuration</li>
+    <li>Tests sur volumes réels (1M+ fichiers)</li>
+</ul>
+
+<p><strong>Phase 2B : Operators Notes</strong></p>
+<ul>
+    <li>Concevoir UX de l'app mobile</li>
+    <li>Développer PWA Notes (offline-first)</li>
+    <li>API annotations (CRUD)</li>
+    <li>Algorithme de matching note → fichier</li>
+</ul>
+
+<h3>3.3 Long Terme (6-12 mois) : Brique 4</h3>
+
+<ul>
+    <li>Recherche : API ExtendScript vs UXP</li>
+    <li>Développer générateur XML FCP7</li>
+    <li>Wrapper Python → ExtendScript</li>
+    <li>Génération multicam automatique</li>
+    <li>Application Lumetri programmatique</li>
+    <li>Migration UXP (post sept. 2026)</li>
+</ul>
+
+<h2>4. Principes d'Architecture</h2>
+
+<table>
+    <tr>
+        <th>Principe</th>
+        <th>Description</th>
+    </tr>
+    <tr>
+        <td><strong>Modularité</strong></td>
+        <td>Chaque brique est indépendante et peut fonctionner seule</td>
+    </tr>
+    <tr>
+        <td><strong>Données Immuables</strong></td>
+        <td>Les fichiers originaux ne sont jamais modifiés</td>
+    </tr>
+    <tr>
+        <td><strong>API First</strong></td>
+        <td>Toutes les fonctionnalités exposées via API REST</td>
+    </tr>
+    <tr>
+        <td><strong>Offline First</strong></td>
+        <td>L'app de notes fonctionne sans connexion</td>
+    </tr>
+    <tr>
+        <td><strong>Thin Wrapper</strong></td>
+        <td>Logique métier en Python, exécution minimale en ExtendScript</td>
+    </tr>
+</table>
+
+<h2>5. Stack Technique</h2>
+
+<h3>Backend (toutes briques)</h3>
+<table>
+    <tr>
+        <th>Composant</th>
+        <th>Technologie</th>
+    </tr>
+    <tr>
+        <td>API</td>
+        <td>FastAPI (Python)</td>
+    </tr>
+    <tr>
+        <td>Base de données</td>
+        <td>SQLite</td>
+    </tr>
+    <tr>
+        <td>File system</td>
+        <td>Python + rsync</td>
+    </tr>
+    <tr>
+        <td>Métadonnées</td>
+        <td>ffprobe + ExifTool</td>
+    </tr>
+</table>
+
+<h3>Frontend</h3>
+<table>
+    <tr>
+        <th>Composant</th>
+        <th>Technologie</th>
+    </tr>
+    <tr>
+        <td>Dashboard</td>
+        <td>Streamlit</td>
+    </tr>
+    <tr>
+        <td>Agent PWA</td>
+        <td>Vanilla JS</td>
+    </tr>
+    <tr>
+        <td>Notes App</td>
+        <td>PWA (offline-first)</td>
+    </tr>
+</table>
+
+<h2>6. Métriques de Succès</h2>
+
+<table>
+    <tr>
+        <th>Brique</th>
+        <th>Métrique</th>
+        <th>Objectif</th>
+    </tr>
+    <tr>
+        <td>1 - Backup</td>
+        <td>Transfert 500 Go</td>
+        <td>< 30 min (✅ atteint : 215 Mo/s)</td>
+    </tr>
+    <tr>
+        <td>1 - Backup</td>
+        <td>Fichiers corrompus</td>
+        <td>0 (vérification hash)</td>
+    </tr>
+    <tr>
+        <td>2 - Preparation</td>
+        <td>Génération 100k fichiers</td>
+        <td>< 5 min</td>
+    </tr>
+    <tr>
+        <td>3 - Notes</td>
+        <td>Saisie d'une note</td>
+        <td>< 30 secondes</td>
+    </tr>
+    <tr>
+        <td>3 - Notes</td>
+        <td>Matching automatique</td>
+        <td>> 70% précision</td>
+    </tr>
+    <tr>
+        <td>4 - Editor</td>
+        <td>Génération projet Premiere</td>
+        <td>< 10 min</td>
+    </tr>
+</table>
+
+<h2>7. Conclusion</h2>
+
+<p>O-GMIT n'est pas un simple outil de backup, c'est un <strong>écosystème de post-production automatisée</strong>. La brique 1 (Rushes Backup) actuellement en v10.16 constitue les fondations solides sur lesquelles s'appuieront les briques suivantes.</p>
+
+<p>L'architecture modulaire et l'approche API-first garantissent que chaque brique peut évoluer indépendamment tout en s'intégrant parfaitement dans l'ensemble.</p>
+
+<div class="highlight-box">
+    <strong>Prochaine étape immédiate :</strong> Enrichir la Brique 1 avec l'extraction des métadonnées ffprobe (timecode, codec, profil couleur) pour préparer l'intégration avec les briques suivantes.
+</div>
+
+<div class="footer">
+    <p>Document créé le 28/11/2025</p>
+    <p>🤖 Generated with Claude Code</p>
+</div>
+
+</body>
+</html>

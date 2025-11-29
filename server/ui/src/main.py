@@ -8,6 +8,70 @@ from datetime import datetime, date, timedelta
 from typing import Dict, Any, List
 
 # --- Configuration ---
+NAS_DATA_PATH = os.environ.get("NAS_DATA_PATH", "/data")  # Montage NAS dans le conteneur
+
+
+# ============================================================
+# STATISTIQUES SYSTÈME (v10.17)
+# ============================================================
+
+# Cache pour éviter trop de requêtes API
+_system_stats_cache = {
+    "data": None,
+    "timestamp": 0
+}
+
+
+def fetch_system_stats(force_refresh: bool = False) -> dict:
+    """
+    Récupère les statistiques système via l'API.
+    Cache de 5 secondes pour éviter trop de requêtes.
+
+    Returns:
+        dict avec: storage, network, system
+    """
+    global _system_stats_cache
+
+    cache_ttl = 5  # secondes
+    current_time = time.time()
+
+    # Utiliser le cache si valide
+    if not force_refresh and _system_stats_cache["data"]:
+        if current_time - _system_stats_cache["timestamp"] < cache_ttl:
+            return _system_stats_cache["data"]
+
+    try:
+        resp = requests.get(
+            f"{API_URL}/api/system/stats",
+            headers=get_auth_headers(),
+            timeout=3
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            _system_stats_cache["data"] = data
+            _system_stats_cache["timestamp"] = current_time
+            return data
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).debug(f"Erreur fetch_system_stats: {e}")
+
+    # Fallback: retourner le cache même expiré, ou erreur
+    if _system_stats_cache["data"]:
+        return _system_stats_cache["data"]
+
+    return {"error": "Impossible de récupérer les stats système"}
+
+
+def format_bytes_speed(bytes_per_sec: int) -> str:
+    """Formate un débit en bytes/sec en format lisible."""
+    if bytes_per_sec < 1024:
+        return f"{bytes_per_sec} o/s"
+    elif bytes_per_sec < 1024 * 1024:
+        return f"{bytes_per_sec / 1024:.1f} Ko/s"
+    elif bytes_per_sec < 1024 * 1024 * 1024:
+        return f"{bytes_per_sec / (1024 * 1024):.1f} Mo/s"
+    else:
+        return f"{bytes_per_sec / (1024 * 1024 * 1024):.2f} Go/s"
 log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
 API_URL = os.environ.get("API_URL", "http://localhost:9000")
 API_TOKEN = os.environ.get("API_TOKEN", "")  # Token API pour auth (v9.0 Beta)
@@ -295,6 +359,8 @@ if 'pending_archive_job_id' not in st.session_state:
     st.session_state.pending_archive_job_id = None
 if 'pending_archive_action' not in st.session_state:
     st.session_state.pending_archive_action = None  # "archive" ou "delete"
+if 'pending_edit_metadata_job_id' not in st.session_state:
+    st.session_state.pending_edit_metadata_job_id = None  # v10.17 - F01: Modification métadonnées
 if 'last_known_drives' not in st.session_state:
     st.session_state.last_known_drives = set()
 # UI-M02: Tracking des actions en attente pour eviter race condition avec refresh
@@ -849,6 +915,312 @@ def send_unblock_device(device_id=None, local_ip=None):
         return False
 
 
+# ============================================================
+# FONCTIONS API MODIFICATION MÉTADONNÉES (v10.17 - F01)
+# ============================================================
+
+def preview_metadata_update(job_id: str, cadreur: str = None, camera: str = None, shoot_date: str = None):
+    """v10.17: Prévisualise une mise à jour de métadonnées sans l'exécuter."""
+    try:
+        payload = {}
+        if cadreur is not None:
+            payload["cadreur"] = cadreur
+        if camera is not None:
+            payload["camera"] = camera
+        if shoot_date is not None:
+            payload["shoot_date"] = shoot_date
+
+        resp = requests.post(
+            f"{API_URL}/api/jobs/{job_id}/metadata/preview",
+            json=payload,
+            headers=get_auth_headers(),
+            timeout=5
+        )
+        if resp.status_code == 200:
+            return resp.json()
+        elif resp.status_code == 403:
+            return {"valid": False, "error": "Permission refusée", "error_code": "FORBIDDEN"}
+        else:
+            return {"valid": False, "error": f"Erreur API: {resp.status_code}", "error_code": "API_ERROR"}
+    except Exception as e:
+        return {"valid": False, "error": str(e), "error_code": "NETWORK_ERROR"}
+
+
+def execute_metadata_update(job_id: str, cadreur: str = None, camera: str = None, shoot_date: str = None):
+    """v10.17: Exécute la mise à jour des métadonnées et le déplacement des fichiers."""
+    try:
+        payload = {}
+        if cadreur is not None:
+            payload["cadreur"] = cadreur
+        if camera is not None:
+            payload["camera"] = camera
+        if shoot_date is not None:
+            payload["shoot_date"] = shoot_date
+
+        resp = requests.patch(
+            f"{API_URL}/api/jobs/{job_id}/metadata",
+            json=payload,
+            headers=get_auth_headers(),
+            timeout=30  # Timeout plus long car déplacement de fichiers
+        )
+        if resp.status_code == 200:
+            return resp.json()
+        else:
+            error_detail = resp.json().get("detail", "Erreur inconnue") if resp.text else "Erreur inconnue"
+            return {"success": False, "error": error_detail}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def fetch_activity_log(limit: int = 50, days: int = 7):
+    """v10.17: Récupère le log d'activité formaté."""
+    try:
+        resp = requests.get(
+            f"{API_URL}/api/activity-log/formatted",
+            params={"limit": limit, "days": days},
+            headers=get_auth_headers(),
+            timeout=5
+        )
+        if resp.status_code == 200:
+            return resp.json()
+    except:
+        pass
+    return {"entries": [], "total": 0}
+
+
+# ============================================================
+# DIALOG MODIFICATION MÉTADONNÉES (v10.17 - F01)
+# ============================================================
+
+@st.dialog("Modifier les métadonnées", width="large")
+def edit_metadata_dialog():
+    """
+    v10.17: Dialog de modification des métadonnées d'une tâche réussie.
+    Permet de changer cadreur, caméra, date et déplace les fichiers physiquement.
+    """
+    job_id = st.session_state.get("pending_edit_metadata_job_id")
+
+    if not job_id:
+        st.error("Erreur: Aucune tâche sélectionnée.")
+        return
+
+    # Trouver le job
+    job = None
+    for j in st.session_state.job_state:
+        if j['id'] == job_id:
+            job = j
+            break
+
+    if not job:
+        st.error("Erreur: Tâche introuvable.")
+        return
+
+    # Vérifier le statut
+    status = job.get('status', '')
+    if status not in ['COMPLETED', 'VERIFIED_OK', 'EJECTED']:
+        st.error(f"⚠️ Cette tâche ne peut pas être modifiée (statut: {status})")
+        st.caption("Seules les tâches réussies peuvent être modifiées.")
+        if st.button("Fermer"):
+            st.session_state.pending_edit_metadata_job_id = None
+            st.rerun()
+        return
+
+    # Charger les listes de cadreurs/caméras
+    config_lists = fetch_config_lists()
+    all_operators = config_lists.get("all_operators", [])
+    all_cameras = config_lists.get("all_cameras", [])
+    custom_operators = config_lists.get("custom_operators", [])
+    custom_cameras = config_lists.get("custom_cameras", [])
+    official_operators = config_lists.get("operators", [])
+    official_cameras = config_lists.get("cameras", [])
+    max_days_past = config_lists.get("date_config", {}).get("max_days_past", 14)
+
+    # Valeurs actuelles
+    current_cadreur = job.get('cadreur', '')
+    current_camera = job.get('camera', '')
+    current_date = job.get('shoot_date', '')
+    current_path = job.get('final_path') or job.get('destination_path', '')
+
+    st.markdown("**📁 Chemin actuel:**")
+    st.code(current_path, language=None)
+
+    # Construire les options pour les selectbox
+    # Format: Officiels en haut, puis séparateur, puis customs, puis "Autre..."
+    def build_options_list(officials, customs, current_value):
+        options = list(officials)
+        if customs:
+            # Ajouter un séparateur visuel
+            options.append("--- Ajoutés récemment ---")
+            options.extend(customs)
+        options.append("➕ Autre (saisie libre)")
+        # S'assurer que la valeur actuelle est dans la liste
+        if current_value and current_value not in options:
+            options.insert(0, current_value)
+        return options
+
+    cadreur_options = build_options_list(official_operators, custom_operators, current_cadreur)
+    camera_options = build_options_list(official_cameras, custom_cameras, current_camera)
+
+    # Trouver l'index de la valeur actuelle
+    try:
+        cadreur_index = cadreur_options.index(current_cadreur)
+    except ValueError:
+        cadreur_index = 0
+
+    try:
+        camera_index = camera_options.index(current_camera)
+    except ValueError:
+        camera_index = 0
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.markdown(f"**🎬 Cadreur** — Actuel: `{current_cadreur}`")
+        new_cadreur_select = st.selectbox(
+            "Nouveau cadreur",
+            options=cadreur_options,
+            index=cadreur_index,
+            key="edit_cadreur_select",
+            label_visibility="collapsed"
+        )
+
+        # Champ de saisie libre si "Autre" sélectionné
+        if new_cadreur_select == "➕ Autre (saisie libre)":
+            new_cadreur_custom = st.text_input(
+                "Nom du cadreur",
+                placeholder="NOUVEAU_CADREUR",
+                key="edit_cadreur_custom"
+            ).upper().strip()
+            new_cadreur = new_cadreur_custom
+        elif new_cadreur_select.startswith("---"):
+            new_cadreur = current_cadreur  # Pas de changement si séparateur
+        else:
+            new_cadreur = new_cadreur_select
+
+    with col2:
+        st.markdown(f"**📷 Caméra** — Actuelle: `{current_camera}`")
+        new_camera_select = st.selectbox(
+            "Nouvelle caméra",
+            options=camera_options,
+            index=camera_index,
+            key="edit_camera_select",
+            label_visibility="collapsed"
+        )
+
+        # Champ de saisie libre si "Autre" sélectionné
+        if new_camera_select == "➕ Autre (saisie libre)":
+            new_camera_custom = st.text_input(
+                "Nom de la caméra",
+                placeholder="NOUVELLE_CAM",
+                key="edit_camera_custom"
+            ).upper().strip()
+            new_camera = new_camera_custom
+        elif new_camera_select.startswith("---"):
+            new_camera = current_camera  # Pas de changement si séparateur
+        else:
+            new_camera = new_camera_select
+
+    # Date de tournage
+    st.markdown(f"**📅 Date de tournage** — Actuelle: `{current_date}`")
+
+    today = date.today()
+    min_date = today - timedelta(days=max_days_past)
+
+    try:
+        current_date_obj = datetime.strptime(current_date, "%Y-%m-%d").date()
+    except:
+        current_date_obj = today
+
+    new_date_obj = st.date_input(
+        "Nouvelle date",
+        value=current_date_obj,
+        min_value=min_date,
+        max_value=today,
+        key="edit_date_input",
+        label_visibility="collapsed"
+    )
+    new_date = new_date_obj.strftime("%Y-%m-%d")
+
+    # Prévisualisation
+    has_changes = (new_cadreur != current_cadreur or
+                   new_camera != current_camera or
+                   new_date != current_date)
+
+    if has_changes:
+        # Appeler l'API de prévisualisation
+        preview = preview_metadata_update(
+            job_id=job_id,
+            cadreur=new_cadreur if new_cadreur != current_cadreur else None,
+            camera=new_camera if new_camera != current_camera else None,
+            shoot_date=new_date if new_date != current_date else None
+        )
+
+        if preview.get("valid"):
+            st.markdown("**📁 Aperçu du nouveau chemin:**")
+            st.code(preview.get("new_path", ""), language=None)
+
+            # Résumé des changements
+            changes = preview.get("changes", {})
+            changes_text = []
+            for field, change in changes.items():
+                field_name = {"cadreur": "Cadreur", "camera": "Caméra", "shoot_date": "Date"}.get(field, field)
+                changes_text.append(f"• **{field_name}:** `{change['from']}` → `{change['to']}`")
+
+            st.markdown("**Modifications:**")
+            for ct in changes_text:
+                st.markdown(ct)
+
+            files_count = preview.get("files_count", 0)
+            size_human = preview.get("total_size_human", "?")
+            st.warning(f"⚠️ Cette action va déplacer **{files_count} fichiers** ({size_human})")
+
+        else:
+            st.error(f"❌ {preview.get('error', 'Erreur de prévisualisation')}")
+            has_changes = False  # Désactiver le bouton
+
+    else:
+        st.info("ℹ️ Modifiez au moins un champ pour voir la prévisualisation.")
+
+    # Boutons d'action
+    col_cancel, col_confirm = st.columns(2)
+
+    with col_cancel:
+        if st.button("❌ Annuler", use_container_width=True):
+            st.session_state.pending_edit_metadata_job_id = None
+            st.rerun()
+
+    with col_confirm:
+        if st.button(
+            "✅ Appliquer les modifications",
+            use_container_width=True,
+            type="primary",
+            disabled=not has_changes
+        ):
+            # Exécuter la mise à jour
+            result = execute_metadata_update(
+                job_id=job_id,
+                cadreur=new_cadreur if new_cadreur != current_cadreur else None,
+                camera=new_camera if new_camera != current_camera else None,
+                shoot_date=new_date if new_date != current_date else None
+            )
+
+            if result.get("success"):
+                st.session_state.pending_edit_metadata_job_id = None
+                st.toast(
+                    f"✅ Métadonnées mises à jour ! {result.get('files_moved', 0)} fichiers déplacés.",
+                    icon="✅"
+                )
+                st.rerun()
+            else:
+                st.error(f"❌ Erreur: {result.get('error', 'Erreur inconnue')}")
+
+
+def on_edit_metadata_click(job_id):
+    """v10.17: Déclenche la dialog de modification des métadonnées."""
+    st.session_state.pending_edit_metadata_job_id = job_id
+    edit_metadata_dialog()
+
+
 def on_block_device_click(job_id):
     """v10.14: Déclenche la dialog de confirmation de blocage."""
     st.session_state.pending_block_job_id = job_id
@@ -941,7 +1313,7 @@ def on_unarchive_click():
 
 
 # --- COMPOSANT LIGNE ---
-def render_job_card(job):
+def render_job_card(job, in_history=False):
     """
     v10.13.1: Rendu d'une carte de job avec :
     - Couleurs différenciées par agent (web = pâle, macOS = moins pâle)
@@ -1007,7 +1379,9 @@ def render_job_card(job):
         </style>
         """, unsafe_allow_html=True)
 
-    with st.expander(title, expanded=(status not in ["VERIFIED_OK", "EJECTED"])):
+    # Dans l'historique: toujours replié. Sinon: ouvert sauf succès
+    should_expand = False if in_history else (status not in ["VERIFIED_OK", "EJECTED"])
+    with st.expander(title, expanded=should_expand):
         c1, c2 = st.columns([1, 2])
 
         with c1:
@@ -1017,8 +1391,8 @@ def render_job_card(job):
             agent_name = job.get('agent_id', 'Inconnu')
 
             if device_id:
-                # v10.14.1: Afficher uniquement le fingerprint (IP non fiable via Docker)
-                st.write(f"**Agent:** `{agent_name}` — *{device_id}*")
+                # v10.14.1: Afficher Agent + Navigateur avec fingerprint
+                st.markdown(f"**Agent:** `{agent_name}` — **Navigateur:** `{device_id}`")
             else:
                 st.write(f"**Agent:** `{agent_name}`")
 
@@ -1108,11 +1482,22 @@ def render_job_card(job):
                     # 🗑️ = supprimer (masquer de l'interface)
                     btn_icon = "🗑️" if is_archived else "📦"
                     btn_tooltip = "Supprimer" if is_archived else "Archiver"
+
+                    # v10.17: Bouton modifier pour les tâches réussies
+                    can_edit = status in ["VERIFIED_OK", "EJECTED", "COMPLETED"]
+
                     if can_block and status in ERROR_STATUSES:
                         # v10.14: Bouton bloquer pour erreurs d'agents web
                         _, block_col, bin_col = st.columns([2, 1, 1])
                         block_col.button("🚫", key=f"block3_{job_id}", on_click=on_block_device_click, args=(job_id,),
                                          help="Bloquer ce device")
+                        bin_col.button(btn_icon, key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,),
+                                       help=btn_tooltip)
+                    elif can_edit:
+                        # v10.17: Boutons Modifier + Archiver pour tâches réussies
+                        _, edit_col, bin_col = st.columns([2, 1, 1])
+                        edit_col.button("✏️", key=f"edit_{job_id}", on_click=on_edit_metadata_click, args=(job_id,),
+                                        help="Modifier cadreur/caméra/date")
                         bin_col.button(btn_icon, key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,),
                                        help=btn_tooltip)
                     else:
@@ -1205,6 +1590,70 @@ def sidebar_fragment():
     else:
         st.info("Aucun transfert actif.")
 
+    # --- Statistiques NAS (v10.17) ---
+    st.divider()
+    st.subheader("📊 Statistiques NAS")
+    system_stats = fetch_system_stats()
+
+    if "error" in system_stats:
+        st.warning(f"⚠️ {system_stats['error']}")
+    else:
+        # --- Stockage ---
+        storage = system_stats.get("storage", {})
+
+        if "error" in storage:
+            st.warning(f"⚠️ {storage['error']}")
+        else:
+            percent = storage.get("percent_used", 0)
+            free_short = storage.get('human_free', '?').replace(' To', 'To').replace(' Go', 'Go')
+            if percent >= 90:
+                bar_color = "🔴"
+            elif percent >= 75:
+                bar_color = "🟠"
+            else:
+                bar_color = "🟢"
+
+            st.write(f"{bar_color} {percent}% ({free_short} disponibles)")
+            st.progress(percent / 100)
+
+        # --- Réseau ---
+        network = system_stats.get("network", {})
+        if network:
+            # Trouver l'interface principale (eth0 ou celle avec le plus de trafic)
+            main_iface = None
+            max_traffic = 0
+            for iface, stats in network.items():
+                if iface.startswith("lo"):  # Ignorer loopback
+                    continue
+                traffic = stats.get("rx_bytes_sec", 0) + stats.get("tx_bytes_sec", 0)
+                if traffic > max_traffic or main_iface is None:
+                    max_traffic = traffic
+                    main_iface = iface
+
+            if main_iface and main_iface in network:
+                iface_stats = network[main_iface]
+                rx_speed = format_bytes_speed(iface_stats.get("rx_bytes_sec", 0))
+                tx_speed = format_bytes_speed(iface_stats.get("tx_bytes_sec", 0))
+                st.write(f"⬇️ **{rx_speed}** | ⬆️ {tx_speed}")
+
+        # --- Système (optionnel, mode debug) ---
+        if st.session_state.get("debug_mode_enabled"):
+            sys_info = system_stats.get("system", {})
+            if sys_info:
+                parts = []
+                # Ping/latence
+                ping_ms = sys_info.get("ping_ms")
+                if ping_ms is not None:
+                    parts.append(f"📶 {ping_ms:.0f}ms")
+                # Load CPU
+                if "load_1m" in sys_info:
+                    parts.append(f"⚡ {sys_info['load_1m']:.1f}")
+                # RAM
+                if "memory" in sys_info:
+                    parts.append(f"🧠 {sys_info['memory'].get('percent_used', 0)}%")
+                if parts:
+                    st.write(" | ".join(parts))
+
     st.divider()
     debug_mode = st.checkbox("🛠️ Mode Débogage", key="debug_mode_enabled")
 
@@ -1240,7 +1689,7 @@ def sidebar_fragment():
 
             # Info sur les agents masqués
             if hidden_count > 0:
-                st.caption(f"🔕 {hidden_count} agent(s) ancien(s) masqué(s) (> 1h)")
+                st.caption(f"🔕 {hidden_count} agents anciens masqués")
 
         # --- Clients PWA actifs (v10.2) ---
         pwa_clients = st.session_state.get('pwa_clients', {})
@@ -1518,7 +1967,7 @@ def dashboard_fragment():
     if historique:
         stats_historique = format_section_stats(historique, "Historique")
         with st.expander(f"🗄️ Historique ({stats_historique})", expanded=False):
-            for job in historique: render_job_card(job)
+            for job in historique: render_job_card(job, in_history=True)
 
     if st.session_state.get("debug_mode_enabled"):
         st.divider()
@@ -1546,6 +1995,40 @@ def dashboard_fragment():
                 st.session_state.get('job_state')
             )
             st.json(debug_view)
+
+        # v10.17: Panneau d'historique d'activité
+        with st.expander("📜 Historique d'activité"):
+            st.markdown("**Actions récentes du système**")
+
+            # Filtres
+            filter_col1, filter_col2 = st.columns(2)
+            with filter_col1:
+                days_filter = st.selectbox(
+                    "Période",
+                    options=[7, 14, 30],
+                    format_func=lambda x: f"{x} derniers jours",
+                    key="activity_days_filter"
+                )
+            with filter_col2:
+                limit_filter = st.selectbox(
+                    "Nombre d'entrées",
+                    options=[25, 50, 100],
+                    key="activity_limit_filter"
+                )
+
+            # Récupérer le log
+            activity_data = fetch_activity_log(limit=limit_filter, days=days_filter)
+            entries = activity_data.get("entries", [])
+
+            if entries:
+                st.caption(f"📊 {activity_data.get('filtered', 0)} entrées sur {activity_data.get('total', 0)} total")
+
+                # Afficher les entrées
+                for entry in entries:
+                    st.text(entry)
+
+            else:
+                st.info("Aucune activité enregistrée pour cette période.")
 
 
 # --- MAIN EXECUTION ---
