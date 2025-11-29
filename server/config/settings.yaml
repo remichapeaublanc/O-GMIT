@@ -1,0 +1,12 @@
+# Configuration métier (sera chargée par l'API)
+# Version mise à jour pour la Bêta-test v10.0
+
+project:
+  name: "O-GMIT v10.0 Beta - DEMO-PROJECT"
+  location: "Maroc"
+
+# Configuration de la date de tournage
+# max_shoot_date_days_past: Nombre maximum de jours dans le passé autorisés
+# (ex: 14 = on peut choisir une date jusqu'à 14 jours avant aujourd'hui)
+date_validation:
+  max_shoot_date_days_past: 20

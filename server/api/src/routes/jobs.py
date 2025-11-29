@@ -1,0 +1,301 @@
+"""
+Routes Jobs - O-GMIT API v10.17
+Gestion des jobs de transfert (création, mise à jour, vérification)
+"""
+import time
+import uuid
+import logging
+from typing import Dict
+
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+
+from auth import verify_token, check_permission
+from state import (
+    get_job,
+    add_new_job,
+    update_job_status,
+    check_duplicate_signature,
+    update_agent_drives
+)
+from config_lists import validate_shoot_date
+from models import (
+    DriveInfo,
+    AgentDrivesRequest,
+    CheckRequest,
+    JobCreateRequest,
+    JobUpdateRequest,
+    VerifyRequest,
+    MetadataUpdateRequest,
+    MetadataPreviewRequest
+)
+from metadata_update import (
+    update_job_metadata,
+    preview_update,
+    MetadataUpdateError,
+    ALLOWED_STATUSES as METADATA_ALLOWED_STATUSES
+)
+from activity_log import log_metadata_updated
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["Jobs"])
+
+
+# ============================================================
+# ENDPOINTS AGENT
+# ============================================================
+
+@router.post("/api/agent/drives")
+def report_drives(req: AgentDrivesRequest, token_info: Dict = Depends(verify_token)):
+    """Mise à jour des disques d'un agent."""
+    logger.debug(f"Agent {req.agent_id} report drives (auth: {token_info['name']})")
+    update_agent_drives(req.agent_id, [d.dict() for d in req.drives])
+    return {"status": "ok"}
+
+
+@router.post("/api/jobs/check")
+def check_duplicate(req: CheckRequest, token_info: Dict = Depends(verify_token)):
+    """Vérifie si une carte est déjà connue (doublon)."""
+    logger.debug(f"Check duplicate for {req.agent_id} (auth: {token_info['name']})")
+    existing_job = check_duplicate_signature(req.signature, exclude_job_id=req.job_id)
+    if existing_job:
+        return {
+            "status": "DUPLICATE_FOUND",
+            "previous_job": existing_job
+        }
+    return {"status": "NEW"}
+
+
+@router.post("/api/jobs/create")
+def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
+    """Création d'un nouveau job depuis l'UI ou Agent."""
+    logger.debug(f"Create job by {token_info['name']}")
+
+    # Validation date
+    date_validation = validate_shoot_date(req.shoot_date)
+    if not date_validation["valid"]:
+        raise HTTPException(status_code=400, detail=date_validation["error"])
+
+    job_id = f"job_{int(time.time())}_{str(uuid.uuid4())[:8]}"
+
+    new_job = req.dict()
+    new_job["id"] = job_id
+    new_job["status"] = "PENDING"
+    new_job["progress"] = 0
+    new_job["speed"] = "N/A"
+    new_job["eta"] = "N/A"
+
+    # Structure canonique
+    dest_path = f"/nas/{req.project_name}/RUSHES/{req.shoot_date}/{req.cadreur}"
+    new_job["destination_path"] = dest_path
+
+    add_new_job(new_job)
+    logger.info(f"🆕 Nouveau Job créé : {job_id} -> {dest_path}")
+
+    return {"status": "created", "job_id": job_id}
+
+
+@router.post("/api/jobs/claim/{job_id}")
+def claim_job_endpoint(job_id: str, token_info: Dict = Depends(verify_token)):
+    """Récupère les infos d'un job pour le traiter."""
+    logger.debug(f"Claim job {job_id} by {token_info['name']}")
+    job = get_job(job_id)
+    if job:
+        return {"status": "success", "job": job}
+    return {"status": "not_found"}
+
+
+@router.post("/api/jobs/update/{job_id}")
+def update_job(job_id: str, req: JobUpdateRequest, token_info: Dict = Depends(verify_token)):
+    """Mise à jour du statut/progression d'un job."""
+    logger.debug(f"Update job {job_id} by {token_info['name']}")
+    job = get_job(job_id)
+
+    if not job:
+        # Legacy Creation
+        new_job = {
+            "id": job_id,
+            "status": req.status,
+            "progress": req.progress or 0,
+            "speed": req.speed,
+            "eta": req.eta,
+            "error_message": req.error_message
+        }
+        add_new_job(new_job)
+        return {"status": "created"}
+
+    # Fusion historique pour annulations
+    updates = req.dict()
+    if req.status in ["CANCELLED", "FORCE_NEW"]:
+        old_msg = job.get("error_message", "")
+        if "Doublon" in old_msg:
+            updates["error_message"] = f"{old_msg.split('(')[0].strip()} ({req.status})"
+
+    # Commandes PWA
+    if job.get("_pwa_upload") and req.status in ["PAUSING", "CANCELLING", "RESUMING"]:
+        updates["command"] = req.status
+        logger.info(f"📡 Commande PWA envoyée: {job_id} -> {req.status}")
+
+    success = update_job_status(job_id, updates)
+    return {"status": "updated" if success else "error"}
+
+
+@router.post("/api/jobs/verify/{job_id}")
+def request_verification(
+    job_id: str,
+    req: VerifyRequest,
+    background_tasks: BackgroundTasks,
+    token_info: Dict = Depends(verify_token)
+):
+    """Démarre la vérification d'intégrité en arrière-plan."""
+    from routes.jobs_verify import verify_integrity_task
+
+    logger.debug(f"Verify job {job_id} by {token_info['name']}")
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    background_tasks.add_task(verify_integrity_task, job_id, req.dict())
+    return {"status": "verification_started", "message": "Analyse serveur en cours..."}
+
+
+# ============================================================
+# ENDPOINTS METADATA UPDATE (v10.17 - F01)
+# ============================================================
+
+@router.patch("/api/jobs/{job_id}/metadata")
+def api_update_job_metadata(
+    job_id: str,
+    req: MetadataUpdateRequest,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    Met à jour les métadonnées d'une tâche terminée avec succès.
+    Déplace physiquement les fichiers si nécessaire.
+
+    Requires: Permission can_edit_metadata
+    """
+    # Vérifier la permission
+    if not check_permission(token_info, "can_edit_metadata"):
+        logger.warning(f"❌ {token_info['name']} n'a pas la permission can_edit_metadata")
+        raise HTTPException(
+            status_code=403,
+            detail="Permission requise: can_edit_metadata"
+        )
+
+    # Vérifier que le job existe
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Tâche non trouvée")
+
+    # Vérifier le statut
+    if job.get("status") not in METADATA_ALLOWED_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Modification impossible: statut {job.get('status')} non autorisé. "
+                   f"Statuts autorisés: {', '.join(METADATA_ALLOWED_STATUSES)}"
+        )
+
+    # Préparer les modifications
+    changes = {}
+    if req.cadreur and req.cadreur != job.get("cadreur"):
+        changes["cadreur"] = req.cadreur
+    if req.camera and req.camera != job.get("camera"):
+        changes["camera"] = req.camera
+    if req.shoot_date and req.shoot_date != job.get("shoot_date"):
+        changes["shoot_date"] = req.shoot_date
+
+    if not changes:
+        return {
+            "status": "no_change",
+            "message": "Aucune modification détectée"
+        }
+
+    # Exécuter la modification
+    try:
+        result = update_job_metadata(job_id, changes)
+
+        # Logger l'activité
+        log_metadata_updated(
+            job_id=job_id,
+            user_name=token_info['name'],
+            source="dashboard",
+            changes=changes,
+            old_values={k: job.get(k) for k in changes.keys()},
+            new_path=result.get("new_path")
+        )
+
+        return {
+            "status": "success",
+            "message": "Métadonnées mises à jour avec succès",
+            "changes": changes,
+            "old_path": result.get("old_path"),
+            "new_path": result.get("new_path"),
+            "files_moved": result.get("files_moved", 0)
+        }
+
+    except MetadataUpdateError as e:
+        logger.error(f"❌ Erreur modification métadonnées {job_id}: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"❌ Erreur inattendue modification {job_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Erreur serveur: {str(e)}")
+
+
+@router.post("/api/jobs/{job_id}/metadata/preview")
+def api_preview_metadata_update(
+    job_id: str,
+    req: MetadataPreviewRequest,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    Prévisualise les changements sans les appliquer.
+
+    Requires: Permission can_edit_metadata
+    """
+    if not check_permission(token_info, "can_edit_metadata"):
+        raise HTTPException(
+            status_code=403,
+            detail="Permission requise: can_edit_metadata"
+        )
+
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Tâche non trouvée")
+
+    if job.get("status") not in METADATA_ALLOWED_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Modification impossible: statut {job.get('status')} non autorisé"
+        )
+
+    # Préparer les modifications
+    changes = {}
+    if req.cadreur and req.cadreur != job.get("cadreur"):
+        changes["cadreur"] = req.cadreur
+    if req.camera and req.camera != job.get("camera"):
+        changes["camera"] = req.camera
+    if req.shoot_date and req.shoot_date != job.get("shoot_date"):
+        changes["shoot_date"] = req.shoot_date
+
+    if not changes:
+        return {
+            "has_changes": False,
+            "message": "Aucune modification détectée"
+        }
+
+    # Prévisualiser
+    try:
+        preview = preview_update(job_id, changes)
+        return {
+            "has_changes": True,
+            "changes": changes,
+            "old_values": {k: job.get(k) for k in changes.keys()},
+            "current_path": preview.get("current_path"),
+            "new_path": preview.get("new_path"),
+            "path_exists": preview.get("path_exists", False),
+            "files_to_move": preview.get("files_count", 0),
+            "total_size": preview.get("total_size", 0)
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))

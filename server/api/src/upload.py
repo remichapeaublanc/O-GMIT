@@ -25,19 +25,24 @@ from pathlib import Path
 # Import state pour créer les jobs dans tasks.json (v10.10)
 from state import add_new_job, update_job_status, get_job
 
+# v10.14: Import gestion des devices bloqués
+from blocked_devices import is_device_blocked, block_device
+
 logger = logging.getLogger(__name__)
 
-# Configuration
+# v10.14.2: Import des constantes centralisées
+from constants import (
+    CHUNK_SIZE_DEFAULT,
+    UPLOAD_TIMEOUT_HOURS,
+    MAX_UPLOAD_SIZE_GB,
+    MAX_CONCURRENT_UPLOADS,
+    QUICK_HASH_SAMPLE_SIZE,
+    QUICK_HASH_THRESHOLD
+)
+
+# Configuration chemins (restent en variables d'environnement)
 UPLOADS_DIR = os.environ.get("UPLOADS_DIR", "/app/mnt_data/.uploads_temp")
 NAS_ROOT_MOUNT_POINT = os.environ.get("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
-CHUNK_SIZE_DEFAULT = 60 * 1024 * 1024  # 60MB (v10.9 - above 50MB quick hash threshold)
-UPLOAD_TIMEOUT_HOURS = 24  # Nettoyage après 24h d'inactivité
-MAX_UPLOAD_SIZE_GB = 500  # Limite par upload
-MAX_CONCURRENT_UPLOADS = 10  # API-M03: Limite d'uploads simultanes
-
-# Configuration Quick Hash (v10.9 - compatible agent macOS)
-QUICK_HASH_SAMPLE_SIZE = 1024 * 1024  # 1 Mo (premier + dernier Mo)
-QUICK_HASH_THRESHOLD = 50 * 1024 * 1024  # Fichiers > 50 Mo utilisent quick hash
 
 # Lock pour les opérations concurrentes
 _uploads_lock = threading.RLock()
@@ -217,7 +222,10 @@ def init_upload(
     total_size: int,
     client_id: str,
     files_manifest: List[Dict[str, Any]],
-    token_name: str = "Anonyme"
+    token_name: str = "Anonyme",
+    device_id: str = None,
+    local_ip: str = None,
+    session_id: str = None
 ) -> Dict[str, Any]:
     """
     Initialise un nouvel upload multi-fichiers.
@@ -233,11 +241,20 @@ def init_upload(
         files_manifest: Liste des fichiers avec leurs métadonnées
             [{"path": "relative/path.mov", "size": 12345, "xxhash64": "abc123"}, ...]
         token_name: Nom de l'utilisateur (depuis token API) pour affichage dashboard
+        device_id: v10.14 - Fingerprint du device pour identification/blocage
+        local_ip: v10.14 - IP locale du device pour identification/blocage
+        session_id: v10.14 - ID de session navigateur
 
     Returns:
         {"upload_id": "...", "chunk_size": 10485760, "status": "initialized"}
     """
     _ensure_uploads_dir()
+
+    # v10.14: Vérifier si le device est bloqué
+    blocked, block_info = is_device_blocked(device_id, local_ip)
+    if blocked:
+        logger.warning(f"🚫 Upload refusé - Device bloqué: {device_id} | IP: {local_ip}")
+        raise ValueError("Vous êtes temporairement bloqué par un administrateur")
 
     # API-M03: Verifier la limite d'uploads concurrents
     # FIX: Ne compter que les uploads VRAIMENT actifs (activite < 5 minutes)
@@ -289,6 +306,10 @@ def init_upload(
         "total_size": total_size,
         "client_id": client_id,
         "token_name": token_name,  # v10.9 - Nom utilisateur pour affichage dashboard
+        # v10.14 - Identification device pour traçabilité et blocage
+        "device_id": device_id,
+        "local_ip": local_ip,
+        "session_id": session_id,
         "files_manifest": files_manifest,
         "destination_base": dest_base,
         "status": "initialized",
@@ -326,6 +347,10 @@ def init_upload(
         "eta": "",
         "source": "Agent Web",
         "agent_id": token_name,
+        # v10.14 - Identification device pour traçabilité et blocage
+        "device_id": device_id,
+        "local_ip": local_ip,
+        "session_id": session_id,
         "drive_mountpoint": "Agent Web",
         "destination_path": dest_base,
         "final_path": "",
@@ -830,7 +855,9 @@ def get_upload_status(upload_id: str) -> Dict[str, Any]:
             "job_status": job_status,  # v10.10 - Statut du job dans tasks.json
             "command": command,  # v10.10 - Ordre en attente (PAUSE, RESUME, CANCEL)
             "total_files": total_files,
-            "completed_files": completed_files,
+            # v10.15.1: Retourner la liste complète pour que la PWA puisse l'utiliser
+            "completed_files": upload_info["completed_files"],  # Liste des chemins
+            "completed_count": completed_files,  # Nombre pour affichage rapide
             "progress_percent": int((completed_files / total_files) * 100) if total_files > 0 else 0,
             "errors": upload_info.get("errors", []),
             "created_at": upload_info["created_at"],

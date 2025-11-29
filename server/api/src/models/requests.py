@@ -1,0 +1,179 @@
+"""
+Modèles Pydantic pour les requêtes API
+O-GMIT v10.17
+"""
+from typing import List, Dict, Optional, Any
+from pydantic import BaseModel
+
+
+# ============================================================
+# MODÈLES AGENT
+# ============================================================
+
+class DriveInfo(BaseModel):
+    """Informations sur un disque/volume."""
+    name: str
+    mountpoint: str
+    size_gb: float
+    used_gb: float
+
+
+class AgentDrivesRequest(BaseModel):
+    """Requête de mise à jour des disques d'un agent."""
+    agent_id: str
+    drives: List[DriveInfo]
+
+
+class CheckRequest(BaseModel):
+    """Requête de vérification de doublon."""
+    agent_id: str
+    drive_mountpoint: str
+    signature: str
+    job_id: Optional[str] = None
+
+
+class JobCreateRequest(BaseModel):
+    """Requête de création de job."""
+    agent_id: str
+    drive_mountpoint: str
+    project_name: str
+    cadreur: str
+    camera: str
+    shoot_date: str
+
+
+class JobUpdateRequest(BaseModel):
+    """Requête de mise à jour de job."""
+    status: str
+    error_message: Optional[str] = None
+    progress: Optional[int] = None
+    speed: Optional[str] = None
+    eta: Optional[str] = None
+    final_path: Optional[str] = None
+    verification_progress: Optional[int] = None
+    signature: Optional[str] = None
+
+
+class VerifyRequest(BaseModel):
+    """Requête de vérification d'intégrité."""
+    files: List[Dict[str, Any]]
+    signature: str
+    source_mountpoint: str
+    method: str
+    created_at: str
+
+
+# ============================================================
+# MODÈLES PWA UPLOAD
+# ============================================================
+
+class FileManifestItem(BaseModel):
+    """Métadonnées d'un fichier dans l'upload."""
+    path: str
+    size: int
+    xxhash64: str
+
+
+class UploadInitRequest(BaseModel):
+    """Requête d'initialisation d'upload PWA."""
+    project_name: str
+    cadreur: str
+    camera: str
+    shoot_date: str
+    total_files: int
+    total_size: int
+    client_id: str
+    files_manifest: List[FileManifestItem]
+
+
+class FileCompleteRequest(BaseModel):
+    """Requête de finalisation d'un fichier."""
+    file_path: str
+    total_chunks: int
+    expected_hash: str
+    expected_size: int
+
+
+class ChunkMissingRequest(BaseModel):
+    """Requête pour obtenir les chunks manquants."""
+    file_path: str
+    total_chunks: int
+
+
+class UploadErrorRequest(BaseModel):
+    """Requête pour signaler une erreur d'upload."""
+    error_type: str
+    error_message: str
+    file_path: Optional[str] = None
+
+
+class PWAStatusUpdate(BaseModel):
+    """Mise à jour de statut depuis la PWA."""
+    status: str
+    progress: Optional[int] = None
+    current_file: Optional[str] = None
+    error_message: Optional[str] = None
+
+
+# ============================================================
+# MODÈLES CONFIG
+# ============================================================
+
+class AddEntryRequest(BaseModel):
+    """Requête pour ajouter un cadreur ou caméra."""
+    name: str
+    official: bool = False
+
+
+# ============================================================
+# MODÈLES METADATA UPDATE
+# ============================================================
+
+class MetadataUpdateRequest(BaseModel):
+    """Requête de mise à jour des métadonnées d'une tâche."""
+    cadreur: Optional[str] = None
+    camera: Optional[str] = None
+    shoot_date: Optional[str] = None
+
+
+class MetadataPreviewRequest(BaseModel):
+    """Requête de prévisualisation d'une mise à jour."""
+    cadreur: Optional[str] = None
+    camera: Optional[str] = None
+    shoot_date: Optional[str] = None
+
+
+# ============================================================
+# MODÈLES ACTIVITY LOG
+# ============================================================
+
+class ActivityLogQuery(BaseModel):
+    """Paramètres de requête pour le log d'activité."""
+    limit: int = 100
+    offset: int = 0
+    action_filter: Optional[str] = None
+    source_filter: Optional[str] = None
+    since_days: Optional[int] = None
+
+
+# ============================================================
+# MODÈLES CARDS
+# ============================================================
+
+class CardCheckRequest(BaseModel):
+    """Requête de vérification de carte."""
+    signature: str
+    project_name: str
+    files: List[Dict[str, Any]]
+
+
+class CardRegisterRequest(BaseModel):
+    """Requête d'enregistrement de carte."""
+    signature: str
+    project_name: str
+    job_id: str
+    cadreur: str
+    camera: str
+    shoot_date: str
+    status: str = "success"
+    files: List[Dict[str, Any]]

@@ -1,0 +1,24 @@
+{
+  "_comment": "Configuration pour les clients (PWA, UI Streamlit)",
+  "_version": "1.0",
+  "_editable_by": "Admin uniquement",
+
+  "project_name": "DEMO-PROJECT",
+
+  "server_urls": [
+    "http://192.168.1.200:9000",
+    "http://nas-wwp:9000",
+	"https://api-ingest.example.com"
+  ],
+
+  "pwa_settings": {
+    "allow_project_edit": false,
+    "allow_server_edit": false,
+    "auto_detect_server": true
+  },
+
+  "streamlit_settings": {
+    "allow_project_edit": true,
+    "project_field_style": "disabled"
+  }
+}

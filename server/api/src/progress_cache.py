@@ -23,10 +23,14 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-# Configuration
+# v10.14.2: Import des constantes centralisées
+from constants import (
+    WAL_COMPACTION_INTERVAL as COMPACTION_INTERVAL,
+    PROGRESS_UPDATE_THRESHOLD
+)
+
+# Configuration chemins (reste en variable d'environnement)
 WAL_FILE = os.environ.get("WAL_FILE_PATH", "/app/data/tasks_wal.log")
-COMPACTION_INTERVAL = 300  # 5 minutes
-PROGRESS_UPDATE_THRESHOLD = 5  # Écrire progress seulement si changement > 5%
 
 
 @dataclass

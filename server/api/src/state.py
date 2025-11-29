@@ -376,6 +376,44 @@ def check_duplicate_signature(signature: str, exclude_job_id: str = None) -> Opt
     return None
 
 
+def find_failed_job_for_card(signature: str = None, anchor_hash: str = None) -> Optional[Dict[str, Any]]:
+    """
+    v10.15.2: Cherche un job FAILED ou TRANSFER_ERROR pour une carte donnée.
+
+    Utilisé pour détecter si un transfert précédent a échoué et permettre la reprise
+    (mode RESUME) plutôt que de proposer DELTA ou DUPLICATE_DETECTED.
+
+    Args:
+        signature: Signature de la carte (préféré)
+        anchor_hash: Hash d'ancrage de la carte (fallback)
+
+    Returns:
+        Le job FAILED le plus récent correspondant, ou None
+    """
+    if not signature and not anchor_hash:
+        return None
+
+    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED"}
+
+    with STATE_LOCK:
+        state = _read_state()
+        # Parcourir du plus récent au plus ancien
+        for job in reversed(state.get("jobs", [])):
+            status = job.get("status", "")
+            if status not in FAILED_STATUSES:
+                continue
+
+            # Vérifier par signature (plus fiable)
+            if signature and job.get("signature") == signature:
+                return job
+
+            # Vérifier par anchor_hash si pas de signature
+            if anchor_hash and job.get("anchor_hash") == anchor_hash:
+                return job
+
+    return None
+
+
 def clean_inactive_agents(timeout_seconds: int = 3600) -> int:
     """
     Supprime les agents inactifs du JSON (heartbeat timeout > timeout_seconds).
@@ -410,6 +448,108 @@ def clean_inactive_agents(timeout_seconds: int = 3600) -> int:
     return count
 
 
+def block_device_jobs(device_id: str = None, local_ip: str = None) -> int:
+    """
+    v10.14.1: Envoie la commande BLOCK à tous les jobs actifs d'un device.
+    Appelée automatiquement quand un admin bloque un device.
+
+    Args:
+        device_id: Fingerprint du device
+        local_ip: IP locale du device
+
+    Returns:
+        Nombre de jobs bloqués
+    """
+    if not device_id and not local_ip:
+        return 0
+
+    active_statuses = {'RUNNING', 'PAUSED', 'PAUSING', 'RESUMING', 'PENDING', 'VERIFYING_SERVER'}
+    blocked_count = 0
+
+    with STATE_LOCK:
+        state = _read_state()
+        for job in state.get("jobs", []):
+            # Vérifier si le job appartient au device (par fingerprint OU par IP)
+            job_device_id = job.get("device_id")
+            job_local_ip = job.get("local_ip")
+
+            matches_device = (device_id and job_device_id == device_id)
+            matches_ip = (local_ip and local_ip != "unknown" and job_local_ip == local_ip)
+
+            if not (matches_device or matches_ip):
+                continue
+
+            # Vérifier si le job est actif
+            if job.get("status") not in active_statuses:
+                continue
+
+            # Vérifier si pas déjà archivé/masqué
+            if job.get("archived", False) or not job.get("visible", True):
+                continue
+
+            # Envoyer la commande BLOCK
+            job["command"] = "BLOCK"
+            job["command_time"] = time.time()
+            job["status"] = "BLOCKED"
+            blocked_count += 1
+            logger.warning(f"🚫 Job {job.get('id')} bloqué (device: {device_id}, IP: {local_ip})")
+
+        if blocked_count > 0:
+            _save_state(state)
+
+    return blocked_count
+
+
+def unblock_device_jobs(device_id: str = None, local_ip: str = None) -> int:
+    """
+    v10.15.1: Remet les jobs BLOCKED d'un device en CANCELLED.
+
+    Appelé quand un admin débloque un device pour que les jobs
+    puissent être archivés/supprimés normalement.
+
+    Args:
+        device_id: Fingerprint du device
+        local_ip: IP locale du device
+
+    Returns:
+        Nombre de jobs mis à jour
+    """
+    if not device_id and not local_ip:
+        return 0
+
+    updated_count = 0
+
+    with STATE_LOCK:
+        state = _read_state()
+        for job in state.get("jobs", []):
+            # Seulement les jobs BLOCKED
+            if job.get("status") != "BLOCKED":
+                continue
+
+            # Vérifier si le job appartient au device
+            job_device_id = job.get("device_id")
+            job_local_ip = job.get("local_ip")
+
+            matches_device = (device_id and job_device_id == device_id)
+            matches_ip = (local_ip and local_ip != "unknown" and job_local_ip == local_ip)
+
+            if not (matches_device or matches_ip):
+                continue
+
+            # Changer le statut en CANCELLED
+            job["status"] = "CANCELLED"
+            job["error_message"] = "Agent débloqué - tâche annulée"
+            job["cancelled_by"] = "unblock"
+            job["command"] = None
+            updated_count += 1
+            logger.info(f"✅ Job {job.get('id')} débloqué -> CANCELLED")
+
+        if updated_count > 0:
+            _save_state(state)
+
+    return updated_count
+
+
 def unarchive_all_jobs() -> int:
     """
     FONCTION DE DÉVELOPPEMENT UNIQUEMENT.
@@ -440,6 +580,12 @@ def _auto_archive_failed_duplicates(state: dict, current_job_id: str, signature:
 
     Note v9.7: Cette fonction est côté serveur uniquement.
     Aucun impact sur le code agent déjà déployé aux beta testeurs.
+
+    Note v10.15.3: Cette logique reste utile pour le cas où l'utilisateur
+    choisit "FORCE_NEW" (nouveau transfert) au lieu de "RESUME" (reprise).
+    Dans ce cas, le nouveau job réussit et l'ancien FAILED est archivé.
+    Si l'utilisateur choisit "RESUME", le même job est réutilisé et cette
+    fonction ne trouvera pas de doublon à archiver (ce qui est correct).
     """
     failed_statuses = {"FAILED", "CORRUPTED", "FAILED_EJECT"}
     archived_count = 0

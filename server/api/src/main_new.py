@@ -1,0 +1,109 @@
+"""
+O-GMIT Orchestrator API v10.17
+Point d'entrée principal - Architecture modulaire avec routes séparées
+"""
+import os
+import logging
+import threading
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+# Import des routers
+from routes.health import router as health_router
+from routes.state import router as state_router
+from routes.jobs import router as jobs_router
+from routes.uploads import router as uploads_router
+from routes.config import router as config_router
+from routes.admin import router as admin_router
+from routes.cards import router as cards_router
+from routes.activity import router as activity_router
+from routes.system import router as system_router
+
+# Import du nettoyage upload (tâche de fond)
+from upload import cleanup_old_uploads
+
+# --- CONFIGURATION ---
+log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
+logging.basicConfig(
+    level=log_level,
+    format='%(asctime)s - [API] - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+# Chemin de montage NAS
+NAS_ROOT_MOUNT_POINT = os.environ.get("NAS_MOUNT", "/app/mnt_data")
+
+# --- APPLICATION FASTAPI ---
+app = FastAPI(
+    title="O-GMIT Orchestrator API",
+    version="10.17.0",
+    description="API de gestion des transferts de rushes vidéo"
+)
+
+# Configuration CORS
+ALLOWED_ORIGINS = [
+    "https://ingest.example.com",
+    "https://dashboard.example.com",
+    "http://192.168.1.200:8080",
+    "http://192.168.1.200:8501",
+    "http://localhost:8080",
+    "http://localhost:8501",
+    "http://nas-wwp:8080",
+    "http://nas-wwp:8501",
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Content-Type",
+        "X-API-Token",
+        "X-File-Path",
+        "X-File-Path-B64",
+        "X-Chunk-Index",
+        "X-Total-Chunks",
+        "X-Chunk-Hash",
+        "Authorization"
+    ],
+    expose_headers=[
+        "X-Upload-Id",
+        "X-Chunk-Index",
+        "X-File-Progress",
+        "Content-Length",
+        "Content-Range"
+    ],
+)
+
+
+# --- INCLUSION DES ROUTERS ---
+app.include_router(health_router)
+app.include_router(state_router)
+app.include_router(jobs_router)
+app.include_router(uploads_router)
+app.include_router(config_router)
+app.include_router(admin_router)
+app.include_router(cards_router)
+app.include_router(activity_router)
+app.include_router(system_router)
+
+
+# --- TÂCHES DE FOND ---
+def _upload_cleanup_loop():
+    """Nettoyage périodique des uploads PWA expirés."""
+    import time
+    while True:
+        try:
+            cleanup_old_uploads(max_age_hours=24)
+        except Exception as e:
+            logger.error(f"Erreur nettoyage uploads: {e}")
+        time.sleep(3600)  # Toutes les heures
+
+
+# Démarrer le thread de nettoyage
+upload_cleanup_thread = threading.Thread(target=_upload_cleanup_loop, daemon=True)
+upload_cleanup_thread.start()
+
+logger.info("🚀 O-GMIT API v10.17 démarrée (architecture modulaire)")
