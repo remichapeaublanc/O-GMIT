@@ -22,11 +22,13 @@ L'utilisateur (Rémi) autorise Claude Code à :
 ### Connexion SSH au serveur NAS
 
 ```bash
-# Connexion SSH au NAS Synology
-ssh -i ~/.ssh/id_rsa -p 2222 remi@192.168.1.200
+# Connexion SSH au NAS Synology (alias configuré dans ~/.ssh/config)
+ssh nas-ogmit
 
-# Note: Pas d'accès SUDO sur le NAS
-# Utiliser les commandes Docker pour les opérations nécessitant des privilèges
+# Équivalent à: ssh -i ~/.ssh/id_ogmit -p 2222 remi@192.168.1.200
+
+# Note: Pas d'accès SUDO ni Docker sur le NAS
+# Mais on peut lire les fichiers de données directement
 ```
 
 ### Vérification des résultats de tests (RECOMMANDÉ)
@@ -34,14 +36,15 @@ ssh -i ~/.ssh/id_rsa -p 2222 remi@192.168.1.200
 Après chaque test, Claude Code **doit** vérifier :
 
 ```bash
-# Logs Docker API (via SSH)
-ssh -p 2222 remi@192.168.1.200 "docker logs ogmit-api --tail 100"
-
-# Ou si le NAS est monté, lire directement les fichiers de données :
+# Méthode 1: Via le montage SMB (plus rapide)
 cat /Volumes/O-GMIT_Server/data/tasks.json | python3 -m json.tool
-
-# Vérifier l'index SQLite
 sqlite3 /Volumes/O-GMIT_Server/data/files_index.db "SELECT COUNT(*) FROM files;"
+
+# Méthode 2: Via SSH (si SMB non monté)
+ssh nas-ogmit "cat /volume1/O-GMIT_Server/data/tasks.json"
+
+# Note: L'utilisateur remi n'a pas accès aux commandes Docker via SSH
+# Les logs Docker doivent être consultés via l'interface DSM du Synology
 ```
 
 ---

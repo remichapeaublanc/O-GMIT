@@ -29,14 +29,17 @@ server:
   # Montage SMB (accès fichiers)
   smb_mount: /Volumes/O-GMIT_Server/
 
-  # Connexion SSH (pour logs et Docker)
+  # Connexion SSH (pour lire les fichiers de données)
   ssh:
+    alias: nas-ogmit  # Utiliser cet alias (configuré dans ~/.ssh/config)
     host: 192.168.1.200
     port: 2222
     user: remi
-    key: ~/.ssh/id_rsa
-    # NOTE: Pas d'accès SUDO sur le NAS
+    key: ~/.ssh/id_ogmit
+    # NOTE: Pas d'accès SUDO ni Docker sur le NAS
+    # L'utilisateur remi peut seulement lire les fichiers
     sudo: false
+    docker_access: false
 
   # Containers Docker
   docker:
@@ -129,11 +132,11 @@ verification:
     - /Volumes/O-GMIT_Server/data/tasks_archive.json
     - /Volumes/O-GMIT_Server/data/files_index.db
 
-  # Commandes pour vérifier les logs
-  log_commands:
-    api_logs: 'ssh -p 2222 remi@192.168.1.200 "docker logs ogmit-api --tail 100"'
-    api_logs_live: 'ssh -p 2222 remi@192.168.1.200 "docker logs ogmit-api -f"'
-    docker_status: 'ssh -p 2222 remi@192.168.1.200 "docker ps"'
+  # Commandes pour vérifier les fichiers via SSH
+  ssh_commands:
+    tasks_json: 'ssh nas-ogmit "cat /volume1/O-GMIT_Server/data/tasks.json"'
+    activity_log: 'ssh nas-ogmit "cat /volume1/O-GMIT_Server/data/activity_log.json"'
+    # Note: Docker non accessible via SSH, utiliser l'interface DSM pour les logs
 
   # Requêtes SQLite utiles
   sqlite_queries:
