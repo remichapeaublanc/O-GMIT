@@ -34,7 +34,12 @@ from metadata_update import (
     MetadataUpdateError,
     ALLOWED_STATUSES as METADATA_ALLOWED_STATUSES
 )
-from activity_log import log_metadata_updated
+from activity_log import (
+    log_metadata_updated,
+    log_task_created,
+    log_task_completed,
+    log_task_failed
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +97,19 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
     add_new_job(new_job)
     logger.info(f"🆕 Nouveau Job créé : {job_id} -> {dest_path}")
 
+    # Log dans l'historique d'activité
+    source = "pwa" if req.agent_id and req.agent_id.startswith("pwa_") else "agent_macos"
+    log_task_created(
+        actor=token_info.get("name", "Inconnu"),
+        source=source,
+        job_id=job_id,
+        project_name=req.project_name,
+        cadreur=req.cadreur,
+        camera=req.camera,
+        shoot_date=req.shoot_date,
+        agent_id=req.agent_id
+    )
+
     return {"status": "created", "job_id": job_id}
 
 
@@ -136,7 +154,32 @@ def update_job(job_id: str, req: JobUpdateRequest, token_info: Dict = Depends(ve
         updates["command"] = req.status
         logger.info(f"📡 Commande PWA envoyée: {job_id} -> {req.status}")
 
+    # Détecter les changements de statut importants pour le log d'activité
+    old_status = job.get("status", "")
+    new_status = req.status
+
     success = update_job_status(job_id, updates)
+
+    # Log des événements importants
+    if success and new_status and new_status != old_status:
+        source = "pwa" if job.get("_pwa_upload") else "agent_macos"
+        actor = token_info.get("name", "Inconnu")
+
+        if new_status == "VERIFIED_OK":
+            log_task_completed(
+                actor=actor,
+                source=source,
+                job_id=job_id,
+                final_path=job.get("destination_path", "")
+            )
+        elif new_status in ["FAILED", "CORRUPTED", "TRANSFER_ERROR"]:
+            log_task_failed(
+                actor=actor,
+                source=source,
+                job_id=job_id,
+                error=req.error_message or new_status
+            )
+
     return {"status": "updated" if success else "error"}
 
 
@@ -213,16 +256,36 @@ def api_update_job_metadata(
 
     # Exécuter la modification
     try:
-        result = update_job_metadata(job_id, changes)
+        result = update_job_metadata(
+            job=job,
+            new_cadreur=changes.get("cadreur"),
+            new_camera=changes.get("camera"),
+            new_shoot_date=changes.get("shoot_date"),
+            actor=token_info['name']
+        )
+
+        # CRITIQUE: Appliquer les modifications au job dans state
+        updated_fields = result.get("updated_job_fields", {})
+        if updated_fields:
+            success = update_job_status(job_id, updated_fields)
+            if not success:
+                logger.error(f"❌ Échec mise à jour job {job_id} après déplacement fichiers!")
+                raise HTTPException(
+                    status_code=500,
+                    detail="Les fichiers ont été déplacés mais la mise à jour du job a échoué"
+                )
+            logger.info(f"✅ Job {job_id} mis à jour: {list(updated_fields.keys())}")
 
         # Logger l'activité
         log_metadata_updated(
-            job_id=job_id,
-            user_name=token_info['name'],
+            actor=token_info['name'],
             source="dashboard",
-            changes=changes,
-            old_values={k: job.get(k) for k in changes.keys()},
-            new_path=result.get("new_path")
+            job_id=job_id,
+            changes=result.get("changes", {}),
+            old_path=result.get("old_path", ""),
+            new_path=result.get("new_path", ""),
+            files_moved=result.get("files_moved", 0),
+            total_size_bytes=result.get("total_size_bytes", 0)
         )
 
         return {
@@ -286,16 +349,14 @@ def api_preview_metadata_update(
 
     # Prévisualiser
     try:
-        preview = preview_update(job_id, changes)
-        return {
-            "has_changes": True,
-            "changes": changes,
-            "old_values": {k: job.get(k) for k in changes.keys()},
-            "current_path": preview.get("current_path"),
-            "new_path": preview.get("new_path"),
-            "path_exists": preview.get("path_exists", False),
-            "files_to_move": preview.get("files_count", 0),
-            "total_size": preview.get("total_size", 0)
-        }
+        preview = preview_update(
+            job=job,
+            new_cadreur=changes.get("cadreur"),
+            new_camera=changes.get("camera"),
+            new_shoot_date=changes.get("shoot_date")
+        )
+        # Retourner directement le résultat de preview_update
+        # qui contient: valid, changes, current_path, new_path, files_count, total_size_human
+        return preview
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

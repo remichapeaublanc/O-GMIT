@@ -177,3 +177,45 @@ class CardRegisterRequest(BaseModel):
     shoot_date: str
     status: str = "success"
     files: List[Dict[str, Any]]
+
+
+# ============================================================
+# MODÈLES CARDS v10.15+ POUR AGENT MACOS
+# ============================================================
+
+class CardIdentifyRequest(BaseModel):
+    """Requête d'identification de carte (v10.15)."""
+    files: List[Dict[str, Any]]
+    project_name: Optional[str] = None
+    signature: Optional[str] = None
+    source: str = "agent"
+
+
+class CardRegisterV2Request(BaseModel):
+    """Requête d'enregistrement de carte v2 (v10.15)."""
+    card_id: Optional[str] = None
+    files: List[Dict[str, Any]]
+    project_name: Optional[str] = None
+    cadreur: Optional[str] = None
+    camera: Optional[str] = None
+    shoot_date: Optional[str] = None
+    source: str = "agent"
+
+
+class CardNotifyAvailableRequest(BaseModel):
+    """Notification de carte disponible (v10.15.4)."""
+    agent_id: str
+    mountpoint: str
+    status: str
+    signature: Optional[str] = None
+    total_files: int = 0
+    total_size: int = 0
+    failed_job_id: Optional[str] = None
+    failed_job_path: Optional[str] = None
+    new_files_count: int = 0
+
+
+class CardNotifyRemovedRequest(BaseModel):
+    """Notification de carte retirée (v10.15.4)."""
+    agent_id: str
+    mountpoint: str

@@ -26,6 +26,11 @@ from .requests import (
     # Cards
     CardCheckRequest,
     CardRegisterRequest,
+    # Cards v10.15+ Agent macOS
+    CardIdentifyRequest,
+    CardRegisterV2Request,
+    CardNotifyAvailableRequest,
+    CardNotifyRemovedRequest,
 )
 
 __all__ = [
@@ -47,4 +52,8 @@ __all__ = [
     "ActivityLogQuery",
     "CardCheckRequest",
     "CardRegisterRequest",
+    "CardIdentifyRequest",
+    "CardRegisterV2Request",
+    "CardNotifyAvailableRequest",
+    "CardNotifyRemovedRequest",
 ]

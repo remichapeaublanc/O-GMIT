@@ -72,6 +72,28 @@ def format_bytes_speed(bytes_per_sec: int) -> str:
         return f"{bytes_per_sec / (1024 * 1024):.1f} Mo/s"
     else:
         return f"{bytes_per_sec / (1024 * 1024 * 1024):.2f} Go/s"
+
+
+def clean_agent_name(raw_name: str) -> str:
+    """
+    Nettoie le nom de l'agent pour affichage.
+    Retire les suffixes de sécurité comme " (192.168.x.x)", "[abc123]" ou "-abc123".
+
+    Exemples:
+        "MacBook Pro de Rémi (192.168.1.45)" -> "MacBook Pro de Rémi"
+        "iMac-Studio [a1b2c3]" -> "iMac-Studio"
+        "MacBook-Pro-Demo" -> "MacBook-Pro-Demo"
+        "Mac-Mini" -> "Mac-Mini"
+    """
+    if not raw_name:
+        return "Inconnu"
+    # Retirer les suffixes IP entre parenthèses: " (192.168.x.x)"
+    cleaned = re.sub(r'\s*\(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\)\s*$', '', raw_name)
+    # Retirer les suffixes hash entre crochets: " [abc123]"
+    cleaned = re.sub(r'\s*\[[a-fA-F0-9]+\]\s*$', '', cleaned)
+    # Retirer les suffixes hash avec tiret: "-abc123" (4-6 caractères hexa en fin de nom)
+    cleaned = re.sub(r'-[a-fA-F0-9]{4,6}$', '', cleaned)
+    return cleaned.strip() or "Inconnu"
 log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
 API_URL = os.environ.get("API_URL", "http://localhost:9000")
 API_TOKEN = os.environ.get("API_TOKEN", "")  # Token API pour auth (v9.0 Beta)
@@ -144,6 +166,7 @@ def refresh_config_lists():
         st.session_state.heartbeats = api_data.get("heartbeats", {})
         st.session_state.pwa_clients = api_data.get("pwa_clients", {})
     st.toast("Interface rafraîchie !", icon="🔄")
+    st.rerun()  # v10.17: Forcer le rafraîchissement de l'interface
 
 
 def logout_user():
@@ -937,9 +960,20 @@ def preview_metadata_update(job_id: str, cadreur: str = None, camera: str = None
             timeout=5
         )
         if resp.status_code == 200:
-            return resp.json()
+            data = resp.json()
+            # L'API retourne déjà "valid", sinon fallback sur "has_changes"
+            if "valid" not in data:
+                data["valid"] = data.get("has_changes", True)
+            return data
         elif resp.status_code == 403:
             return {"valid": False, "error": "Permission refusée", "error_code": "FORBIDDEN"}
+        elif resp.status_code == 400:
+            # Erreur de validation - récupérer le message
+            try:
+                detail = resp.json().get("detail", "Erreur de validation")
+            except:
+                detail = resp.text or "Erreur de validation"
+            return {"valid": False, "error": detail, "error_code": "VALIDATION_ERROR"}
         else:
             return {"valid": False, "error": f"Erreur API: {resp.status_code}", "error_code": "API_ERROR"}
     except Exception as e:
@@ -1142,17 +1176,29 @@ def edit_metadata_dialog():
     new_date = new_date_obj.strftime("%Y-%m-%d")
 
     # Prévisualisation
-    has_changes = (new_cadreur != current_cadreur or
-                   new_camera != current_camera or
-                   new_date != current_date)
+    # Ne considérer comme changement que si la nouvelle valeur est non-vide et différente
+    cadreur_changed = new_cadreur and new_cadreur != current_cadreur
+    camera_changed = new_camera and new_camera != current_camera
+    date_changed = new_date and new_date != current_date
 
-    if has_changes:
+    has_changes = cadreur_changed or camera_changed or date_changed
+
+    # Message d'attente si "Autre" sélectionné mais champ vide
+    waiting_for_input = False
+    if new_cadreur_select == "➕ Autre (saisie libre)" and not new_cadreur:
+        waiting_for_input = True
+    if new_camera_select == "➕ Autre (saisie libre)" and not new_camera:
+        waiting_for_input = True
+
+    if waiting_for_input:
+        st.info("ℹ️ Saisissez le nom dans le champ texte ci-dessus.")
+    elif has_changes:
         # Appeler l'API de prévisualisation
         preview = preview_metadata_update(
             job_id=job_id,
-            cadreur=new_cadreur if new_cadreur != current_cadreur else None,
-            camera=new_camera if new_camera != current_camera else None,
-            shoot_date=new_date if new_date != current_date else None
+            cadreur=new_cadreur if cadreur_changed else None,
+            camera=new_camera if camera_changed else None,
+            shoot_date=new_date if date_changed else None
         )
 
         if preview.get("valid"):
@@ -1175,7 +1221,8 @@ def edit_metadata_dialog():
             st.warning(f"⚠️ Cette action va déplacer **{files_count} fichiers** ({size_human})")
 
         else:
-            st.error(f"❌ {preview.get('error', 'Erreur de prévisualisation')}")
+            error_msg = preview.get('error') or preview.get('detail') or preview.get('message') or str(preview)
+            st.error(f"❌ {error_msg}")
             has_changes = False  # Désactiver le bouton
 
     else:
@@ -1194,17 +1241,18 @@ def edit_metadata_dialog():
             "✅ Appliquer les modifications",
             use_container_width=True,
             type="primary",
-            disabled=not has_changes
+            disabled=not has_changes or waiting_for_input
         ):
             # Exécuter la mise à jour
             result = execute_metadata_update(
                 job_id=job_id,
-                cadreur=new_cadreur if new_cadreur != current_cadreur else None,
-                camera=new_camera if new_camera != current_camera else None,
-                shoot_date=new_date if new_date != current_date else None
+                cadreur=new_cadreur if cadreur_changed else None,
+                camera=new_camera if camera_changed else None,
+                shoot_date=new_date if date_changed else None
             )
 
-            if result.get("success"):
+            # L'API retourne {"status": "success"} et non {"success": True}
+            if result.get("status") == "success":
                 st.session_state.pending_edit_metadata_job_id = None
                 st.toast(
                     f"✅ Métadonnées mises à jour ! {result.get('files_moved', 0)} fichiers déplacés.",
@@ -1212,7 +1260,7 @@ def edit_metadata_dialog():
                 )
                 st.rerun()
             else:
-                st.error(f"❌ Erreur: {result.get('error', 'Erreur inconnue')}")
+                st.error(f"❌ Erreur: {result.get('error', result.get('message', 'Erreur inconnue'))}")
 
 
 def on_edit_metadata_click(job_id):
@@ -1359,13 +1407,12 @@ def render_job_card(job, in_history=False):
     elif status in ERROR_STATUSES:
         title_color = "#fed7d7" if is_web_agent else "#fc8181"  # Rouge pâle / rouge
 
-    title = f"{icon} **{job.get('project_name')}** — {job.get('cadreur')}/{job.get('camera')}"
+    # Ajouter indicateur web/mac (icon status en premier, puis badge agent)
+    agent_badge = "🌐" if is_web_agent else "🖥️"
+    # Format: {icon_status} {badge_agent} Projet — Cadreur/Camera — Date
+    title = f"{icon} {agent_badge} **{job.get('project_name')}** — {job.get('cadreur')}/{job.get('camera')}"
     title += f" — *{t_str}*"
     if eta_compact and status == "RUNNING": title += f" {eta_compact}"
-
-    # Ajouter indicateur web/mac
-    agent_badge = "🌐" if is_web_agent else "🖥️"
-    title = f"{agent_badge} {title}"
 
     # Appliquer la couleur de fond via CSS inline si définie
     if title_color:
@@ -1577,7 +1624,7 @@ def sidebar_fragment():
         st.success(f"🟢 **{total_agents} Agent(s)**")
         # Agents macOS
         for agent_id, _ in active_agents_data:
-            st.caption(f"• {agent_id}")
+            st.caption(f"🖥️ {clean_agent_name(agent_id)}")
         # Clients PWA (v10.9)
         for client_name, _ in active_pwa_clients:
             st.caption(f"• 🌐 {client_name} (Web)")
@@ -1616,99 +1663,12 @@ def sidebar_fragment():
             st.write(f"{bar_color} {percent}% ({free_short} disponibles)")
             st.progress(percent / 100)
 
-        # --- Réseau ---
-        network = system_stats.get("network", {})
-        if network:
-            # Trouver l'interface principale (eth0 ou celle avec le plus de trafic)
-            main_iface = None
-            max_traffic = 0
-            for iface, stats in network.items():
-                if iface.startswith("lo"):  # Ignorer loopback
-                    continue
-                traffic = stats.get("rx_bytes_sec", 0) + stats.get("tx_bytes_sec", 0)
-                if traffic > max_traffic or main_iface is None:
-                    max_traffic = traffic
-                    main_iface = iface
-
-            if main_iface and main_iface in network:
-                iface_stats = network[main_iface]
-                rx_speed = format_bytes_speed(iface_stats.get("rx_bytes_sec", 0))
-                tx_speed = format_bytes_speed(iface_stats.get("tx_bytes_sec", 0))
-                st.write(f"⬇️ **{rx_speed}** | ⬆️ {tx_speed}")
-
-        # --- Système (optionnel, mode debug) ---
-        if st.session_state.get("debug_mode_enabled"):
-            sys_info = system_stats.get("system", {})
-            if sys_info:
-                parts = []
-                # Ping/latence
-                ping_ms = sys_info.get("ping_ms")
-                if ping_ms is not None:
-                    parts.append(f"📶 {ping_ms:.0f}ms")
-                # Load CPU
-                if "load_1m" in sys_info:
-                    parts.append(f"⚡ {sys_info['load_1m']:.1f}")
-                # RAM
-                if "memory" in sys_info:
-                    parts.append(f"🧠 {sys_info['memory'].get('percent_used', 0)}%")
-                if parts:
-                    st.write(" | ".join(parts))
 
     st.divider()
     debug_mode = st.checkbox("🛠️ Mode Débogage", key="debug_mode_enabled")
 
     if debug_mode:
-        st.write("--- Maintenance ---")
-        if st.button("💾 Snapshot JSON"): on_backup_click()
-        if st.button("🧹 Nettoyer Agents Inactifs"): on_clean_agents_click()
-        if st.button("✨ Masquer Succès"): on_clean_click()
-        if st.button("🔄 Dé-archiver Tâches"): on_unarchive_click()
-
-        st.write("--- Heartbeats ---")
-        st.warning(f"🕒 Server: {current_time}")
-
-        # FILTRAGE : Afficher uniquement les agents avec timeout < 1h (3600s)
-        # Les agents > 1h sont masqués mais restent dans le JSON (nettoyage manuel via bouton)
-        HEARTBEAT_DISPLAY_TIMEOUT = 3600  # 1 heure
-
-        if 'heartbeats' in st.session_state:
-            sorted_hb = sorted(st.session_state.heartbeats.items(), key=lambda x: x[1], reverse=True)
-            displayed_count = 0
-            hidden_count = 0
-
-            for aid, ts in sorted_hb:
-                delta = current_time - ts
-
-                # Filtrage: n'afficher que les agents < 1h de timeout
-                if delta < HEARTBEAT_DISPLAY_TIMEOUT:
-                    icon = "✅" if delta < AGENT_TIMEOUT_SECONDS else "❌"
-                    st.write(f"{icon} **{aid}** : {delta:.1f}s")
-                    displayed_count += 1
-                else:
-                    hidden_count += 1
-
-            # Info sur les agents masqués
-            if hidden_count > 0:
-                st.caption(f"🔕 {hidden_count} agents anciens masqués")
-
-        # --- Clients PWA actifs (v10.2) ---
-        pwa_clients = st.session_state.get('pwa_clients', {})
-        if pwa_clients:
-            st.markdown("---")
-            st.markdown("**🌐 Clients PWA**")
-            for client_id, client_info in pwa_clients.items():
-                # Support nouveau format {last_seen, name} et ancien format (timestamp)
-                if isinstance(client_info, dict):
-                    last_ts = client_info.get("last_seen", 0)
-                    client_name = client_info.get("name", client_id[:8])
-                else:
-                    last_ts = client_info
-                    client_name = client_id[:8]
-                delta = current_time - last_ts
-                st.write(f"✅ **{client_name}** : {delta:.0f}s")
-
-        # --- v10.14: Devices bloqués ---
-        st.markdown("---")
+        # --- v10.17: Devices bloqués en premier (sans séparateur) ---
         st.markdown("**🚫 Devices Bloqués**")
 
         # Récupérer la liste des devices bloqués
@@ -1738,17 +1698,69 @@ def sidebar_fragment():
                             st.rerun()
                         else:
                             st.toast("Erreur lors du déblocage.", icon="❌")
-        else:
-            st.caption("Aucun device bloqué.")
 
-        # Bouton reset total
-        if blocked_devices:
+            # Bouton reset total
             if st.button("🔓 Débloquer tous", help="Reset tous les blocages"):
                 if clear_all_blocked_devices():
                     st.toast("Tous les devices ont été débloqués.", icon="🔓")
                     st.rerun()
                 else:
                     st.toast("Erreur lors du déblocage.", icon="❌")
+        else:
+            st.caption("Aucun device bloqué.")
+
+        # --- Heartbeats ---
+        st.markdown("---")
+        st.markdown("**🔗 Heartbeats**")
+        st.caption(f"🕒 Server: {current_time}")
+
+        # FILTRAGE : Afficher uniquement les agents avec timeout < 1h (3600s)
+        # Les agents > 1h sont masqués mais restent dans le JSON (nettoyage manuel via bouton)
+        HEARTBEAT_DISPLAY_TIMEOUT = 3600  # 1 heure
+
+        if 'heartbeats' in st.session_state:
+            sorted_hb = sorted(st.session_state.heartbeats.items(), key=lambda x: x[1], reverse=True)
+            displayed_count = 0
+            hidden_count = 0
+
+            for aid, ts in sorted_hb:
+                delta = current_time - ts
+
+                # Filtrage: n'afficher que les agents < 1h de timeout
+                if delta < HEARTBEAT_DISPLAY_TIMEOUT:
+                    icon = "✅" if delta < AGENT_TIMEOUT_SECONDS else "❌"
+                    st.write(f"{icon} **{clean_agent_name(aid)}** : {delta:.1f}s")
+                    displayed_count += 1
+                else:
+                    hidden_count += 1
+
+            # Info sur les agents masqués
+            if hidden_count > 0:
+                st.caption(f"🔕 {hidden_count} agents anciens masqués")
+
+        # --- Clients PWA actifs (v10.2) ---
+        pwa_clients = st.session_state.get('pwa_clients', {})
+        if pwa_clients:
+            st.markdown("---")
+            st.markdown("**🌐 Clients PWA**")
+            for client_id, client_info in pwa_clients.items():
+                # Support nouveau format {last_seen, name} et ancien format (timestamp)
+                if isinstance(client_info, dict):
+                    last_ts = client_info.get("last_seen", 0)
+                    client_name = client_info.get("name", client_id[:8])
+                else:
+                    last_ts = client_info
+                    client_name = client_id[:8]
+                delta = current_time - last_ts
+                st.write(f"✅ **{client_name}** : {delta:.0f}s")
+
+        # --- Maintenance ---
+        st.markdown("---")
+        st.markdown("**🛠️ Maintenance**")
+        if st.button("💾 Snapshot JSON"): on_backup_click()
+        if st.button("🧹 Nettoyer Agents Inactifs"): on_clean_agents_click()
+        if st.button("✨ Masquer Succès"): on_clean_click()
+        if st.button("🔄 Dé-archiver Tâches"): on_unarchive_click()
 
 
 @st.fragment(run_every=2.5)
@@ -1798,7 +1810,7 @@ def dashboard_fragment():
                         str_used = f"{used:.2f}".replace(".", ",") if used < 1 else f"{used:.0f}"
                         str_total = f"{total:.2f}".replace(".", ",") if total < 1 else f"{total:.0f}"
 
-                        label = f"[{aid}] 💾 {d['name']} ({str_used}/{str_total} Go)"
+                        label = f"[{clean_agent_name(aid)}] 💾 {d['name']} ({str_used}/{str_total} Go)"
                         drive_options_map[label] = (aid, d['mountpoint'])
 
         # Charger les listes dynamiques (v10.1) et config client (v10.2)
@@ -1814,6 +1826,11 @@ def dashboard_fragment():
         default_project = client_config.get("project_name", "DEMO-PROJECT")
         streamlit_settings = client_config.get("streamlit_settings", {})
         allow_project_edit = streamlit_settings.get("allow_project_edit", True)
+
+        # Liste des projets disponibles
+        projects_list = config_lists.get("projects", [default_project])
+        if not projects_list:
+            projects_list = [default_project]
 
         # Ajouter option "Autre..." pour saisie libre (ajoutera en liste OFFICIELLE)
         operators_with_other = operators_list + ["➕ Autre..."]
@@ -1832,18 +1849,10 @@ def dashboard_fragment():
         # Layout en 2 colonnes
         c1, c2 = st.columns(2)
 
-        # Colonne 1: Source, Projet, Date
+        # Colonne 1: Source, Date, Projet (si plusieurs projets)
         with c1:
             src_label = st.selectbox("💾 Source", options=list(drive_options_map.keys()) if drive_options_map else [
                 "⚠️ Aucune carte détectée..."], key="source_select")
-
-            # Champ projet - grisé si non-éditable
-            proj = st.text_input(
-                "📁 Projet",
-                value=default_project,
-                disabled=not allow_project_edit,
-                help="🔒 Configuration admin" if not allow_project_edit else None
-            )
 
             # Date de tournage (v10.1)
             shoot_date_input = st.date_input(
@@ -1853,6 +1862,19 @@ def dashboard_fragment():
                 max_value=today,
                 help=f"Date entre {min_date.strftime('%d/%m/%Y')} et aujourd'hui (max {max_days_past} jours)"
             )
+
+            # Champ projet - affiché uniquement si plusieurs projets disponibles
+            if len(projects_list) > 1:
+                proj = st.selectbox(
+                    "📁 Projet",
+                    options=projects_list,
+                    index=projects_list.index(default_project) if default_project in projects_list else 0,
+                    disabled=not allow_project_edit,
+                    help="🔒 Configuration admin" if not allow_project_edit else None
+                )
+            else:
+                # Un seul projet - utiliser la valeur par défaut sans afficher le champ
+                proj = projects_list[0] if projects_list else default_project
 
         # Colonne 2: Cadreur, Camera (HORS du form pour re-render dynamique)
         with c2:
@@ -1988,15 +2010,7 @@ def dashboard_fragment():
             if st.button("🔄 Dé-masquer tout", use_container_width=True, help="Rend visibles les tâches masquées (dev)"):
                 on_unarchive_click()
 
-        with st.expander("🔍 Inspecteur JSON (Structuré)"):
-            debug_view = prepare_human_debug_view(
-                st.session_state.get('heartbeats'),
-                st.session_state.get('drives'),
-                st.session_state.get('job_state')
-            )
-            st.json(debug_view)
-
-        # v10.17: Panneau d'historique d'activité
+        # v10.17: Panneau d'historique d'activité (avant l'inspecteur JSON)
         with st.expander("📜 Historique d'activité"):
             st.markdown("**Actions récentes du système**")
 
@@ -2029,6 +2043,14 @@ def dashboard_fragment():
 
             else:
                 st.info("Aucune activité enregistrée pour cette période.")
+
+        with st.expander("🔍 Inspecteur JSON (Structuré)"):
+            debug_view = prepare_human_debug_view(
+                st.session_state.get('heartbeats'),
+                st.session_state.get('drives'),
+                st.session_state.get('job_state')
+            )
+            st.json(debug_view)
 
 
 # --- MAIN EXECUTION ---
