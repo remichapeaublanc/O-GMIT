@@ -273,7 +273,8 @@ def identify_card(
 
     # Étape 3: Carte non trouvée par anchor - vérifier les fichiers individuels
     # Cela permet de détecter les cas où l'utilisateur a modifié les premiers fichiers
-    file_check = check_files_existence(files)
+    # v10.17.5: Filtrer par projet pour éviter les faux positifs inter-projets
+    file_check = check_files_existence(files, project_name=project_name)
 
     existing_count = file_check["stats"]["existing_count"]
     new_count = file_check["stats"]["new_count"]

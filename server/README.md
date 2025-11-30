@@ -1,12 +1,11 @@
 # 🧠 O-GMIT Orchestrator - Serveur (Cerveau)
-**Version :** v10.16 (PWA améliorée + Smart Ingest)
-**Architecture :** Docker (FastAPI + Streamlit + PWA) sur Synology DSM
+**Version :** v8.5.2 Stable (Smart Ingest & Surgical Repair)
+**Architecture :** Docker (FastAPI + Streamlit) sur Synology DSM
 
-Le Serveur est le cœur du système O-GMIT. Il est hébergé sur le NAS Synology et remplit quatre fonctions critiques :
+Le Serveur est le cœur du système O-GMIT. Il est hébergé sur le NAS Synology et remplit trois fonctions critiques :
 1.  **API (Port 9000) :** Reçoit les statuts des agents et gère la mémoire des doublons.
-2.  **UI Dashboard (Port 8501) :** Interface Web de pilotage pour le Data Manager (Validation humaine).
-3.  **PWA (Port 8080) :** Agent Web pour upload depuis n'importe quel navigateur (v10.16).
-4.  **Vérificateur :** Analyse l'intégrité des fichiers reçus (xxHash) directement sur les disques du NAS.
+2.  **UI (Port 8501) :** Interface Web de pilotage pour le Data Manager (Validation humaine).
+3.  **Vérificateur :** Analyse l'intégrité des fichiers reçus (xxHash) directement sur les disques du NAS.
 
 ---
 
@@ -145,7 +144,7 @@ Depuis la v8, les couleurs ont une signification sémantique stricte :
 
 -----
 
-## 🔒 7. Note Technique (Architecture v10.16)
+## 🔒 7. Note Technique (Architecture v8.5)
 
   * **Base de Données :** Fichier plat `data/tasks.json` chargé en RAM pour la performance.
   * **Détection Doublons :** Indexation mémoire au démarrage (Signature = Taille + Hash Partiel).

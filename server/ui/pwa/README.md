@@ -1,8 +1,5 @@
 # O-GMIT PWA - Web Upload
 
-**Version:** 10.16
-**Date:** 2025-11-28
-
 ## Description
 
 Application web progressive (PWA) permettant l'upload de rushes vidéo vers O-GMIT **sans aucune installation** côté client.
@@ -11,14 +8,10 @@ Application web progressive (PWA) permettant l'upload de rushes vidéo vers O-GM
 
 - **Zero Installation** : Fonctionne directement dans le navigateur
 - **Multi-OS** : Compatible Windows, macOS, Linux, ChromeOS, Android, iOS
-- **Upload Chunked** : Découpage en morceaux de 60MB pour fiabilité
+- **Upload Chunked** : Découpage en morceaux de 10MB pour fiabilité
 - **Resume** : Reprise automatique en cas d'interruption
 - **Vérification** : Hash xxhash64 pour garantir l'intégrité
 - **Pause/Resume** : Contrôle manuel du transfert
-- **Retry Robuste** : Backoff exponentiel (5s→60s) avec 5 tentatives (v10.16)
-- **États transitoires** : VERIFYING_SERVER avec animation (v10.16)
-- **Gestion CORRUPTED** : Section dédiée avec retry (v10.16)
-- **Modal 3 boutons** : UX identique au Dashboard macOS (v10.16)
 
 ## Navigateurs Supportés
 
@@ -93,40 +86,11 @@ Cette PWA fonctionne **en parallèle** de l'agent Python existant :
 
 ## Limitations PWA vs Agent
 
-| Fonctionnalité | Agent macOS | PWA |
-|----------------|-------------|-----|
+| Fonctionnalité | Agent Python | PWA |
+|----------------|--------------|-----|
 | Détection auto carte SD | ✅ Automatique | 🟡 Sélection manuelle |
-| Transfert rsync | ✅ Différentiel | 🟡 HTTP chunked |
+| Transfert rsync | ✅ Différentiel | 🟡 HTTP complet |
 | Éjection auto | ✅ Automatique | ❌ Manuel |
 | Arrière-plan | ✅ Daemon | 🟡 Tab ouverte |
 | Multi-OS | ❌ macOS only | ✅ Tous |
 | Installation | ❌ Requise | ✅ Aucune |
-| Retry réseau | ✅ Backoff | ✅ Backoff (v10.16) |
-| États transitoires | ✅ Complet | ✅ Complet (v10.16) |
-| UX 3 boutons | ✅ Dashboard | ✅ Modal (v10.16) |
-| État CORRUPTED | ✅ | ✅ (v10.16) |
-
-## Nouveautés v10.16
-
-### Retry réseau robuste
-```javascript
-fetchWithRetry(url, options, {
-    maxRetries: 5,
-    baseDelay: 5000,    // 5s initial
-    maxDelay: 60000,    // 60s max
-    showRetryUI: true   // Affiche "Reconnexion... (x/5)"
-})
-```
-
-### États transitoires
-- `TRANSFER_COMPLETE` → `VERIFYING_SERVER` → `VERIFIED_OK` | `CORRUPTED`
-- Animation pulsante orange/bleu pendant vérification
-
-### Modal 3 boutons
-- **PARTIAL_MATCH:** Annuler / Tout recopier / Copier N nouveaux
-- **EXACT_MATCH:** Annuler / Forcer la copie
-- **RESUMABLE:** Annuler / Recommencer / Reprendre
-
-### Section CORRUPTED
-- Affichage liste des fichiers corrompus
-- Boutons "Abandonner" / "Réessayer"

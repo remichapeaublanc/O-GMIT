@@ -210,12 +210,16 @@ def _ensure_index_loaded():
 # FONCTIONS PRINCIPALES
 # ============================================================
 
-def check_files_existence(files: List[Dict]) -> Dict[str, List[Dict]]:
+def check_files_existence(
+    files: List[Dict],
+    project_name: Optional[str] = None
+) -> Dict[str, List[Dict]]:
     """
     Vérifie quels fichiers existent déjà dans l'historique.
 
     Args:
         files: Liste de fichiers avec {quick_hash, size, path, ...}
+        project_name: Si fourni, ne considère que les fichiers de ce projet (v10.17.5)
 
     Returns:
         {
@@ -238,26 +242,31 @@ def check_files_existence(files: List[Dict]) -> Dict[str, List[Dict]]:
     existing = []
     new = []
 
-    with _index_lock:
-        for f in files:
-            quick_hash = f.get("quick_hash") or f.get("xxhash64")
-            size = f.get("size", 0)
+    # v10.17.5: Si project_name est fourni, utiliser une requête SQLite avec filtre
+    # Sinon, utiliser l'index mémoire (plus rapide mais global)
+    if project_name:
+        existing, new = _check_files_by_project(files, project_name)
+    else:
+        with _index_lock:
+            for f in files:
+                quick_hash = f.get("quick_hash") or f.get("xxhash64")
+                size = f.get("size", 0)
 
-            # v10.15.1: Ignorer seulement les fichiers sans hash du tout
-            # Les petits fichiers avec signature "small_*" sont maintenant supportés
-            if not quick_hash or quick_hash == "skipped_small_file":
-                new.append(f)
-                continue
+                # v10.15.1: Ignorer seulement les fichiers sans hash du tout
+                # Les petits fichiers avec signature "small_*" sont maintenant supportés
+                if not quick_hash or quick_hash == "skipped_small_file":
+                    new.append(f)
+                    continue
 
-            key = f"{quick_hash}_{size}"
+                key = f"{quick_hash}_{size}"
 
-            if key in _memory_index:
-                # Fichier trouvé dans l'index
-                f_with_match = f.copy()
-                f_with_match["existing_card_id"] = _memory_index[key]
-                existing.append(f_with_match)
-            else:
-                new.append(f)
+                if key in _memory_index:
+                    # Fichier trouvé dans l'index
+                    f_with_match = f.copy()
+                    f_with_match["existing_card_id"] = _memory_index[key]
+                    existing.append(f_with_match)
+                else:
+                    new.append(f)
 
     elapsed_ms = (time.monotonic() - start_time) * 1000
 
@@ -271,6 +280,59 @@ def check_files_existence(files: List[Dict]) -> Dict[str, List[Dict]]:
             "check_time_ms": round(elapsed_ms, 2)
         }
     }
+
+
+def _check_files_by_project(
+    files: List[Dict],
+    project_name: str
+) -> Tuple[List[Dict], List[Dict]]:
+    """
+    v10.17.5: Vérifie les fichiers en filtrant par projet.
+    Utilise SQLite pour le filtrage par projet.
+
+    Returns:
+        (existing_files, new_files)
+    """
+    existing = []
+    new = []
+
+    try:
+        conn = _get_db_connection()
+
+        for f in files:
+            quick_hash = f.get("quick_hash") or f.get("xxhash64")
+            size = f.get("size", 0)
+
+            if not quick_hash or quick_hash == "skipped_small_file":
+                new.append(f)
+                continue
+
+            # Chercher ce fichier uniquement dans les cartes du même projet
+            cursor = conn.execute("""
+                SELECT f.card_id
+                FROM files f
+                JOIN cards c ON f.card_id = c.card_id
+                WHERE f.quick_hash = ? AND f.size = ? AND c.project_name = ?
+                LIMIT 1
+            """, (quick_hash, size, project_name))
+
+            row = cursor.fetchone()
+
+            if row:
+                f_with_match = f.copy()
+                f_with_match["existing_card_id"] = row[0]
+                existing.append(f_with_match)
+            else:
+                new.append(f)
+
+        conn.close()
+
+    except Exception as e:
+        logger.error(f"Erreur check_files_by_project: {e}")
+        # En cas d'erreur, tous les fichiers sont considérés comme nouveaux (sécurité)
+        return [], files
+
+    return existing, new
 
 
 def add_files_to_index(
@@ -391,9 +453,10 @@ def get_card_by_anchor(anchor_hash: str) -> Optional[Dict]:
         conn = _get_db_connection()
         # v10.17.4: Ordonner par nombre de fichiers décroissant pour retourner
         # la carte la plus "complète" (celle avec le plus de fichiers ajoutés)
+        # v10.17.5: Correction bug - colonne created_at n'existe pas, utiliser first_seen
         cursor = conn.execute("""
             SELECT * FROM cards WHERE anchor_hash = ?
-            ORDER BY total_files DESC, created_at DESC
+            ORDER BY total_files DESC, first_seen DESC
             LIMIT 1
         """, (anchor_hash,))
 

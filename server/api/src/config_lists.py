@@ -477,7 +477,8 @@ def get_client_config() -> Dict[str, Any]:
     Retourne la configuration pour les clients (PWA, Streamlit UI).
 
     Cette config contient:
-    - project_name: Nom du projet par defaut
+    - project_name: Nom du projet par defaut (retro-compatibilite)
+    - projects: Liste des projets disponibles (v10.17)
     - server_urls: Liste des URLs serveur possibles
     - pwa_settings: Parametres specifiques PWA
     - streamlit_settings: Parametres specifiques Streamlit
@@ -487,6 +488,7 @@ def get_client_config() -> Dict[str, Any]:
     """
     default_config = {
         "project_name": "DEMO-PROJECT",
+        "projects": [],  # v10.17: Liste des projets (si vide, utilise project_name)
         "server_urls": [
             "http://192.168.1.200:9000",
             "http://nas-wwp:9000"
@@ -508,5 +510,10 @@ def get_client_config() -> Dict[str, Any]:
     for key, value in default_config.items():
         if key not in data:
             data[key] = value
+
+    # v10.17: Construire la liste des projets si non definie
+    # Si projects est vide, utiliser project_name comme seul projet
+    if not data.get("projects"):
+        data["projects"] = [data.get("project_name", "DEMO-PROJECT")]
 
     return data

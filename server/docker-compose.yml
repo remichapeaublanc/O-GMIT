@@ -10,14 +10,25 @@ services:
     ports:
       - "${API_PORT}:9000"
     volumes:
-      - ./config:/app/config
-      - ./data:/app/data
+      # v10.15.1: Utiliser type: bind avec création automatique si manquant
+      - type: bind
+        source: ./config
+        target: /app/config
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: true
       # Montage du code source pour le Hot-Reload
       - ./api/src:/app
       # Montage du fichier tokens (v9.0 Beta Auth)
       - ./api/tokens.yaml:/app/tokens.yaml:ro
       # Montage du volume de données NAS (lecture/écriture pour uploads PWA)
       - /volume1/O-GMIT_Data:/app/mnt_data:rw
+      # v10.17: Montage /proc du host pour stats système réelles (lecture seule)
+      - /proc:/host/proc:ro
     environment:
       - LOG_LEVEL=${LOG_LEVEL}
       - STATE_FILE_PATH=/app/data/tasks.json
@@ -26,7 +37,14 @@ services:
       - NAS_ROOT_MOUNT_POINT=/app/mnt_data
       # Variable pour le dossier temporaire des uploads PWA (v10.0)
       - UPLOADS_DIR=/app/mnt_data/.uploads_temp
+      # Variable pour l'index des fichiers (v10.15)
+      - DATA_DIR=/app/data
       - API_TOKEN=${API_TOKEN}
+      # v10.17: Credentials API Synology DSM pour stats système réelles
+      - SYNOLOGY_HOST=192.168.1.200
+      - SYNOLOGY_PORT=65010
+      - SYNOLOGY_USER=ogmit_service
+      - SYNOLOGY_PASS=Ogmit014789!
       - TZ=Europe/Paris
 
     # Force le DNS (pour le build et l'accès internet)
@@ -39,8 +57,9 @@ services:
     command: uvicorn main:app --host 0.0.0.0 --port 9000 --reload --log-level warning --timeout-keep-alive 300
 
     # v10.14.2: Healthcheck pour détecter si l'API est fonctionnelle
+    # Note: utilise python car curl n'est pas installé dans l'image
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/api/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/api/health')"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -56,11 +75,14 @@ services:
       - "${UI_PORT}:8501"
     volumes:
       - ./ui/src:/app
+      # v10.17: Montage NAS en lecture seule pour monitoring stockage
+      - /volume1/O-GMIT_Data:/data:ro
     environment:
       - LOG_LEVEL=${LOG_LEVEL}
       - API_URL=http://api:9000
       # API_TOKEN retiré volontairement (v10.2 Sécurité)
       # Force l'authentification manuelle via le formulaire de login
+      - NAS_MOUNT_PATH=/data
       - TZ=Europe/Paris
 
     # Force le DNS
