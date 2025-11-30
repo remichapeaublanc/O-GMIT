@@ -1,34 +1,201 @@
-# Configuration Claude Code pour O-GMIT v9.5
+# Configuration Claude Code pour O-GMIT v10.17.5
+# Mise à jour: 2025-11-30
+#
+# IMPORTANT: Le fichier principal de contexte est /CLAUDE.md à la racine.
+# Ce fichier config.yml complète CLAUDE.md avec des paramètres techniques.
 
 language: fr
-model: claude-sonnet-4-5-20250929
+
+# =============================================================================
+# PERMISSIONS ET AUTORISATIONS
+# =============================================================================
+#
+# L'utilisateur (Rémi) autorise Claude Code à :
+# - Modifier TOUS les fichiers du projet sans demander confirmation
+# - Lire les fichiers dans Documents/, Desktop/, et /Volumes/O-GMIT_Server/
+# - Accéder au serveur NAS en SSH pour vérifier les logs
+# - Vérifier automatiquement les résultats des tests
+
+permissions:
+  auto_approve_edits: true
+  read_local_files: true
+  ssh_access: true
+
+# =============================================================================
+# ACCÈS SERVEUR NAS
+# =============================================================================
+
+server:
+  # Montage SMB (accès fichiers)
+  smb_mount: /Volumes/O-GMIT_Server/
+
+  # Connexion SSH (pour logs et Docker)
+  ssh:
+    host: 192.168.1.200
+    port: 2222
+    user: remi
+    key: ~/.ssh/id_rsa
+    # NOTE: Pas d'accès SUDO sur le NAS
+    sudo: false
+
+  # Containers Docker
+  docker:
+    api: ogmit-api
+    dashboard: ogmit-dashboard
+    pwa: ogmit-pwa
+
+# =============================================================================
+# SOURCE DE VÉRITÉ - RÈGLE CRITIQUE
+# =============================================================================
+#
+# ⚠️  LE CODE SERVEUR SUR LE NAS EST LA SEULE SOURCE DE VÉRITÉ
+#
+# - ÉDITER ICI: /Volumes/O-GMIT_Server/
+# - NE JAMAIS ÉDITER: /Users/example/Documents/O-GMIT_Master/server/
+#
+# Le dossier local server/ est un BACKUP pour git commit/push uniquement.
+# Toujours synchroniser NAS → Local, JAMAIS l'inverse.
+
+source_of_truth:
+  edit: /Volumes/O-GMIT_Server/
+  backup: /Users/example/Documents/O-GMIT_Master/server/
+  sync_direction: nas_to_local  # JAMAIS local_to_nas
+
+# =============================================================================
+# FICHIERS À INDEXER
+# =============================================================================
 
 context:
   max_files: 500
   auto_index: true
+
   include_patterns:
+    # Code agent macOS (OK à éditer)
     - "agent/**/*.py"
-    - "server/**/*.py"
+
+    # Code serveur sur NAS (source de vérité)
+    - "/Volumes/O-GMIT_Server/**/*.py"
+    - "/Volumes/O-GMIT_Server/**/*.js"
+    - "/Volumes/O-GMIT_Server/**/*.html"
+    - "/Volumes/O-GMIT_Server/**/*.css"
+    - "/Volumes/O-GMIT_Server/**/*.yml"
+    - "/Volumes/O-GMIT_Server/**/*.yaml"
+
+    # Documentation
     - "**/*.md"
+    - "docs/**/*"
+
+    # Configuration
     - "**/*.yml"
+    - "**/*.yaml"
     - "**/*.json"
+
   exclude_patterns:
+    # Cache Python
     - "__pycache__"
     - "*.pyc"
-    - "*.log"
-    - "logs/"
-    - "data/"
+    - ".pytest_cache"
 
-system_prompt: |
-  Tu es l'assistant de développement pour O-GMIT, un système d'ingestion sécurisée de rushes vidéo.
-  
-  ARCHITECTURE :
-  - agent/ : Python natif macOS (détection cartes, copie rsync)
-  - server/ : API FastAPI + UI Streamlit sur NAS Docker
-  
-  RÈGLES :
-  1. Toujours répondre en FRANÇAIS
-  2. Commenter le code en FRANÇAIS
-  3. Respecter l'architecture hybride
-  4. Ne jamais exposer de secrets
-  5. Tester avant de commit
+    # Environnements virtuels
+    - "venv/"
+    - ".venv/"
+    - "env/"
+
+    # Git
+    - ".git/"
+
+    # IDE
+    - ".idea/"
+    - ".vscode/"
+
+    # Node modules (si présents)
+    - "node_modules/"
+
+    # Fichiers temporaires
+    - "*.tmp"
+    - "*.temp"
+    - "*.swp"
+
+# =============================================================================
+# FICHIERS À LIRE POUR VÉRIFICATION DES TESTS
+# =============================================================================
+#
+# Claude Code DOIT vérifier ces fichiers après chaque test pour détecter les bugs
+
+verification:
+  # Fichiers de données à vérifier
+  data_files:
+    - /Volumes/O-GMIT_Server/data/tasks.json
+    - /Volumes/O-GMIT_Server/data/tasks_archive.json
+    - /Volumes/O-GMIT_Server/data/files_index.db
+
+  # Commandes pour vérifier les logs
+  log_commands:
+    api_logs: 'ssh -p 2222 remi@192.168.1.200 "docker logs ogmit-api --tail 100"'
+    api_logs_live: 'ssh -p 2222 remi@192.168.1.200 "docker logs ogmit-api -f"'
+    docker_status: 'ssh -p 2222 remi@192.168.1.200 "docker ps"'
+
+  # Requêtes SQLite utiles
+  sqlite_queries:
+    count_files: 'sqlite3 /Volumes/O-GMIT_Server/data/files_index.db "SELECT COUNT(*) FROM files;"'
+    recent_files: 'sqlite3 /Volumes/O-GMIT_Server/data/files_index.db "SELECT * FROM files ORDER BY first_seen DESC LIMIT 10;"'
+
+# =============================================================================
+# BONNES PRATIQUES - À SUIVRE IMPÉRATIVEMENT
+# =============================================================================
+
+best_practices:
+  before_edit:
+    - Vérifier que le NAS est monté (ls /Volumes/O-GMIT_Server/)
+    - Vérifier qu'on édite bien sur le NAS, PAS en local
+    - Comparer NAS vs Local si doute (diff -r ...)
+
+  after_edit:
+    - Tester les changements (docker-compose restart)
+    - Vérifier les logs Docker (docker logs ogmit-api)
+    - Lire tasks.json si test de job
+    - Synchroniser vers Local (rsync -av NAS → Local)
+    - Commit et push depuis Local
+
+  never_do:
+    - Éditer /Users/example/Documents/O-GMIT_Master/server/
+    - Copier Local → NAS (rsync dans le mauvais sens)
+    - Push sans avoir synchronisé depuis le NAS
+    - Ignorer les logs après un test
+
+# =============================================================================
+# ERREURS PASSÉES À NE PAS REPRODUIRE
+# =============================================================================
+#
+# Session 2025-11-29: Claude a édité le code LOCAL au lieu du NAS,
+# puis a écrasé le code serveur avec du code obsolète.
+#
+# LEÇON: Toujours vérifier le chemin avant d'éditer!
+
+errors_to_avoid:
+  - description: "Éditer le code local au lieu du NAS"
+    consequence: "Perte de modifications, code désynchronisé"
+    prevention: "Toujours vérifier que le chemin commence par /Volumes/O-GMIT_Server/"
+
+  - description: "Copier Local → NAS"
+    consequence: "Écrasement du code serveur à jour"
+    prevention: "Toujours utiliser: rsync NAS → Local"
+
+  - description: "Ne pas vérifier les logs après un test"
+    consequence: "Bugs non détectés"
+    prevention: "Toujours lire les logs Docker après chaque test"
+
+# =============================================================================
+# DOCUMENTATION DE RÉFÉRENCE
+# =============================================================================
+#
+# Lire CLAUDE.md à la racine pour la documentation complète:
+# - Architecture détaillée
+# - Logique métier
+# - Statuts des jobs
+# - Commandes utiles
+
+reference_docs:
+  main: /Users/example/Documents/O-GMIT_Master/CLAUDE.md
+  audit: /Users/example/Documents/O-GMIT_Master/docs/AUDIT_COMPLET_v10.17.5.md
+  tests: /Users/example/Documents/O-GMIT_Master/docs/TESTS_v10.17.5.md

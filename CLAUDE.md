@@ -5,6 +5,47 @@
 
 ---
 
+## PERMISSIONS ET AUTORISATIONS
+
+### Autorisations accordées par défaut
+
+L'utilisateur (Rémi) autorise Claude Code à :
+
+1. **Modifier tous les fichiers du projet** sans demander confirmation
+2. **Lire les fichiers locaux** dans :
+   - `/Users/example/Documents/`
+   - `/Users/example/Desktop/`
+   - `/Volumes/O-GMIT_Server/` (NAS monté en SMB)
+3. **Accéder au serveur NAS en SSH** pour vérifier les logs et l'état
+4. **Vérifier automatiquement les résultats des tests** en lisant les logs et fichiers JSON
+
+### Connexion SSH au serveur NAS
+
+```bash
+# Connexion SSH au NAS Synology
+ssh -i ~/.ssh/id_rsa -p 2222 remi@192.168.1.200
+
+# Note: Pas d'accès SUDO sur le NAS
+# Utiliser les commandes Docker pour les opérations nécessitant des privilèges
+```
+
+### Vérification des résultats de tests (RECOMMANDÉ)
+
+Après chaque test, Claude Code **doit** vérifier :
+
+```bash
+# Logs Docker API (via SSH)
+ssh -p 2222 remi@192.168.1.200 "docker logs ogmit-api --tail 100"
+
+# Ou si le NAS est monté, lire directement les fichiers de données :
+cat /Volumes/O-GMIT_Server/data/tasks.json | python3 -m json.tool
+
+# Vérifier l'index SQLite
+sqlite3 /Volumes/O-GMIT_Server/data/files_index.db "SELECT COUNT(*) FROM files;"
+```
+
+---
+
 ## RÈGLES CRITIQUES - À LIRE EN PREMIER
 
 ### 1. SOURCE DE VÉRITÉ
@@ -13,7 +54,7 @@
 
 ```
 SOURCE DE VÉRITÉ (à éditer) : /Volumes/O-GMIT_Server/
-BACKUP LOCAL (NE JAMAIS ÉDITER) : /Users/example/Documents/O-GMIT_Master/
+BACKUP LOCAL (NE JAMAIS ÉDITER) : /Users/example/Documents/O-GMIT_Master/server/
 ```
 
 | Action | Chemin correct |
@@ -37,11 +78,12 @@ BACKUP LOCAL (NE JAMAIS ÉDITER) : /Users/example/Documents/O-GMIT_Master/
 
 3. APRÈS modifications :
    - Tester sur le serveur (docker-compose restart)
+   - Vérifier les logs (docker logs ogmit-api)
    - Synchroniser vers Local : rsync -av /Volumes/O-GMIT_Server/ /Users/example/Documents/O-GMIT_Master/server/
    - Commit et Push depuis Local
 
 4. JAMAIS :
-   - Ne JAMAIS éditer /Users/example/Documents/O-GMIT_Master/
+   - Ne JAMAIS éditer /Users/example/Documents/O-GMIT_Master/server/
    - Ne JAMAIS copier du Local vers le NAS (risque d'écraser des modifications)
 ```
 
@@ -53,6 +95,28 @@ BACKUP LOCAL (NE JAMAIS ÉDITER) : /Users/example/Documents/O-GMIT_Master/
 | Copier Local → NAS | Écrasement du code serveur à jour | Toujours copier NAS → Local |
 | Push sans sync depuis NAS | Code obsolète sur GitHub | Sync avant chaque commit |
 | Éditer pendant que le serveur tourne | Possible corruption | Arrêter le service avant édition majeure |
+| Ne pas vérifier les logs après test | Bugs non détectés | Toujours lire les logs |
+
+### 4. DISTINCTION IMPORTANTE : LOCAL vs SERVEUR
+
+```
+/Users/example/Documents/O-GMIT_Master/
+├── server/          ← BACKUP du code serveur (NE PAS ÉDITER)
+│                      C'est un miroir de /Volumes/O-GMIT_Server/
+│                      Sert UNIQUEMENT pour git commit/push
+│
+├── agent/           ← CODE AGENT MACOS (OK à éditer)
+│                      Ce code tourne sur le Mac, pas sur le NAS
+│
+├── docs/            ← Documentation (OK à éditer)
+└── CLAUDE.md        ← Ce fichier (OK à éditer)
+
+/Volumes/O-GMIT_Server/    ← CODE SERVEUR (ÉDITER ICI)
+├── api/             ← API FastAPI (éditer ici)
+├── ui/              ← Dashboard + PWA (éditer ici)
+├── config/          ← Configuration (éditer ici)
+└── data/            ← Données runtime (ne pas éditer manuellement)
+```
 
 ---
 
@@ -83,10 +147,11 @@ O-GMIT (Orchestrator - Global Media Ingest Tool) est un système de transfert s�
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                         NAS SYNOLOGY                             │
+│                      IP: 192.168.1.200                           │
 │  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐  │
 │  │   API Server    │  │   Dashboard     │  │   PWA Agent     │  │
 │  │   (FastAPI)     │  │   (Streamlit)   │  │   (JavaScript)  │  │
-│  │   Port 8000     │  │   Port 8501     │  │   Port 8080     │  │
+│  │   Port 9000     │  │   Port 8501     │  │   Port 8080     │  │
 │  └────────┬────────┘  └────────┬────────┘  └────────┬────────┘  │
 │           │                    │                    │           │
 │           └────────────────────┼────────────────────┘           │
@@ -142,11 +207,11 @@ O-GMIT (Orchestrator - Global Media Ingest Tool) est un système de transfert s�
 │
 ├── ui/                          # Interface utilisateur
 │   ├── src/
-│   │   └── main.py              # Dashboard Streamlit (monolithique)
+│   │   └── main.py              # Dashboard Streamlit (monolithique ~2500 lignes)
 │   └── pwa/
 │       ├── index.html           # PWA Agent Web
-│       └── js/
-│           └── app.js           # Logique JavaScript PWA
+│       ├── css/main.css         # Styles
+│       └── js/app.js            # Logique JavaScript PWA (~2900 lignes)
 │
 ├── config/
 │   ├── settings.yaml            # Configuration générale
@@ -158,21 +223,23 @@ O-GMIT (Orchestrator - Global Media Ingest Tool) est un système de transfert s�
 │   ├── files_index.db           # SQLite index fichiers
 │   └── cards_registry.json      # Registre cartes (legacy)
 │
+├── logs/                        # Logs Docker (si configuré)
+│
 ├── docs/                        # Documentation
 │
 └── docker-compose.yml           # Orchestration Docker
 ```
 
-### Structure Local (Backup - NE PAS ÉDITER)
+### Structure Local (Backup - NE PAS ÉDITER server/)
 
 ```
 /Users/example/Documents/O-GMIT_Master/
-├── server/                      # Miroir de /Volumes/O-GMIT_Server/
+├── server/                      # MIROIR de /Volumes/O-GMIT_Server/ (NE PAS ÉDITER)
 │   ├── api/                     # = /Volumes/O-GMIT_Server/api/
 │   ├── ui/                      # = /Volumes/O-GMIT_Server/ui/
 │   └── config/                  # = /Volumes/O-GMIT_Server/config/
 │
-├── agent/                       # Agent macOS (code spécifique)
+├── agent/                       # Agent macOS (code spécifique - OK à éditer)
 │   ├── src/
 │   │   ├── main.py              # Point d'entrée agent
 │   │   ├── api_client.py        # Communication avec API
@@ -183,10 +250,9 @@ O-GMIT (Orchestrator - Global Media Ingest Tool) est un système de transfert s�
 │   │       └── scanner.py       # Détection disques
 │   └── venv/                    # Environnement virtuel Python
 │
-├── ui/                          # ATTENTION: Duplication à éviter
-├── docs/                        # Documentation
-├── CLAUDE.md                    # Ce fichier
-└── WORKFLOW.md                  # Workflow de développement
+├── docs/                        # Documentation (OK à éditer)
+├── CLAUDE.md                    # Ce fichier (OK à éditer)
+└── .claude/                     # Configuration Claude Code
 ```
 
 ---
@@ -201,8 +267,8 @@ O-GMIT (Orchestrator - Global Media Ingest Tool) est un système de transfert s�
    └─ Scan automatique (signature + manifeste)
    └─ API /api/cards/identify
       ├─ NEW → Prêt pour transfert
-      ├─ DUPLICATE → Déjà transférée
-      ├─ DELTA → Nouveaux fichiers à transférer
+      ├─ DUPLICATE → Déjà transférée (EXACT_MATCH)
+      ├─ DELTA → Nouveaux fichiers à transférer (PARTIAL_MATCH)
       └─ RESUMABLE → Transfert précédent échoué
 
 2. CRÉATION JOB (Dashboard)
@@ -268,26 +334,42 @@ RESUME_AVAILABLE→ Carte réinsérée, reprise possible
 
 ## ENVIRONNEMENT
 
+### Accès au serveur NAS
+
+```bash
+# SMB (montage automatique macOS)
+/Volumes/O-GMIT_Server/          # Code et config
+/Volumes/O-GMIT_Server/data/     # Données runtime
+
+# SSH (pour les logs et commandes Docker)
+ssh -p 2222 remi@192.168.1.200
+# Note: Utilise les clés ~/.ssh/id_rsa
+# Note: Pas d'accès SUDO
+```
+
 ### Docker (NAS)
 
 ```yaml
 # docker-compose.yml
 services:
   api:
+    container_name: ogmit-api
     image: python:3.12-slim
-    ports: ["8000:8000"]
+    ports: ["9000:8000"]
     volumes:
       - ./api:/app
       - ./data:/app/data
       - /volume1/PRODUCTION:/app/mnt_data
 
   dashboard:
+    container_name: ogmit-dashboard
     image: python:3.12-slim
     ports: ["8501:8501"]
     volumes:
       - ./ui:/app
 
   pwa:
+    container_name: ogmit-pwa
     image: nginx:alpine
     ports: ["8080:80"]
     volumes:
@@ -307,7 +389,7 @@ API_URL=http://api:8000         # URL API interne Docker
 API_TOKEN=xxx                   # Token authentification
 
 # Agent macOS
-API_URL=http://192.168.1.xxx:8000
+API_URL=http://192.168.1.200:9000
 API_TOKEN=beta_xxx_yyy
 PROJECT_NAME=PROJET_2025
 ```
@@ -328,29 +410,46 @@ pyyaml>=6.0
 
 ## COMMANDES UTILES
 
-### Développement
+### Vérification et debug
 
 ```bash
 # Vérifier que le NAS est monté
 ls /Volumes/O-GMIT_Server/
 
+# Voir les logs API (via SSH)
+ssh -p 2222 remi@192.168.1.200 "docker logs ogmit-api --tail 100"
+
+# Voir les logs en temps réel
+ssh -p 2222 remi@192.168.1.200 "docker logs ogmit-api -f"
+
+# Vérifier l'état des jobs
+cat /Volumes/O-GMIT_Server/data/tasks.json | python3 -m json.tool
+
+# Compter les fichiers indexés
+sqlite3 /Volumes/O-GMIT_Server/data/files_index.db "SELECT COUNT(*) FROM files;"
+
+# Vérifier les containers Docker
+ssh -p 2222 remi@192.168.1.200 "docker ps"
+```
+
+### Développement
+
+```bash
 # Comparer NAS vs Local
 diff -rq /Volumes/O-GMIT_Server/api/src/ /Users/example/Documents/O-GMIT_Master/server/api/src/
 
 # Synchroniser NAS → Local (APRÈS modifications sur NAS)
-rsync -av --delete /Volumes/O-GMIT_Server/api/ /Users/example/Documents/O-GMIT_Master/server/api/
-rsync -av --delete /Volumes/O-GMIT_Server/ui/ /Users/example/Documents/O-GMIT_Master/server/ui/
-rsync -av --delete /Volumes/O-GMIT_Server/config/ /Users/example/Documents/O-GMIT_Master/server/config/
+rsync -av --delete /Volumes/O-GMIT_Server/ /Users/example/Documents/O-GMIT_Master/server/
 ```
 
-### Docker
+### Docker (via SSH)
 
 ```bash
-# Sur le NAS (via SSH ou terminal)
-cd /volume1/docker/O-GMIT_Server
-docker-compose restart api        # Redémarrer API
-docker-compose logs -f api        # Voir logs
-docker-compose down && docker-compose up -d  # Restart complet
+# Redémarrer l'API
+ssh -p 2222 remi@192.168.1.200 "cd /volume1/docker/O-GMIT_Server && docker-compose restart api"
+
+# Restart complet
+ssh -p 2222 remi@192.168.1.200 "cd /volume1/docker/O-GMIT_Server && docker-compose down && docker-compose up -d"
 ```
 
 ### Git
@@ -377,7 +476,8 @@ git push
 ## CHECKLIST APRÈS MODIFICATION
 
 - [ ] Tester les changements (docker-compose restart)
-- [ ] Vérifier les logs (`docker-compose logs -f api`)
+- [ ] Vérifier les logs (`docker logs ogmit-api`)
+- [ ] Lire tasks.json si test de job
 - [ ] Synchroniser vers Local (`rsync -av ...`)
 - [ ] Commit et Push (`git add -A && git commit && git push`)
 
@@ -388,7 +488,7 @@ git push
 ### BUG-001 : Dialog DELTA affiché après création de job
 - **Description:** Le dialog de confirmation DELTA s'affiche DANS le job créé au lieu de la zone d'importation AVANT création
 - **Fichier:** `/Volumes/O-GMIT_Server/ui/src/main.py`
-- **Status:** À corriger
+- **Status:** À investiguer (code semble correct, problème de timing?)
 
 ---
 
@@ -396,7 +496,16 @@ git push
 
 | Date | Version | Travail effectué |
 |------|---------|------------------|
-| 2025-11-30 | v10.17.5 | Corrections SQL, filtre projet DELTA, plan de tests |
+| 2025-11-30 | v10.17.5 | Audit complet, corrections SQL, filtre projet DELTA, documentation |
+| 2025-11-29 | v10.17.4 | Corrections bugs détection cartes |
+
+---
+
+## DOCUMENTS DE RÉFÉRENCE
+
+- `docs/AUDIT_COMPLET_v10.17.5.md` - Audit exhaustif du code
+- `docs/TESTS_v10.17.5.md` - Plan de tests complet
+- `docs/ARCHITECTURE_GLOBALE_O-GMIT.html` - Vue d'ensemble visuelle
 
 ---
 
