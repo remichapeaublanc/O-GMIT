@@ -220,12 +220,22 @@ def identify_card(
 
         if len(new_hashes) == 0 and len(common_hashes) > 0:
             # Scénario D ou H: Doublon exact
+            # v10.17.4: Extraire job_id du card_id (format: job_XXX_signature)
+            card_id = known_card["card_id"]
+            job_id = None
+            if card_id and card_id.startswith("job_"):
+                # card_id = "job_1234567890_abcd1234_signature" -> job_id = "job_1234567890_abcd1234"
+                parts = card_id.split("_")
+                if len(parts) >= 3:
+                    job_id = "_".join(parts[:3])  # job_timestamp_uuid
+
             return CardIdentityResult(
                 status=CardStatus.EXACT_MATCH,
-                card_id=known_card["card_id"],
+                card_id=card_id,
                 anchor_hash=anchor_hash,
                 previous_card={
-                    "card_id": known_card["card_id"],
+                    "card_id": card_id,
+                    "job_id": job_id,  # v10.17.4: Ajout du job_id pour le Dashboard
                     "project_name": known_card.get("project_name"),
                     "cadreur": known_card.get("cadreur"),
                     "camera": known_card.get("camera"),

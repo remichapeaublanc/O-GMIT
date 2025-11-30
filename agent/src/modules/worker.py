@@ -163,6 +163,9 @@ class AsyncRsyncWorker:
         self.retry_count = 0
         self.delta_files_list_path = None  # Fichier temporaire pour --files-from
 
+        # v10.17.2: Tracker la dernière progression connue pour l'envoyer en cas d'erreur
+        self.last_known_progress = 0
+
         server_path_raw = job["destination_path"]
         if server_path_raw.startswith("/nas"):
             self.rel_root_path = server_path_raw[4:].lstrip("/")
@@ -966,6 +969,16 @@ class AsyncRsyncWorker:
         if "manual_command" not in kwargs: kwargs["manual_command"] = None
         if self.final_path_for_ui and "final_path" not in kwargs:
             kwargs["final_path"] = self.final_path_for_ui
+
+        # v10.17.2: Tracker la progression pour l'envoyer en cas d'erreur
+        if "progress" in kwargs and kwargs["progress"] is not None:
+            self.last_known_progress = kwargs["progress"]
+
+        # v10.17.2: Si on passe en FAILED, inclure la dernière progression connue
+        # pour que le serveur ait la vraie valeur (pas celle du cache qui peut être fausse)
+        if s == "FAILED" and "progress" not in kwargs:
+            kwargs["progress"] = self.last_known_progress
+
         await loop.run_in_executor(None, lambda: update_job_status(self.job_id, s, error, **kwargs))
 
     async def eject_source_secured(self, silent=False):

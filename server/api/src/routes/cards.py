@@ -1,12 +1,12 @@
 """
-Routes Cards - O-GMIT API v10.17
+Routes Cards - O-GMIT API v10.17.1
 Registre des cartes pour détection de doublons
 
-v10.17.1: Ajout des endpoints manquants pour l'agent macOS:
-- /api/cards/identify (alias de /api/cards/check-v2)
-- /api/cards/register-v2 (alias de /api/cards/register)
-- /api/cards/notify-available (notification carte disponible)
-- /api/cards/notify-removed (notification carte retirée)
+v10.17.1: Intégration du système SQLite (card_identity.py + files_index.py)
+- /api/cards/identify utilise maintenant card_identity.identify_card()
+- Support du seuil 1% pour éviter les faux positifs
+- Détection RESUMABLE via find_failed_job_for_card()
+- Double enregistrement JSON + SQLite pour compatibilité
 """
 import logging
 from typing import Dict, Optional, List, Any
@@ -14,13 +14,21 @@ from typing import Dict, Optional, List, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from auth import verify_token, check_permission
+
+# Ancien système JSON (conservé pour rétrocompatibilité)
 from card_registry import (
     check_card,
     register_card,
     update_card_status,
     cleanup_old_entries as cleanup_card_registry,
-    get_registry_stats
+    get_registry_stats,
+    compute_card_signature
 )
+
+# Nouveau système SQLite v10.15 (prioritaire pour identification)
+from card_identity import identify_card, register_completed_card, CardStatus
+import files_index
+
 from state import check_duplicate_signature
 from models import (
     CardCheckRequest,
@@ -107,8 +115,20 @@ def api_update_card_status(
 
 @router.get("/stats")
 def api_get_card_stats(token_info: Dict = Depends(verify_token)):
-    """Retourne les statistiques du registre de cartes."""
-    return get_registry_stats()
+    """Retourne les statistiques combinées (JSON + SQLite)."""
+    # Stats du système JSON
+    json_stats = get_registry_stats()
+
+    # Stats du système SQLite
+    try:
+        sqlite_stats = files_index.get_index_stats()
+    except Exception as e:
+        sqlite_stats = {"error": str(e)}
+
+    return {
+        "json_registry": json_stats,
+        "sqlite_index": sqlite_stats
+    }
 
 
 @router.post("/cleanup")
@@ -137,7 +157,7 @@ def api_identify_card(
     token_info: Dict = Depends(verify_token)
 ):
     """
-    v10.15: Identifie une carte via sa liste de fichiers.
+    v10.17.1: Identifie une carte via card_identity.py (SQLite).
 
     Utilisé par l'agent macOS pour détecter:
     - Cartes nouvelles (NEW)
@@ -163,91 +183,158 @@ def api_identify_card(
             "failed_job": {...} si RESUMABLE
         }
     """
-    files = req.files
-    project_name = req.project_name
+    files = req.files or []
+    project_name = req.project_name or "UNKNOWN"
     signature = req.signature
+    source = getattr(req, 'source', 'agent')
 
-    logger.info(f"Identification carte par {token_info['name']}: {len(files or [])} fichiers")
+    logger.info(f"🔍 Identification carte par {token_info['name']}: {len(files)} fichiers (source: {source})")
+    logger.info(f"🔑 Signature reçue: {signature[:32] if signature else 'None'}...")
 
-    # Si signature fournie, vérifier d'abord s'il y a un job en échec/annulé avec cette signature
-    # Statuts reprenables: FAILED, TRANSFER_ERROR, CORRUPTED, CANCELLED (annulé par l'utilisateur)
-    RESUMABLE_STATUSES = ["FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE"]
-    if signature:
-        existing_job = check_duplicate_signature(signature, exclude_job_id=None)
-        if existing_job and existing_job.get("status") in RESUMABLE_STATUSES:
-            logger.info(f"Job FAILED trouvé pour signature {signature[:16]}...: {existing_job.get('id')}")
+    # v10.17.1: Utiliser le nouveau système card_identity.py (SQLite)
+    # Il gère automatiquement la détection RESUMABLE via find_failed_job_for_card
+    try:
+        result = identify_card(
+            files=files,
+            project_name=project_name,
+            source=source,
+            check_resumable=True,
+            signature=signature
+        )
+
+        # Convertir le résultat en format API attendu par l'agent
+        response = {
+            "status": result.status.value,
+            "new_files_count": result.new_count,
+            "existing_files_count": result.existing_count,
+            "user_message": result.user_message,
+            "anchor_hash": result.anchor_hash,
+            "check_time_ms": result.check_time_ms
+        }
+
+        # Déterminer prompt_required selon le statut
+        if result.status == CardStatus.NEW:
+            response["prompt_required"] = False
+            response["new_files"] = result.new_files or files
+        elif result.status == CardStatus.EXACT_MATCH:
+            response["prompt_required"] = True
+            response["previous_card"] = result.previous_card
+            response["new_files"] = []
+        elif result.status == CardStatus.PARTIAL_MATCH:
+            response["prompt_required"] = True
+            response["new_files"] = result.new_files or []
+        elif result.status == CardStatus.RESUMABLE:
+            response["prompt_required"] = True
+            response["new_files"] = result.new_files or files
+            # Format failed_job pour compatibilité agent macOS
+            if result.previous_card:
+                job_id = result.previous_card.get("job_id") or result.card_id
+                final_path = result.previous_card.get("final_path")
+                progress = result.previous_card.get("progress", 0)
+
+                logger.info(f"🔍 RESUMABLE - job_id: {job_id}, final_path: {final_path}, progress: {progress}%")
+
+                # v10.17.2: Envoyer BOTH formats pour compatibilité agent macOS
+                # L'agent lit "previous_card" avec "job_id" et "final_path"
+                response["previous_card"] = {
+                    "job_id": job_id,
+                    "project_name": result.previous_card.get("project_name"),
+                    "cadreur": result.previous_card.get("cadreur"),
+                    "camera": result.previous_card.get("camera"),
+                    "status": result.previous_card.get("status", "FAILED"),
+                    "final_path": final_path,
+                    "error_message": result.previous_card.get("error_message", ""),
+                    "progress": progress
+                }
+                # Aussi envoyer previous_path directement pour compatibilité
+                response["previous_path"] = final_path
+
+                # Format legacy "failed_job" (pour ancienne version de l'agent)
+                response["failed_job"] = {
+                    "id": job_id,
+                    "status": result.previous_card.get("status", "FAILED"),
+                    "project_name": result.previous_card.get("project_name"),
+                    "cadreur": result.previous_card.get("cadreur"),
+                    "camera": result.previous_card.get("camera"),
+                    "destination_path": final_path,
+                    "error_message": result.previous_card.get("error_message", "")
+                }
+
+        logger.info(f"✅ Identification: {result.status.value} ({result.check_time_ms:.1f}ms)")
+        return response
+
+    except Exception as e:
+        # Fallback sur l'ancien système en cas d'erreur
+        logger.warning(f"⚠️ Erreur card_identity, fallback sur card_registry: {e}")
+
+        # Vérification RESUMABLE via l'ancien système
+        RESUMABLE_STATUSES = ["FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE"]
+        if signature:
+            existing_job = check_duplicate_signature(signature, exclude_job_id=None)
+            if existing_job and existing_job.get("status") in RESUMABLE_STATUSES:
+                return {
+                    "status": "RESUMABLE",
+                    "failed_job": {
+                        "id": existing_job.get("id"),
+                        "status": existing_job.get("status"),
+                        "project_name": existing_job.get("project_name"),
+                        "cadreur": existing_job.get("cadreur"),
+                        "camera": existing_job.get("camera"),
+                        "destination_path": existing_job.get("destination_path"),
+                        "error_message": existing_job.get("error_message")
+                    },
+                    "user_message": f"Reprise possible ({existing_job.get('status')})",
+                    "prompt_required": True,
+                    "new_files": files,
+                    "new_files_count": len(files)
+                }
+
+        # Fallback sur check_card (JSON)
+        if not files:
             return {
-                "status": "RESUMABLE",
-                "failed_job": {
-                    "id": existing_job.get("id"),
-                    "status": existing_job.get("status"),
-                    "project_name": existing_job.get("project_name"),
-                    "cadreur": existing_job.get("cadreur"),
-                    "camera": existing_job.get("camera"),
-                    "shoot_date": existing_job.get("shoot_date"),
-                    "destination_path": existing_job.get("destination_path"),
-                    "error_message": existing_job.get("error_message")
-                },
-                "user_message": f"Reprise possible du transfert échoué ({existing_job.get('status')})",
-                "prompt_required": True,
-                "new_files": files,
-                "new_files_count": len(files or [])
+                "status": "NEW",
+                "new_files": [],
+                "new_files_count": 0,
+                "user_message": "Aucun fichier à transférer"
             }
 
-    # Sinon, utiliser le système de check_card standard
-    if not files:
-        return {
-            "status": "NEW",
-            "new_files": [],
-            "new_files_count": 0,
-            "user_message": "Aucun fichier à transférer"
-        }
+        if not signature:
+            signature = compute_card_signature(files)
 
-    # Construire une signature si non fournie
-    if not signature:
-        from card_registry import compute_card_signature
-        signature = compute_card_signature(files)
+        result = check_card(signature=signature, files=files, project_name=project_name)
+        status_val = result.get("status", "NEW")
 
-    result = check_card(
-        signature=signature,
-        files=files,
-        project_name=project_name or "UNKNOWN"
-    )
+        if status_val == "NEW":
+            return {
+                "status": "NEW",
+                "new_files": files,
+                "new_files_count": len(files),
+                "existing_files_count": 0,
+                "user_message": "Nouvelle carte - transfert complet",
+                "prompt_required": False
+            }
+        elif status_val == "EXACT_MATCH":
+            return {
+                "status": "EXACT_MATCH",
+                "previous_card": result.get("previous_card"),
+                "new_files": [],
+                "new_files_count": 0,
+                "existing_files_count": len(files),
+                "user_message": "Carte déjà transférée intégralement",
+                "prompt_required": True
+            }
+        elif status_val == "PARTIAL_MATCH":
+            new_files = result.get("new_files", [])
+            return {
+                "status": "PARTIAL_MATCH",
+                "new_files": new_files,
+                "new_files_count": len(new_files),
+                "existing_files_count": result.get("matching_files_count", 0),
+                "user_message": f"{len(new_files)} nouveaux fichiers détectés",
+                "prompt_required": True
+            }
 
-    # Enrichir la réponse pour l'agent
-    status_val = result.get("status", "NEW")
-
-    if status_val == "NEW":
-        return {
-            "status": "NEW",
-            "new_files": files,
-            "new_files_count": len(files),
-            "existing_files_count": 0,
-            "user_message": "Nouvelle carte - transfert complet",
-            "prompt_required": False
-        }
-    elif status_val == "EXACT_MATCH":
-        return {
-            "status": "EXACT_MATCH",
-            "previous_card": result.get("previous_card"),
-            "new_files": [],
-            "new_files_count": 0,
-            "existing_files_count": len(files),
-            "user_message": "Carte déjà transférée intégralement",
-            "prompt_required": True
-        }
-    elif status_val == "PARTIAL_MATCH":
-        new_files = result.get("new_files", [])
-        return {
-            "status": "PARTIAL_MATCH",
-            "new_files": new_files,
-            "new_files_count": len(new_files),
-            "existing_files_count": result.get("matching_files_count", 0),
-            "user_message": f"{len(new_files)} nouveaux fichiers détectés",
-            "prompt_required": True
-        }
-
-    return result
+        return result
 
 
 @router.post("/register-v2")
@@ -256,19 +343,21 @@ def api_register_card_v2(
     token_info: Dict = Depends(verify_token)
 ):
     """
-    v10.15: Enregistre une carte après transfert réussi.
+    v10.17.1: Enregistre une carte après transfert réussi.
 
-    Version améliorée de /register avec support de card_id explicite.
+    Double enregistrement:
+    - Système JSON (card_registry) pour rétrocompatibilité
+    - Système SQLite (files_index) pour détection rapide
     """
     card_id = req.card_id
     files = req.files
-    project_name = req.project_name
-    cadreur = req.cadreur
-    camera = req.camera
-    shoot_date = req.shoot_date
-    source = req.source
+    project_name = req.project_name or "UNKNOWN"
+    cadreur = req.cadreur or "UNKNOWN"
+    camera = req.camera or "UNKNOWN"
+    shoot_date = req.shoot_date or "UNKNOWN"
+    source = req.source or "agent"
 
-    logger.info(f"Enregistrement carte v2 par {token_info['name']}: {len(files or [])} fichiers")
+    logger.info(f"📝 Enregistrement carte v2 par {token_info['name']}: {len(files or [])} fichiers")
 
     if not files:
         raise HTTPException(status_code=400, detail="Liste de fichiers requise")
@@ -276,26 +365,46 @@ def api_register_card_v2(
     # Calculer la signature si card_id non fourni
     signature = card_id
     if not signature:
-        from card_registry import compute_card_signature
         signature = compute_card_signature(files)
 
-    success = register_card(
+    # 1. Enregistrer dans le système JSON (rétrocompatibilité)
+    success_json = register_card(
         signature=signature,
         files=files,
-        project_name=project_name or "UNKNOWN",
+        project_name=project_name,
         job_id=card_id or signature[:16],
-        cadreur=cadreur or "UNKNOWN",
-        camera=camera or "UNKNOWN",
-        shoot_date=shoot_date or "UNKNOWN",
+        cadreur=cadreur,
+        camera=camera,
+        shoot_date=shoot_date,
         status="success",
         source=source
     )
 
-    if success:
+    # 2. Enregistrer dans le système SQLite (nouveau)
+    success_sqlite = False
+    try:
+        success_sqlite = register_completed_card(
+            card_id=signature,
+            files=files,
+            metadata={
+                "project_name": project_name,
+                "cadreur": cadreur,
+                "camera": camera,
+                "shoot_date": shoot_date,
+                "source": source
+            }
+        )
+        if success_sqlite:
+            logger.info(f"✅ Carte enregistrée dans SQLite: {signature[:16]}...")
+    except Exception as e:
+        logger.warning(f"⚠️ Erreur enregistrement SQLite (non bloquant): {e}")
+
+    if success_json:
         return {
             "status": "success",
             "signature": signature,
-            "files_indexed": len(files)
+            "files_indexed": len(files),
+            "sqlite_indexed": success_sqlite
         }
     else:
         raise HTTPException(status_code=500, detail="Erreur enregistrement carte")
@@ -308,6 +417,7 @@ def api_notify_card_available(
 ):
     """
     v10.15.4: Notification qu'une carte scannée est disponible.
+    v10.17.4: Enrichissement des données pour DUPLICATE (job original).
 
     Appelé par l'agent macOS après le scan automatique d'une carte.
     Le Dashboard peut utiliser cette info pour afficher les cartes disponibles.
@@ -320,12 +430,15 @@ def api_notify_card_available(
     total_size = req.total_size
     failed_job_id = req.failed_job_id
     failed_job_path = req.failed_job_path
+    failed_job_progress = req.failed_job_progress
     new_files_count = req.new_files_count
+    existing_files_count = req.existing_files_count  # v10.17.4
+    previous_card_id = req.previous_card_id
 
     logger.info(f"Carte disponible: {agent_id} - {mountpoint} ({card_status})")
 
     key = f"{agent_id}:{mountpoint}"
-    _available_cards[key] = {
+    card_data = {
         "agent_id": agent_id,
         "mountpoint": mountpoint,
         "status": card_status,
@@ -334,9 +447,35 @@ def api_notify_card_available(
         "total_size": total_size,
         "failed_job_id": failed_job_id,
         "failed_job_path": failed_job_path,
+        "failed_job_progress": failed_job_progress,
         "new_files_count": new_files_count,
+        "existing_files_count": existing_files_count,  # v10.17.4
+        "previous_card_id": previous_card_id,
         "notified_at": __import__("time").time()
     }
+
+    # v10.17.4: Pour DUPLICATE, utiliser les métadonnées envoyées par l'agent
+    if card_status == "DUPLICATE":
+        card_data["original_job"] = {
+            "id": previous_card_id,
+            "project_name": req.previous_job_project,
+            "cadreur": req.previous_job_cadreur,
+            "camera": req.previous_job_camera,
+            "shoot_date": req.previous_job_date,
+            "final_path": req.previous_job_path
+        }
+        # Si on a le job_id, essayer de récupérer le final_path depuis le job
+        if previous_card_id:
+            from state import get_job
+            original_job = get_job(previous_card_id)
+            if original_job:
+                card_data["original_job"]["status"] = original_job.get("status")
+                card_data["original_job"]["final_path"] = original_job.get("final_path")
+                logger.info(f"📋 DUPLICATE: job {previous_card_id} ({original_job.get('status')})")
+            else:
+                logger.info(f"📋 DUPLICATE: métadonnées depuis agent (job {previous_card_id} non trouvé)")
+
+    _available_cards[key] = card_data
 
     return {"status": "ok", "message": f"Carte {mountpoint} enregistrée"}
 
@@ -348,6 +487,8 @@ def api_notify_card_removed(
 ):
     """
     v10.15.4: Notification qu'une carte a été retirée.
+    v10.17.2: Remet les jobs RESUME_AVAILABLE en FAILED quand la carte est retirée.
+    v10.17.3: Ne remet PAS en FAILED si le job est déjà terminé (VERIFIED_OK, EJECTED, COMPLETED).
     """
     agent_id = req.agent_id
     mountpoint = req.mountpoint
@@ -355,7 +496,31 @@ def api_notify_card_removed(
     logger.info(f"Carte retirée: {agent_id} - {mountpoint}")
 
     key = f"{agent_id}:{mountpoint}"
-    if key in _available_cards:
+    card_info = _available_cards.get(key)
+
+    if card_info:
+        # v10.17.2: Si la carte était en RESUME_AVAILABLE, remettre le job en FAILED
+        # v10.17.3: Sauf si le job est déjà terminé avec succès
+        if card_info.get("status") == "RESUME_AVAILABLE":
+            failed_job_id = card_info.get("failed_job_id")
+            if failed_job_id:
+                from state import get_job, update_job_status
+
+                # Vérifier le statut actuel du job avant de le remettre en FAILED
+                current_job = get_job(failed_job_id)
+                if current_job:
+                    current_status = current_job.get("status", "")
+                    SUCCESS_STATUSES = {"VERIFIED_OK", "EJECTED", "COMPLETED"}
+
+                    if current_status in SUCCESS_STATUSES:
+                        logger.info(f"ℹ️ Job {failed_job_id} déjà terminé ({current_status}), pas de mise en FAILED")
+                    else:
+                        update_job_status(failed_job_id, {
+                            "status": "FAILED",
+                            "error_message": "Carte retirée"
+                        })
+                        logger.info(f"🔄 Job {failed_job_id} remis en FAILED (carte retirée)")
+
         del _available_cards[key]
 
     return {"status": "ok"}

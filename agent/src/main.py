@@ -52,7 +52,7 @@ if os.environ.get("LOG_TO_FILE") == "TRUE":
 # On importe les modules après la config des logs pour qu'ils en héritent
 try:
     from modules.scanner import get_available_drives
-    from modules.poller import poll_server
+    from modules.poller import poll_server, stop_workers_for_mountpoint
     from modules.card_scanner import (
         CardScanner,
         CardScanStatus,
@@ -141,9 +141,15 @@ async def main_loop():
                 logging.warning("Impossible de contacter le serveur (Heartbeat échoué).")
 
             # 3. v10.15.4: Détecter les cartes retirées
+            # v10.17.2: Arrêter immédiatement les workers concernés
             removed_cards = previous_mountpoints - current_mountpoints
             for mp in removed_cards:
                 logging.info(f"📤 Carte retirée: {mp}")
+
+                # v10.17.2: Arrêter les workers immédiatement (avant de notifier le serveur)
+                # Cela évite que le worker continue à envoyer des updates pendant ~30s
+                await stop_workers_for_mountpoint(mp)
+
                 await asyncio.get_running_loop().run_in_executor(
                     None,
                     lambda mp=mp: notify_card_removed(mp)

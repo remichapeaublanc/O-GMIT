@@ -10,6 +10,48 @@ _workers_lock = asyncio.Lock()
 active_workers = {}
 active_tasks = {}
 
+
+async def stop_workers_for_mountpoint(mountpoint: str):
+    """
+    v10.17.2: Arrête immédiatement tous les workers qui utilisent ce mountpoint.
+    Appelé quand une carte est retirée pour éviter que le worker continue
+    à envoyer des updates de progression pendant ~30s avant de détecter l'erreur.
+
+    v10.17.3: Ne pas mettre en FAILED si le job est déjà terminé (VERIFIED_OK, EJECTED)
+    """
+    async with _workers_lock:
+        for job_id, worker in list(active_workers.items()):
+            if worker.source == mountpoint:
+                # v10.17.3: Vérifier si le job est déjà terminé avec succès
+                # Si le worker a déjà signalé stop_waiting_event, c'est qu'il a terminé
+                if worker.stop_waiting_event.is_set():
+                    logger.info(f"ℹ️ Worker {job_id} déjà terminé, pas de mise en FAILED")
+                    continue
+
+                # Récupérer la vraie progression avant d'arrêter
+                real_progress = getattr(worker, 'last_known_progress', 0)
+
+                # v10.17.3: Si la progression est à 100%, le transfert était probablement terminé
+                # On vérifie aussi si le worker a un proc actif
+                if real_progress >= 100 or worker.proc is None:
+                    logger.info(f"ℹ️ Worker {job_id} semble terminé (progress={real_progress}%, proc={worker.proc}), pas de mise en FAILED")
+                    worker.stop_waiting_event.set()
+                    continue
+
+                logger.info(f"🛑 Arrêt immédiat du worker {job_id} (carte {mountpoint} retirée, progress={real_progress}%)")
+                await worker.stop()
+
+                # Mettre le job en FAILED immédiatement avec la vraie progression
+                await asyncio.get_running_loop().run_in_executor(
+                    None,
+                    lambda jid=job_id, prog=real_progress: update_job_status(
+                        jid, "FAILED",
+                        error="Carte éjectée pendant le transfert",
+                        progress=prog
+                    )
+                )
+                worker.stop_waiting_event.set()
+
 # STAB-03: Set pour tracker les jobs en cours de traitement (évite double-claim)
 _processing_jobs = set()
 

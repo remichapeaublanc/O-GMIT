@@ -625,6 +625,85 @@ def send_create(payload):
         pass
 
 
+def fetch_available_cards():
+    """
+    v10.17.2: Récupère les cartes disponibles avec leur statut de scan.
+    Permet de savoir si une carte est en RESUME_AVAILABLE avant de lancer un job.
+    """
+    try:
+        resp = requests.get(f"{API_URL}/api/cards/available", headers=get_auth_headers(), timeout=2)
+        if resp.status_code == 200:
+            return resp.json().get("cards", [])
+    except:
+        pass
+    return []
+
+
+def find_failed_job_for_drive(jobs, agent_id, mountpoint):
+    """
+    v10.17.2: Cherche un job FAILED/CANCELLED pour un drive spécifique.
+    Utilisé pour proposer la reprise quand l'utilisateur clique "Lancer la sauvegarde".
+    """
+    RESUMABLE_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE"}
+    for job in reversed(jobs):
+        if (job.get("agent_id") == agent_id and
+            job.get("drive_mountpoint") == mountpoint and
+            job.get("status") in RESUMABLE_STATUSES and
+            not job.get("archived", False)):
+            return job
+    return None
+
+
+def send_resume_job(job_id):
+    """
+    v10.17.2: Envoie la commande RESUME pour reprendre un job FAILED.
+    """
+    try:
+        requests.post(f"{API_URL}/api/jobs/update/{job_id}",
+                      json={"status": "RESUME", "error_message": ""},
+                      headers=get_auth_headers(), timeout=1)
+    except:
+        pass
+
+
+def send_force_new_job(job_id):
+    """
+    v10.17.2: Envoie la commande FORCE_NEW pour recommencer un job.
+    """
+    try:
+        requests.post(f"{API_URL}/api/jobs/update/{job_id}",
+                      json={"status": "FORCE_NEW", "error_message": ""},
+                      headers=get_auth_headers(), timeout=1)
+    except:
+        pass
+
+
+def find_duplicate_card_for_drive(available_cards, agent_id, mountpoint):
+    """
+    v10.17.4: Cherche si une carte est un DUPLICATE.
+    Retourne les infos de la carte (avec original_job) si DUPLICATE, None sinon.
+    """
+    for card in available_cards:
+        if (card.get("agent_id") == agent_id and
+            card.get("mountpoint") == mountpoint and
+            card.get("status") == "DUPLICATE"):
+            return card
+    return None
+
+
+def find_delta_card_for_drive(available_cards, agent_id, mountpoint):
+    """
+    v10.17.4: Cherche si une carte est en DELTA_AVAILABLE.
+    Retourne les infos de la carte si DELTA_AVAILABLE, None sinon.
+    """
+    for card in available_cards:
+        if (card.get("agent_id") == agent_id and
+            card.get("mountpoint") == mountpoint and
+            card.get("status") == "DELTA_AVAILABLE"):
+            return card
+    return None
+
+
 def send_clean():
     try:
         requests.post(f"{API_URL}/api/admin/clean?force_all=true", headers=get_auth_headers(), timeout=1)
@@ -1523,6 +1602,20 @@ def render_job_card(job, in_history=False):
                     b1.button("🔴 Annuler", key=f"dc_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
                     b2.button("🟠 Nouveau", key=f"dn_{job_id}", on_click=on_action_click, args=(job_id, "FORCE_NEW"))
                     b3.button("🟢 Réparer", key=f"dr_{job_id}", on_click=on_action_click, args=(job_id, "RESUME"))
+                elif status == "DELTA_DETECTED":
+                    # v10.17.1: Boutons pour DELTA (nouveaux fichiers détectés sur une carte partiellement transférée)
+                    st.caption("🆕 Nouveaux fichiers détectés sur cette carte")
+                    b1, b2, b3 = st.columns(3)
+                    b1.button("🔴 Annuler", key=f"delta_c_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
+                    b2.button("🟠 Tout copier", key=f"delta_n_{job_id}", on_click=on_action_click, args=(job_id, "FORCE_NEW"))
+                    b3.button("🟢 Delta", key=f"delta_d_{job_id}", on_click=on_action_click, args=(job_id, "DELTA"))
+                elif status == "RESUME_AVAILABLE":
+                    # v10.17.2: Plus de boutons ici - l'utilisateur doit passer par la zone d'importation
+                    # pour décider quoi faire avec la carte. Cela évite la confusion avec deux points d'entrée.
+                    st.caption("🔄 Carte réinsérée - relancez depuis la zone d'importation pour reprendre ou recommencer")
+                    _, bin_col = st.columns([3, 1])
+                    bin_col.button("📦", key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,),
+                                   help="Archiver cette tâche")
                 elif status in ["VERIFIED_OK", "EJECTED"] or status in ERROR_STATUSES:
                     # v10.13.1: Icône différente selon état (archiver vs supprimer)
                     # 📦 = archiver (déplacer vers historique)
@@ -1923,33 +2016,221 @@ def dashboard_fragment():
                     elif not cam:
                         st.error("⚠️ Veuillez entrer un nom de caméra.")
                     else:
-                        # Si c'est un nouveau cadreur (via "Autre..."), l'ajouter à la liste OFFICIELLE
-                        if st.session_state.selected_cadreur == "➕ Autre..." and cadr:
-                            if add_official_entry("operators", cadr):
-                                st.toast(f"✅ Cadreur '{cadr}' ajouté à la liste officielle", icon="👤")
-                                # Forcer le refresh des listes au prochain chargement
-                                if "config_lists_time" in st.session_state:
-                                    st.session_state.config_lists_time = 0
-
-                        # Si c'est une nouvelle caméra (via "Autre..."), l'ajouter à la liste OFFICIELLE
-                        if st.session_state.selected_camera == "➕ Autre..." and cam:
-                            if add_official_entry("cameras", cam):
-                                st.toast(f"✅ Caméra '{cam}' ajoutée à la liste officielle", icon="📷")
-                                if "config_lists_time" in st.session_state:
-                                    st.session_state.config_lists_time = 0
-
                         agent_id, mount_point = drive_options_map[src_label]
-                        send_create({
-                            "agent_id": agent_id,
-                            "drive_mountpoint": mount_point,
-                            "project_name": proj, "cadreur": cadr, "camera": cam,
-                            "shoot_date": shoot_date_input.strftime("%Y-%m-%d")
-                        })
-                        st.toast("💾 Ordre de copie envoyé !", icon="🚀")
+
+                        # v10.17.2: Vérifier s'il y a un job FAILED pour cette carte
+                        failed_job = find_failed_job_for_drive(jobs, agent_id, mount_point)
+
+                        # v10.17.4: Vérifier aussi si c'est un DUPLICATE ou DELTA
+                        available_cards = fetch_available_cards()
+                        duplicate_card = find_duplicate_card_for_drive(available_cards, agent_id, mount_point)
+                        delta_card = find_delta_card_for_drive(available_cards, agent_id, mount_point)
+
+                        if failed_job:
+                            # Priorité 1: Job FAILED (reprise possible)
+                            st.session_state.resume_dialog_job = failed_job
+                            st.session_state.resume_dialog_params = {
+                                "agent_id": agent_id,
+                                "drive_mountpoint": mount_point,
+                                "project_name": proj,
+                                "cadreur": cadr,
+                                "camera": cam,
+                                "shoot_date": shoot_date_input.strftime("%Y-%m-%d")
+                            }
+                            st.rerun()
+                        elif duplicate_card:
+                            # Priorité 2: Carte DUPLICATE détectée
+                            st.session_state.duplicate_dialog_card = duplicate_card
+                            st.session_state.duplicate_dialog_params = {
+                                "agent_id": agent_id,
+                                "drive_mountpoint": mount_point,
+                                "project_name": proj,
+                                "cadreur": cadr,
+                                "camera": cam,
+                                "shoot_date": shoot_date_input.strftime("%Y-%m-%d")
+                            }
+                            st.rerun()
+                        elif delta_card:
+                            # Priorité 3: Carte DELTA (nouveaux fichiers)
+                            st.session_state.delta_dialog_card = delta_card
+                            st.session_state.delta_dialog_params = {
+                                "agent_id": agent_id,
+                                "drive_mountpoint": mount_point,
+                                "project_name": proj,
+                                "cadreur": cadr,
+                                "camera": cam,
+                                "shoot_date": shoot_date_input.strftime("%Y-%m-%d")
+                            }
+                            st.rerun()
+                        else:
+                            # Pas de job FAILED, DUPLICATE ni DELTA - créer normalement
+                            # Ajouter cadreur/caméra aux listes si nouveau
+                            if st.session_state.selected_cadreur == "➕ Autre..." and cadr:
+                                if add_official_entry("operators", cadr):
+                                    st.toast(f"✅ Cadreur '{cadr}' ajouté à la liste officielle", icon="👤")
+                                    if "config_lists_time" in st.session_state:
+                                        st.session_state.config_lists_time = 0
+
+                            if st.session_state.selected_camera == "➕ Autre..." and cam:
+                                if add_official_entry("cameras", cam):
+                                    st.toast(f"✅ Caméra '{cam}' ajoutée à la liste officielle", icon="📷")
+                                    if "config_lists_time" in st.session_state:
+                                        st.session_state.config_lists_time = 0
+
+                            send_create({
+                                "agent_id": agent_id,
+                                "drive_mountpoint": mount_point,
+                                "project_name": proj, "cadreur": cadr, "camera": cam,
+                                "shoot_date": shoot_date_input.strftime("%Y-%m-%d")
+                            })
+                            st.toast("💾 Ordre de copie envoyé !", icon="🚀")
                 else:
                     st.error("❌ Erreur: Source invalide.")
             else:
                 st.warning("⚠️ Veuillez sélectionner une source valide.")
+
+        # v10.17.2: Dialogue de reprise si un job FAILED existe
+        if "resume_dialog_job" in st.session_state and st.session_state.resume_dialog_job:
+            failed_job = st.session_state.resume_dialog_job
+            params = st.session_state.resume_dialog_params
+
+            job_status = failed_job.get("status", "FAILED")
+            job_progress = failed_job.get("progress", 0)
+            job_path = failed_job.get("final_path", "")
+            job_id = failed_job.get("id")
+
+            status_labels = {
+                "FAILED": "échoué",
+                "TRANSFER_ERROR": "interrompu (erreur réseau)",
+                "CORRUPTED": "corrompu",
+                "CANCELLED": "annulé",
+                "RESUME_AVAILABLE": "en attente de reprise"
+            }
+            status_label = status_labels.get(job_status, job_status)
+
+            st.warning(f"""
+            ⚠️ **Un transfert précédent existe pour cette carte !**
+
+            - **Statut** : {status_label}
+            - **Progression** : {job_progress}%
+            - **Chemin** : `{job_path}`
+
+            Que voulez-vous faire ?
+            """)
+
+            col1, col2, col3 = st.columns(3)
+
+            with col1:
+                if st.button("🔴 Annuler", use_container_width=True):
+                    st.session_state.resume_dialog_job = None
+                    st.session_state.resume_dialog_params = None
+                    st.rerun()
+
+            with col2:
+                if st.button("🟠 Nouvelle copie", use_container_width=True):
+                    # Créer un nouveau job (l'ancien restera en erreur)
+                    send_create(params)
+                    st.toast("💾 Nouvelle copie lancée !", icon="🚀")
+                    st.session_state.resume_dialog_job = None
+                    st.session_state.resume_dialog_params = None
+                    st.rerun()
+
+            with col3:
+                if st.button("🟢 Reprendre", use_container_width=True, type="primary"):
+                    # Reprendre le job existant
+                    send_resume_job(job_id)
+                    st.toast("🔄 Reprise du transfert lancée !", icon="🚀")
+                    st.session_state.resume_dialog_job = None
+                    st.session_state.resume_dialog_params = None
+                    st.rerun()
+
+        # v10.17.4: Dialogue si carte DUPLICATE détectée
+        if "duplicate_dialog_card" in st.session_state and st.session_state.duplicate_dialog_card:
+            dup_card = st.session_state.duplicate_dialog_card
+            params = st.session_state.duplicate_dialog_params
+
+            original_job = dup_card.get("original_job", {})
+            original_path = original_job.get("final_path", "Inconnu")
+            original_status = original_job.get("status", "?")
+            original_project = original_job.get("project_name", "")
+            original_cadreur = original_job.get("cadreur", "")
+            original_date = original_job.get("shoot_date", "")
+
+            st.warning(f"""
+            ⚠️ **Cette carte a déjà été transférée !**
+
+            - **Projet** : {original_project}
+            - **Cadreur** : {original_cadreur}
+            - **Date** : {original_date}
+            - **Statut** : {original_status}
+            - **Chemin** : `{original_path}`
+
+            Que voulez-vous faire ?
+            """)
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+                if st.button("🔴 Annuler", use_container_width=True, key="dup_cancel"):
+                    st.session_state.duplicate_dialog_card = None
+                    st.session_state.duplicate_dialog_params = None
+                    st.rerun()
+
+            with col2:
+                if st.button("🟠 Nouvelle copie", use_container_width=True, key="dup_new"):
+                    # Créer un nouveau job malgré le doublon
+                    send_create(params)
+                    st.toast("💾 Nouvelle copie lancée !", icon="🚀")
+                    st.session_state.duplicate_dialog_card = None
+                    st.session_state.duplicate_dialog_params = None
+                    st.rerun()
+
+        # v10.17.4: Dialogue si carte DELTA détectée (nouveaux fichiers)
+        if "delta_dialog_card" in st.session_state and st.session_state.delta_dialog_card:
+            delta_card = st.session_state.delta_dialog_card
+            params = st.session_state.delta_dialog_params
+
+            new_files_count = delta_card.get("new_files_count", 0)
+            existing_files_count = delta_card.get("existing_files_count", 0)
+            total_files = delta_card.get("total_files", 0)
+
+            st.info(f"""
+            🆕 **Nouveaux fichiers détectés sur cette carte !**
+
+            - **Fichiers déjà sauvegardés** : {existing_files_count} ✓
+            - **Nouveaux fichiers** : {new_files_count}
+            - **Total sur la carte** : {total_files}
+
+            Les fichiers déjà sauvegardés ne seront pas recopiés.
+            Que voulez-vous faire ?
+            """)
+
+            col1, col2, col3 = st.columns(3)
+
+            with col1:
+                if st.button("🔴 Annuler", use_container_width=True, key="delta_cancel"):
+                    st.session_state.delta_dialog_card = None
+                    st.session_state.delta_dialog_params = None
+                    st.rerun()
+
+            with col2:
+                if st.button("🟠 Tout copier", use_container_width=True, key="delta_all"):
+                    # Créer un nouveau job complet (tous les fichiers)
+                    send_create(params)
+                    st.toast("💾 Copie complète lancée !", icon="🚀")
+                    st.session_state.delta_dialog_card = None
+                    st.session_state.delta_dialog_params = None
+                    st.rerun()
+
+            with col3:
+                if st.button("🟢 Nouveaux uniquement", use_container_width=True, type="primary", key="delta_new"):
+                    # Créer un job en mode DELTA (nouveaux fichiers seulement)
+                    params["delta_mode"] = True
+                    send_create(params)
+                    st.toast(f"💾 Copie de {new_files_count} nouveaux fichiers lancée !", icon="🚀")
+                    st.session_state.delta_dialog_card = None
+                    st.session_state.delta_dialog_params = None
+                    st.rerun()
 
     st.divider()
 

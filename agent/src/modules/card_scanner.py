@@ -67,6 +67,12 @@ class CardScanResult:
     new_files: List[Dict] = field(default_factory=list)  # Liste des nouveaux fichiers
 
     previous_card_id: Optional[str] = None  # ID de la carte précédente (DUPLICATE)
+    # v10.17.4: Métadonnées du job original (DUPLICATE)
+    previous_job_project: Optional[str] = None
+    previous_job_cadreur: Optional[str] = None
+    previous_job_camera: Optional[str] = None
+    previous_job_date: Optional[str] = None
+    previous_job_path: Optional[str] = None
 
     error_message: str = ""                 # Message d'erreur si ERROR
     scan_time_ms: float = 0                 # Temps de scan en ms
@@ -94,6 +100,12 @@ class CardScanResult:
 
         elif self.status == CardScanStatus.DUPLICATE:
             result["previous_card_id"] = self.previous_card_id
+            # v10.17.4: Envoyer les métadonnées du job original
+            result["previous_job_project"] = self.previous_job_project
+            result["previous_job_cadreur"] = self.previous_job_cadreur
+            result["previous_job_camera"] = self.previous_job_camera
+            result["previous_job_date"] = self.previous_job_date
+            result["previous_job_path"] = self.previous_job_path
 
         elif self.status == CardScanStatus.ERROR:
             result["error_message"] = self.error_message
@@ -424,6 +436,13 @@ class CardScanner:
             scan_result.status = CardScanStatus.DUPLICATE
             prev_card = identify_result.get("previous_card", {})
             scan_result.previous_card_id = prev_card.get("job_id")
+            # v10.17.4: Récupérer les métadonnées du job original
+            scan_result.previous_job_project = prev_card.get("project_name")
+            scan_result.previous_job_cadreur = prev_card.get("cadreur")
+            scan_result.previous_job_camera = prev_card.get("camera")
+            scan_result.previous_job_date = prev_card.get("shoot_date")
+            # Le chemin final n'est pas dans previous_card, on le reconstruit si possible
+            # ou on laisse l'API le chercher via le job_id
 
         elif status == "PARTIAL_MATCH":
             # v10.15.5: Vérifier le seuil - si trop peu de fichiers identiques, c'est NEW

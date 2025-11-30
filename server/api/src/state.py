@@ -393,24 +393,37 @@ def find_failed_job_for_card(signature: str = None, anchor_hash: str = None) -> 
     if not signature and not anchor_hash:
         return None
 
-    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED"}
+    # v10.17.1: Ajout de CANCELLED et RESUME_AVAILABLE pour permettre la reprise après annulation
+    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE"}
+
+    logger.info(f"🔍 find_failed_job_for_card: signature={signature}, anchor_hash={anchor_hash}")
 
     with STATE_LOCK:
         state = _read_state()
+        jobs = state.get("jobs", [])
+        logger.info(f"🔍 Recherche dans {len(jobs)} jobs...")
         # Parcourir du plus récent au plus ancien
-        for job in reversed(state.get("jobs", [])):
+        for job in reversed(jobs):
             status = job.get("status", "")
             if status not in FAILED_STATUSES:
                 continue
 
+            job_sig = job.get("signature")
+            job_anchor = job.get("anchor_hash")
+            job_id = job.get("id")
+            logger.debug(f"🔍 Candidat: {job_id} status={status} sig={job_sig} anchor={job_anchor}")
+
             # Vérifier par signature (plus fiable)
-            if signature and job.get("signature") == signature:
+            if signature and job_sig == signature:
+                logger.info(f"✅ Job FAILED trouvé par signature: {job_id}")
                 return job
 
             # Vérifier par anchor_hash si pas de signature
-            if anchor_hash and job.get("anchor_hash") == anchor_hash:
+            if anchor_hash and job_anchor == anchor_hash:
+                logger.info(f"✅ Job FAILED trouvé par anchor_hash: {job_id}")
                 return job
 
+    logger.info(f"❌ Aucun job FAILED trouvé pour cette carte")
     return None
 
 

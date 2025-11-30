@@ -33,13 +33,14 @@ class CheckRequest(BaseModel):
 
 
 class JobCreateRequest(BaseModel):
-    """Requête de création de job."""
+    """Requête de création de job (v10.17.4: ajout delta_mode)."""
     agent_id: str
     drive_mountpoint: str
     project_name: str
     cadreur: str
     camera: str
     shoot_date: str
+    delta_mode: bool = False  # v10.17.4: Mode delta (copier uniquement les nouveaux fichiers)
 
 
 class JobUpdateRequest(BaseModel):
@@ -203,7 +204,7 @@ class CardRegisterV2Request(BaseModel):
 
 
 class CardNotifyAvailableRequest(BaseModel):
-    """Notification de carte disponible (v10.15.4)."""
+    """Notification de carte disponible (v10.15.4, v10.17.4)."""
     agent_id: str
     mountpoint: str
     status: str
@@ -212,7 +213,16 @@ class CardNotifyAvailableRequest(BaseModel):
     total_size: int = 0
     failed_job_id: Optional[str] = None
     failed_job_path: Optional[str] = None
+    failed_job_progress: int = 0  # v10.17.4: Progression du job FAILED
     new_files_count: int = 0
+    existing_files_count: int = 0  # v10.17.4: Fichiers déjà sauvegardés (DELTA)
+    previous_card_id: Optional[str] = None  # v10.17.4: ID du job original (DUPLICATE)
+    # v10.17.4: Métadonnées du job original (DUPLICATE)
+    previous_job_project: Optional[str] = None
+    previous_job_cadreur: Optional[str] = None
+    previous_job_camera: Optional[str] = None
+    previous_job_date: Optional[str] = None
+    previous_job_path: Optional[str] = None
 
 
 class CardNotifyRemovedRequest(BaseModel):

@@ -85,7 +85,8 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
 
     new_job = req.dict()
     new_job["id"] = job_id
-    new_job["status"] = "PENDING"
+    # v10.17.4: Statut initial selon le mode
+    new_job["status"] = "DELTA" if req.delta_mode else "PENDING"
     new_job["progress"] = 0
     new_job["speed"] = "N/A"
     new_job["eta"] = "N/A"
@@ -95,7 +96,8 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
     new_job["destination_path"] = dest_path
 
     add_new_job(new_job)
-    logger.info(f"🆕 Nouveau Job créé : {job_id} -> {dest_path}")
+    mode_info = " (mode DELTA)" if req.delta_mode else ""
+    logger.info(f"🆕 Nouveau Job créé{mode_info} : {job_id} -> {dest_path}")
 
     # Log dans l'historique d'activité
     source = "pwa" if req.agent_id and req.agent_id.startswith("pwa_") else "agent_macos"

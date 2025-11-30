@@ -377,16 +377,24 @@ def get_card_by_anchor(anchor_hash: str) -> Optional[Dict]:
     de la carte et permet d'identifier une carte même si son
     contenu a changé (nouveaux fichiers ajoutés).
 
+    v10.17.4: Retourne la carte avec le plus de fichiers si plusieurs cartes
+    ont le même anchor_hash (cas où on ajoute des fichiers sur une carte).
+    Cela permet de détecter un DUPLICATE plutôt qu'un DELTA incorrect.
+
     Args:
         anchor_hash: Hash d'ancrage de la carte
 
     Returns:
-        Métadonnées de la carte ou None si non trouvée
+        Métadonnées de la carte avec le plus de fichiers, ou None si non trouvée
     """
     try:
         conn = _get_db_connection()
+        # v10.17.4: Ordonner par nombre de fichiers décroissant pour retourner
+        # la carte la plus "complète" (celle avec le plus de fichiers ajoutés)
         cursor = conn.execute("""
             SELECT * FROM cards WHERE anchor_hash = ?
+            ORDER BY total_files DESC, created_at DESC
+            LIMIT 1
         """, (anchor_hash,))
 
         row = cursor.fetchone()
