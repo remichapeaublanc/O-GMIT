@@ -152,14 +152,33 @@
             content: "🔒 ";
         }
 
-        /* Info serveur (discret, en bas de la carte) */
+        /* Info serveur (en bas de la carte, avec couleur selon état) */
         .server-info {
             margin-top: 16px;
-            padding-top: 12px;
-            border-top: 1px solid var(--border);
-            font-size: 0.75rem;
-            color: var(--text-muted);
+            padding: 10px 12px;
+            border-radius: 8px;
+            font-size: 0.8rem;
             text-align: center;
+        }
+
+        .server-info.success {
+            background: rgba(16, 185, 129, 0.1);
+            border: 1px solid var(--success);
+            color: var(--success);
+        }
+
+        .server-info.success::before {
+            content: "✓ ";
+        }
+
+        .server-info.error {
+            background: rgba(239, 68, 68, 0.1);
+            border: 1px solid var(--error);
+            color: var(--error);
+        }
+
+        .server-info.error::before {
+            content: "✗ ";
         }
 
         /* Buttons */

@@ -228,14 +228,17 @@
             const detectedUrl = detectServerUrl();
             console.log('URL detectee:', detectedUrl);
 
+            const serverInfo = document.getElementById('autoDetectInfo');
+
             try {
                 // Tester si le serveur repond
                 const response = await fetch(`${detectedUrl}/`, { timeout: 3000 });
                 if (response.ok) {
                     // Serveur detecte avec succes
                     document.getElementById('serverUrl').value = detectedUrl;
-                    document.getElementById('autoDetectInfo').style.display = 'block';
-                    document.getElementById('autoDetectInfo').textContent = `Serveur detecte: ${detectedUrl}`;
+                    serverInfo.style.display = 'block';
+                    serverInfo.className = 'server-info success';
+                    serverInfo.textContent = `Serveur detecte: ${detectedUrl}`;
 
                     // Charger la config client
                     await loadClientConfig(detectedUrl);
@@ -245,9 +248,12 @@
                 console.warn('Auto-detection echouee:', error);
             }
 
-            // 2. Si auto-detection echoue, afficher les champs manuels
+            // 2. Si auto-detection echoue, afficher les champs manuels et message erreur
             document.getElementById('advancedFields').style.display = 'block';
             document.getElementById('serverUrl').disabled = false;
+            serverInfo.style.display = 'block';
+            serverInfo.className = 'server-info error';
+            serverInfo.textContent = `Serveur non trouve: ${detectedUrl}`;
             return false;
         }
 
