@@ -30,23 +30,25 @@ ssh nas-ogmit
 
 ### Accès Docker (v10.17.8)
 
-Claude Code a un accès **complet** aux commandes Docker via sudo sans mot de passe :
+Claude Code a un accès **complet** aux commandes Docker via sudo sans mot de passe.
+
+**IMPORTANT :** Utiliser le chemin complet `/usr/local/bin/docker` :
 
 ```bash
 # Voir les containers
-ssh nas-ogmit "sudo docker ps"
+ssh nas-ogmit "sudo /usr/local/bin/docker ps"
 
 # Logs API (dernières 50 lignes)
-ssh nas-ogmit "sudo docker logs ogmit-api-server --tail 50"
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-api-server --tail 50"
 
-# Logs en temps réel
-ssh nas-ogmit "sudo docker logs ogmit-api-server -f"
+# Logs en temps réel (Ctrl+C pour arrêter)
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-api-server -f"
 
 # Redémarrer un container
-ssh nas-ogmit "sudo docker restart ogmit-api-server"
+ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-api-server"
 
 # Redémarrer tous les services O-GMIT
-ssh nas-ogmit "sudo docker restart ogmit-api-server ogmit-ui-server ogmit-pwa-server"
+ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-api-server ogmit-ui-server ogmit-pwa-server"
 ```
 
 ### Token API Admin
@@ -67,9 +69,9 @@ curl -H "X-API-Token: $API_TOKEN" http://192.168.1.200:9000/api/admin/logs?lines
 | **tasks.json** | SMB | `cat /Volumes/O-GMIT_Server/data/tasks.json` |
 | **api.log** | SSH | `ssh nas-ogmit "cat /volume1/O-GMIT_Server/data/api.log"` |
 | **SQLite** | SSH | `ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/data/files_index.db 'SELECT...'"` |
-| **Docker ps** | SSH+sudo | `ssh nas-ogmit "sudo docker ps"` |
-| **Docker logs** | SSH+sudo | `ssh nas-ogmit "sudo docker logs ogmit-api-server --tail 50"` |
-| **Docker restart** | SSH+sudo | `ssh nas-ogmit "sudo docker restart ogmit-api-server"` |
+| **Docker ps** | SSH+sudo | `ssh nas-ogmit "sudo /usr/local/bin/docker ps"` |
+| **Docker logs** | SSH+sudo | `ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-api-server --tail 50"` |
+| **Docker restart** | SSH+sudo | `ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-api-server"` |
 | **API logs** | curl | `curl -H "X-API-Token: ..." http://192.168.1.200:9000/api/admin/logs` |
 | **API state** | curl | `curl -H "X-API-Token: ..." http://192.168.1.200:9000/api/state` |
 | **Fichiers transférés** | SSH | `ssh nas-ogmit "ls /volume1/O-GMIT_Data/..."` |
@@ -89,7 +91,7 @@ ssh nas-ogmit "tail -50 /volume1/O-GMIT_Server/data/api.log"
 curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" "http://192.168.1.200:9000/api/admin/logs?lines=50"
 
 # 3. Logs Docker (si besoin de plus de détails)
-ssh nas-ogmit "sudo docker logs ogmit-api-server --tail 50"
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-api-server --tail 50"
 
 # 4. Base SQLite
 ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/data/files_index.db 'SELECT COUNT(*) FROM files;'"
@@ -471,10 +473,10 @@ ls /Volumes/O-GMIT_Server/
 ssh nas-ogmit "tail -100 /volume1/O-GMIT_Server/data/api.log"
 
 # Voir les logs Docker (plus complet)
-ssh nas-ogmit "sudo docker logs ogmit-api-server --tail 100"
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-api-server --tail 100"
 
 # Voir les logs en temps réel
-ssh nas-ogmit "sudo docker logs ogmit-api-server -f"
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-api-server -f"
 
 # Vérifier l'état des jobs
 cat /Volumes/O-GMIT_Server/data/tasks.json | python3 -m json.tool
@@ -483,7 +485,7 @@ cat /Volumes/O-GMIT_Server/data/tasks.json | python3 -m json.tool
 ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/data/files_index.db 'SELECT COUNT(*) FROM files;'"
 
 # Vérifier les containers Docker
-ssh nas-ogmit "sudo docker ps"
+ssh nas-ogmit "sudo /usr/local/bin/docker ps"
 
 # Logs API via endpoint (avec filtres)
 curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" "http://192.168.1.200:9000/api/admin/logs?lines=50"
@@ -506,13 +508,13 @@ rsync -av --delete /Volumes/O-GMIT_Server/ui/ /Users/example/Documents/O-GMIT_Ma
 
 ```bash
 # Redémarrer l'API seulement
-ssh nas-ogmit "sudo docker restart ogmit-api-server"
+ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-api-server"
 
 # Redémarrer tous les services O-GMIT
-ssh nas-ogmit "sudo docker restart ogmit-api-server ogmit-ui-server ogmit-pwa-server"
+ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-api-server ogmit-ui-server ogmit-pwa-server"
 
 # Voir l'état de santé des containers
-ssh nas-ogmit "sudo docker ps --format 'table {{.Names}}\t{{.Status}}'"
+ssh nas-ogmit "sudo /usr/local/bin/docker ps --format 'table {{.Names}}\t{{.Status}}'"
 ```
 
 ### Git
