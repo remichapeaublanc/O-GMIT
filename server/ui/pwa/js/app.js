@@ -793,16 +793,13 @@
 
         function updateConfigSummary() {
             // SEC-03: Utiliser escapeHtml pour prevenir les injections XSS
-            // v10.17.13: Résumé simplifié sur une ligne
             const cadreur = escapeHtml(config.cadreur || '?');
             const camera = escapeHtml(config.camera || '?');
             const date = escapeHtml(config.shootDate || '?');
-            const modeIcon = config.importMode === 'folder' ? '📁' : '📄';
+            const modeIcon = config.importMode === 'folder' ? '💾' : '📄';
             const modeText = config.importMode === 'folder' ? 'Carte' : 'Fichiers';
             document.getElementById('configSummary').innerHTML = `
-                <span style="color: var(--text-muted);">${modeIcon}</span>
-                <strong>${cadreur}</strong> · ${camera} · ${date}
-                <span style="color: var(--text-muted); font-size: 0.8em; margin-left: 8px;">(${modeText})</span>
+                👤 <strong>${cadreur}</strong> · 📷 ${camera} · 📅 ${date} · ${modeIcon} ${modeText}
             `;
         }
 

@@ -596,10 +596,11 @@ def complete_file(
         hash_start = time.time()
 
         # Cas spécial: petits fichiers (< 50 Mo) - pas de hash, juste taille
-        if expected_hash == "skipped_small_file":
+        # v10.17.15: Accepter aussi "small_XXX" (format PWA v10.17.12+)
+        if expected_hash == "skipped_small_file" or expected_hash.startswith("small_"):
             # Pour les petits fichiers, on fait confiance à la taille (+ mtime côté client)
             # C'est intentionnel: ces fichiers sont peu importants et le hash complet serait trop lent
-            computed_hash = "skipped_small_file"
+            computed_hash = expected_hash  # Retourner le même pour cohérence
             hash_mode = "size_only"
             hash_match = True  # Pas de hash à comparer
         else:
