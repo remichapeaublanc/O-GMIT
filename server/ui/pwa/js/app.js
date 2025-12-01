@@ -1,5 +1,5 @@
         // O-GMIT PWA Uploader - Client JavaScript
-        // Version 10.17.14 - Double mode import (Carte complète / Fichiers)
+        // Version 10.17.15 - UX mobile: alertes modales, accents, interface compacte
         // ============================================================
 
         // Configuration
@@ -232,29 +232,29 @@
             const serverInfo = document.getElementById('autoDetectInfo');
 
             try {
-                // Tester si le serveur repond
+                // Tester si le serveur répond
                 const response = await fetch(`${detectedUrl}/`, { timeout: 3000 });
                 if (response.ok) {
-                    // Serveur detecte avec succes
+                    // Serveur détecté avec succès
                     document.getElementById('serverUrl').value = detectedUrl;
                     serverInfo.style.display = 'block';
                     serverInfo.className = 'server-info success';
-                    serverInfo.textContent = `Serveur detecte: ${detectedUrl}`;
+                    serverInfo.textContent = `Serveur détecté: ${detectedUrl}`;
 
                     // Charger la config client
                     await loadClientConfig(detectedUrl);
                     return true;
                 }
             } catch (error) {
-                console.warn('Auto-detection echouee:', error);
+                console.warn('Auto-détection échouée:', error);
             }
 
-            // 2. Si auto-detection echoue, afficher les champs manuels et message erreur
+            // 2. Si auto-détection échoue, afficher les champs manuels et message erreur
             document.getElementById('advancedFields').style.display = 'block';
             document.getElementById('serverUrl').disabled = false;
             serverInfo.style.display = 'block';
             serverInfo.className = 'server-info error';
-            serverInfo.textContent = `Serveur non trouve: ${detectedUrl}`;
+            serverInfo.textContent = `Serveur non trouvé: ${detectedUrl}`;
             return false;
         }
 
@@ -323,10 +323,10 @@
 
                 if (response.ok) {
                     configLists = await response.json();
-                    console.log('Listes chargees:', configLists);
+                    console.log('Listes chargées:', configLists);
                     populateSelects();
                     updateDateConstraints();
-                    showStatus('Listes mises a jour', 'success');
+                    showStatus('Listes mises à jour', 'success', 1500);
                 } else {
                     console.warn('Erreur chargement listes:', response.status);
                     populateSelectsWithDefaults();
@@ -565,10 +565,10 @@
         // Variable pour tracker le timeout en cours
         let statusTimeoutId = null;
 
-        function showStatus(message, type = 'success') {
+        function showStatus(message, type = 'success', duration = null) {
             const el = document.getElementById('statusMessage');
 
-            // Annuler tout timeout precedent pour eviter qu'il masque le nouveau message
+            // Annuler tout timeout précédent pour éviter qu'il masque le nouveau message
             if (statusTimeoutId) {
                 clearTimeout(statusTimeoutId);
                 statusTimeoutId = null;
@@ -577,17 +577,18 @@
             el.textContent = message;
             el.className = `status-message visible ${type}`;
 
-            // Les erreurs restent visibles jusqu'a action utilisateur
-            // Les succes et warnings disparaissent apres 5-10 secondes
+            // Les erreurs restent visibles jusqu'à action utilisateur
+            // Les succès et warnings disparaissent après quelques secondes
             if (type === 'error') {
-                // Erreur: reste visible indefiniment
+                // Erreur: reste visible indéfiniment
                 // L'utilisateur doit cliquer pour fermer ou l'action suivante la remplacera
                 el.style.cursor = 'pointer';
                 el.onclick = () => el.classList.remove('visible');
             } else {
                 el.style.cursor = 'default';
                 el.onclick = null;
-                const delay = type === 'warning' ? 8000 : 5000;
+                // Durée par défaut: 8s pour warning, 3s pour success, ou durée personnalisée
+                const delay = duration ?? (type === 'warning' ? 8000 : 3000);
                 statusTimeoutId = setTimeout(() => {
                     el.classList.remove('visible');
                     statusTimeoutId = null;
@@ -629,7 +630,7 @@
         }
 
         function clearSavedToken() {
-            if (confirm('Voulez-vous oublier le token sauvegarde et vous deconnecter?')) {
+            if (confirm('Voulez-vous oublier le token sauvegardé et vous déconnecter?')) {
                 try {
                     // SEC-02: Supprimer le token de sessionStorage
                     sessionStorage.removeItem('ogmit_token');
@@ -637,7 +638,7 @@
                     // Vider le champ token
                     document.getElementById('apiToken').value = '';
 
-                    showStatus('Token oublie - Vous etes deconnecte', 'success');
+                    showStatus('Token oublié - Vous êtes déconnecté', 'success');
                 } catch (e) {
                     console.warn('Erreur suppression token:', e);
                 }
@@ -673,29 +674,29 @@
             config.shootDate = document.getElementById('shootDate').value;
             config.importMode = importMode;
 
-            // Validation
+            // Validation avec alertes modales (visibles sur mobile)
             if (!config.serverUrl) {
-                showStatus('Veuillez entrer l\'URL du serveur', 'error');
+                await showAlert('Veuillez entrer l\'URL du serveur');
                 return;
             }
             if (!config.apiToken) {
-                showStatus('Veuillez entrer votre token API', 'error');
+                await showAlert('Veuillez entrer votre token API', '🔑');
                 return;
             }
             if (!config.projectName) {
-                showStatus('Veuillez entrer le nom du projet', 'error');
+                await showAlert('Veuillez entrer le nom du projet');
                 return;
             }
             if (!config.cadreur) {
-                showStatus('Veuillez selectionner ou entrer un cadreur', 'error');
+                await showAlert('Veuillez sélectionner ou entrer un cadreur');
                 return;
             }
             if (!config.camera) {
-                showStatus('Veuillez selectionner ou entrer une camera', 'error');
+                await showAlert('Veuillez sélectionner ou entrer une caméra');
                 return;
             }
             if (!validateDate()) {
-                showStatus('Veuillez selectionner une date valide', 'error');
+                await showAlert('Veuillez sélectionner une date valide');
                 return;
             }
 
@@ -738,7 +739,7 @@
 
             } catch (error) {
                 if (error.name === 'AbortError') {
-                    showStatus('Timeout: Le serveur ne repond pas (10s)', 'error');
+                    showStatus('Timeout: Le serveur ne répond pas (10s)', 'error');
                 } else {
                     showStatus(`Erreur de connexion: ${error.message}`, 'error');
                 }
@@ -927,7 +928,7 @@
             });
 
             if (validFiles.length === 0) {
-                showStatus('Aucun fichier valide trouve', 'warning');
+                showStatus('Aucun fichier valide trouvé', 'warning');
                 return;
             }
 
@@ -975,7 +976,7 @@
             // Reset les inputs file pour permettre de re-selectionner
             document.getElementById('folderInput').value = '';
             document.getElementById('filesInput').value = '';
-            showStatus('Liste des fichiers videe', 'success');
+            showStatus('Liste des fichiers vidée', 'success');
         }
 
         function updateFileListButtons() {
@@ -1035,7 +1036,7 @@
 
             // PWA-M02: Protection contre les uploads multiples simultanes
             if (uploadState.isUploading) {
-                showStatus('Un upload est deja en cours', 'error');
+                showStatus('Un upload est déjà en cours', 'error');
                 return;
             }
             uploadState.isUploading = true;
@@ -1580,6 +1581,16 @@
         function hideDecisionModal() {
             document.getElementById('decisionModal').style.display = 'none';
             modalResolver = null;
+        }
+
+        // Affiche une alerte modale simple (pour erreurs de validation)
+        function showAlert(message, icon = '⚠️') {
+            return showDecisionModal({
+                icon: icon,
+                title: 'Attention',
+                message: message,
+                buttons: [{ label: 'OK', value: 'ok', primary: true }]
+            });
         }
 
         async function handleCardIdentification(result, quickManifest) {
