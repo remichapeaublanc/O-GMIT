@@ -677,11 +677,38 @@ Error: unable to open database file (14)
 
 ## DOCUMENTS DE RÉFÉRENCE
 
-- `docs/audits/SUIVI_PROBLEMES_AUDIT.md` - Suivi consolidé tous audits (v10.10 → v10.17.12)
-- `docs/TESTS_v10.17.12.md` - Plan de tests complet avec statut
-- `docs/ROADMAP_FONCTIONNALITES.md` - Fonctionnalités à développer et terminées
-- `docs/GUIDE_REFACTORING.md` - État du refactoring API/Dashboard/PWA
-- `docs/ARCHITECTURE_FICHIERS.md` - Structure des fichiers du projet
+### Structure docs/
+```
+docs/
+├── architecture/     # Documentation technique
+│   ├── ARCHITECTURE_FICHIERS.md
+│   ├── ARCHITECTURE_GLOBALE_O-GMIT.md
+│   └── ARCHITECTURE_GLOBALE_O-GMIT.html
+├── audits/           # Rapports d'audit
+│   ├── SUIVI_PROBLEMES_AUDIT.md      # Consolidé v10.10 → v10.17.12
+│   ├── AUDIT_COMPLET_v10.17.5.md
+│   ├── AUDIT_AGENTS_v10.17.1.md
+│   ├── AUDIT_AGENTS_v10.16.md
+│   └── AUDIT_STRUCTURE_v10.17.md
+├── guides/           # Guides utilisateur
+│   ├── GUIDE_BETA_TESTEURS.md
+│   ├── GUIDE_REFACTORING.md
+│   └── GUIDE_TAILSCALE.md
+├── planning/         # Roadmap et estimations
+│   ├── ROADMAP_FONCTIONNALITES.md
+│   └── ESTIMATION_CHARGE_PRODUCTION.md
+└── tests/            # Plans et résultats de tests
+    ├── TESTS_v10.17.12.md
+    ├── TESTS_ETA_2025-12-01.md
+    └── MATRICE_SCENARIOS_AGENTS.md
+```
+
+### Documents clés
+- `docs/audits/SUIVI_PROBLEMES_AUDIT.md` - Suivi consolidé tous audits
+- `docs/tests/TESTS_v10.17.12.md` - Plan de tests complet avec statut
+- `docs/planning/ROADMAP_FONCTIONNALITES.md` - Fonctionnalités à développer
+- `docs/guides/GUIDE_REFACTORING.md` - État du refactoring
+- `docs/architecture/ARCHITECTURE_FICHIERS.md` - Structure des fichiers
 
 ---
 
