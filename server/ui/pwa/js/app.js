@@ -2104,27 +2104,27 @@
             // Show completion
             showSection('completeSection');
             document.getElementById('completeSummary').textContent =
-                `${finalStats.filesCount} fichiers (${formatBytes(finalStats.totalBytes)}) transferes vers ${finalStats.finalPath}`;
+                `${finalStats.filesCount} fichiers (${formatBytes(finalStats.totalBytes)}) transférés vers ${finalStats.finalPath}`;
 
-            // Notification navigateur si autorise (avec fallback pour mobile)
+            // Notification navigateur si autorisé (avec fallback pour mobile)
             if ('Notification' in window && Notification.permission === 'granted') {
                 try {
                     // Essayer d'abord via ServiceWorker (requis sur mobile)
                     if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
                         navigator.serviceWorker.ready.then(registration => {
-                            registration.showNotification('O-GMIT Upload Termine', {
-                                body: `${finalStats.filesCount} fichiers transferes avec succes`,
+                            registration.showNotification('O-GMIT - Transfert terminé ✅', {
+                                body: `${finalStats.filesCount} fichiers vérifiés sans corruption`,
                                 icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🎬</text></svg>'
                             });
                         });
                     } else {
                         // Fallback desktop
-                        new Notification('O-GMIT Upload Termine', {
-                            body: `${finalStats.filesCount} fichiers transferes avec succes`
+                        new Notification('O-GMIT - Transfert terminé ✅', {
+                            body: `${finalStats.filesCount} fichiers vérifiés sans corruption`
                         });
                     }
                 } catch (e) {
-                    // Notification non supportee sur cette plateforme, ignorer silencieusement
+                    // Notification non supportée sur cette plateforme, ignorer silencieusement
                     console.log('Notification non disponible:', e.message);
                 }
             }
