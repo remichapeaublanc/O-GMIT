@@ -1,9 +1,15 @@
 """
-O-GMIT Orchestrator API v10.17
+O-GMIT Orchestrator API v10.17.8
 Point d'entrée principal - Architecture modulaire avec routes séparées
+
+v10.17.8: Ajout logging fichier (RotatingFileHandler)
+- Logs écrits dans /app/data/api.log
+- Rotation automatique (5 Mo max, 3 backups)
+- Accessible via SSH ou endpoint API
 """
 import os
 import logging
+from logging.handlers import RotatingFileHandler
 import threading
 
 from fastapi import FastAPI
@@ -26,12 +32,38 @@ from upload import cleanup_old_uploads
 # v10.17.1: Import du module d'indexation SQLite pour détection doublons
 import files_index
 
-# --- CONFIGURATION ---
+# --- CONFIGURATION LOGGING ---
 log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
-logging.basicConfig(
-    level=log_level,
-    format='%(asctime)s - [API] - %(name)s - %(levelname)s - %(message)s'
-)
+DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
+LOG_FILE = os.path.join(DATA_DIR, "api.log")
+
+# Format des logs
+log_format = '%(asctime)s - [API] - %(name)s - %(levelname)s - %(message)s'
+formatter = logging.Formatter(log_format)
+
+# Configuration du logger racine
+root_logger = logging.getLogger()
+root_logger.setLevel(log_level)
+
+# Handler Console (stdout pour Docker)
+console_handler = logging.StreamHandler()
+console_handler.setFormatter(formatter)
+root_logger.addHandler(console_handler)
+
+# Handler Fichier (RotatingFileHandler)
+# 5 Mo max par fichier, garde 3 archives (api.log, api.log.1, api.log.2, api.log.3)
+try:
+    file_handler = RotatingFileHandler(
+        LOG_FILE,
+        maxBytes=5 * 1024 * 1024,  # 5 Mo
+        backupCount=3,
+        encoding='utf-8'
+    )
+    file_handler.setFormatter(formatter)
+    root_logger.addHandler(file_handler)
+except Exception as e:
+    print(f"⚠️ Impossible de créer le fichier de log {LOG_FILE}: {e}")
+
 logger = logging.getLogger(__name__)
 
 # Chemin de montage NAS
@@ -116,4 +148,5 @@ try:
 except Exception as e:
     logger.warning(f"⚠️ Initialisation index SQLite: {e}")
 
-logger.info("🚀 O-GMIT API v10.17.1 démarrée (architecture modulaire + SQLite index)")
+logger.info(f"🚀 O-GMIT API v10.17.8 démarrée")
+logger.info(f"📝 Logs fichier: {LOG_FILE}")

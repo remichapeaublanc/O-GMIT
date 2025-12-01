@@ -26,25 +26,73 @@ L'utilisateur (Rémi) autorise Claude Code à :
 ssh nas-ogmit
 
 # Équivalent à: ssh -i ~/.ssh/id_ogmit -p 2222 remi@192.168.1.200
-
-# Note: Pas d'accès SUDO ni Docker sur le NAS
-# Mais on peut lire les fichiers de données directement
 ```
+
+### Accès Docker (v10.17.8)
+
+Claude Code a un accès **complet** aux commandes Docker via sudo sans mot de passe :
+
+```bash
+# Voir les containers
+ssh nas-ogmit "sudo docker ps"
+
+# Logs API (dernières 50 lignes)
+ssh nas-ogmit "sudo docker logs ogmit-api-server --tail 50"
+
+# Logs en temps réel
+ssh nas-ogmit "sudo docker logs ogmit-api-server -f"
+
+# Redémarrer un container
+ssh nas-ogmit "sudo docker restart ogmit-api-server"
+
+# Redémarrer tous les services O-GMIT
+ssh nas-ogmit "sudo docker restart ogmit-api-server ogmit-ui-server ogmit-pwa-server"
+```
+
+### Token API Admin
+
+```bash
+# Token admin pour les requêtes API authentifiées
+API_TOKEN="demo_admin_xxxxxxxxxxxxxxxx"
+
+# Exemple d'utilisation
+curl -H "X-API-Token: $API_TOKEN" http://192.168.1.200:9000/api/admin/logs?lines=50
+```
+
+### Accès complets disponibles pour Claude Code
+
+| Ressource | Méthode | Commande |
+|-----------|---------|----------|
+| **Code serveur** | SMB | `cat /Volumes/O-GMIT_Server/api/src/main.py` |
+| **tasks.json** | SMB | `cat /Volumes/O-GMIT_Server/data/tasks.json` |
+| **api.log** | SSH | `ssh nas-ogmit "cat /volume1/O-GMIT_Server/data/api.log"` |
+| **SQLite** | SSH | `ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/data/files_index.db 'SELECT...'"` |
+| **Docker ps** | SSH+sudo | `ssh nas-ogmit "sudo docker ps"` |
+| **Docker logs** | SSH+sudo | `ssh nas-ogmit "sudo docker logs ogmit-api-server --tail 50"` |
+| **Docker restart** | SSH+sudo | `ssh nas-ogmit "sudo docker restart ogmit-api-server"` |
+| **API logs** | curl | `curl -H "X-API-Token: ..." http://192.168.1.200:9000/api/admin/logs` |
+| **API state** | curl | `curl -H "X-API-Token: ..." http://192.168.1.200:9000/api/state` |
+| **Fichiers transférés** | SSH | `ssh nas-ogmit "ls /volume1/O-GMIT_Data/..."` |
+| **tokens.yaml** | SSH | `ssh nas-ogmit "cat /volume1/O-GMIT_Server/api/tokens.yaml"` |
 
 ### Vérification des résultats de tests (RECOMMANDÉ)
 
 Après chaque test, Claude Code **doit** vérifier :
 
 ```bash
-# Méthode 1: Via le montage SMB (plus rapide)
+# 1. État des jobs
 cat /Volumes/O-GMIT_Server/data/tasks.json | python3 -m json.tool
-sqlite3 /Volumes/O-GMIT_Server/data/files_index.db "SELECT COUNT(*) FROM files;"
 
-# Méthode 2: Via SSH (si SMB non monté)
-ssh nas-ogmit "cat /volume1/O-GMIT_Server/data/tasks.json"
+# 2. Logs API (via fichier ou endpoint)
+ssh nas-ogmit "tail -50 /volume1/O-GMIT_Server/data/api.log"
+# ou
+curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" "http://192.168.1.200:9000/api/admin/logs?lines=50"
 
-# Note: L'utilisateur remi n'a pas accès aux commandes Docker via SSH
-# Les logs Docker doivent être consultés via l'interface DSM du Synology
+# 3. Logs Docker (si besoin de plus de détails)
+ssh nas-ogmit "sudo docker logs ogmit-api-server --tail 50"
+
+# 4. Base SQLite
+ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/data/files_index.db 'SELECT COUNT(*) FROM files;'"
 ```
 
 ---
@@ -419,20 +467,28 @@ pyyaml>=6.0
 # Vérifier que le NAS est monté
 ls /Volumes/O-GMIT_Server/
 
-# Voir les logs API (via SSH)
-ssh -p 2222 remi@192.168.1.200 "docker logs ogmit-api --tail 100"
+# Voir les logs API (fichier rotatif)
+ssh nas-ogmit "tail -100 /volume1/O-GMIT_Server/data/api.log"
+
+# Voir les logs Docker (plus complet)
+ssh nas-ogmit "sudo docker logs ogmit-api-server --tail 100"
 
 # Voir les logs en temps réel
-ssh -p 2222 remi@192.168.1.200 "docker logs ogmit-api -f"
+ssh nas-ogmit "sudo docker logs ogmit-api-server -f"
 
 # Vérifier l'état des jobs
 cat /Volumes/O-GMIT_Server/data/tasks.json | python3 -m json.tool
 
-# Compter les fichiers indexés
-sqlite3 /Volumes/O-GMIT_Server/data/files_index.db "SELECT COUNT(*) FROM files;"
+# Compter les fichiers indexés (via SSH car SQLite incompatible SMB)
+ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/data/files_index.db 'SELECT COUNT(*) FROM files;'"
 
 # Vérifier les containers Docker
-ssh -p 2222 remi@192.168.1.200 "docker ps"
+ssh nas-ogmit "sudo docker ps"
+
+# Logs API via endpoint (avec filtres)
+curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" "http://192.168.1.200:9000/api/admin/logs?lines=50"
+curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" "http://192.168.1.200:9000/api/admin/logs?level=ERROR"
+curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" "http://192.168.1.200:9000/api/admin/logs?search=DELTA"
 ```
 
 ### Développement
@@ -442,17 +498,21 @@ ssh -p 2222 remi@192.168.1.200 "docker ps"
 diff -rq /Volumes/O-GMIT_Server/api/src/ /Users/example/Documents/O-GMIT_Master/server/api/src/
 
 # Synchroniser NAS → Local (APRÈS modifications sur NAS)
-rsync -av --delete /Volumes/O-GMIT_Server/ /Users/example/Documents/O-GMIT_Master/server/
+rsync -av --delete /Volumes/O-GMIT_Server/api/ /Users/example/Documents/O-GMIT_Master/server/api/
+rsync -av --delete /Volumes/O-GMIT_Server/ui/ /Users/example/Documents/O-GMIT_Master/server/ui/
 ```
 
 ### Docker (via SSH)
 
 ```bash
-# Redémarrer l'API
-ssh -p 2222 remi@192.168.1.200 "cd /volume1/docker/O-GMIT_Server && docker-compose restart api"
+# Redémarrer l'API seulement
+ssh nas-ogmit "sudo docker restart ogmit-api-server"
 
-# Restart complet
-ssh -p 2222 remi@192.168.1.200 "cd /volume1/docker/O-GMIT_Server && docker-compose down && docker-compose up -d"
+# Redémarrer tous les services O-GMIT
+ssh nas-ogmit "sudo docker restart ogmit-api-server ogmit-ui-server ogmit-pwa-server"
+
+# Voir l'état de santé des containers
+ssh nas-ogmit "sudo docker ps --format 'table {{.Names}}\t{{.Status}}'"
 ```
 
 ### Git
@@ -521,6 +581,7 @@ Error: unable to open database file (14)
 
 | Date | Version | Travail effectué |
 |------|---------|------------------|
+| 2025-12-01 | v10.17.8 | Logging fichier (api.log), endpoint /api/admin/logs, accès Docker sudo, documentation complète accès Claude |
 | 2025-12-01 | v10.17.8 | Nettoyage logs DEBUG, cache cartes persistant, documentation SQLite/SMB |
 | 2025-12-01 | v10.17.7 | Correction bug project_name='Unknown', tests DELTA réussis |
 | 2025-11-30 | v10.17.5 | Audit complet, corrections SQL, filtre projet DELTA, documentation |

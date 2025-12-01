@@ -1,11 +1,14 @@
 """
-Routes Admin - O-GMIT API v10.17
-Endpoints d'administration (backup, nettoyage, tokens)
-"""
-import logging
-from typing import Dict
+Routes Admin - O-GMIT API v10.17.8
+Endpoints d'administration (backup, nettoyage, tokens, logs)
 
-from fastapi import APIRouter, Depends, HTTPException, status
+v10.17.8: Ajout endpoint /api/admin/logs pour lecture des logs API
+"""
+import os
+import logging
+from typing import Dict, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 
 from auth import verify_token, reload_tokens, check_permission
 from state import (
@@ -96,3 +99,126 @@ def api_reload_tokens(token_info: Dict = Depends(verify_token)):
         "status": "success",
         "message": "Tokens rechargés avec succès"
     }
+
+
+# ============================================================
+# ENDPOINT LOGS (v10.17.8)
+# ============================================================
+
+DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
+LOG_FILE = os.path.join(DATA_DIR, "api.log")
+
+
+@router.get("/logs")
+def api_get_logs(
+    lines: int = Query(default=100, ge=1, le=1000, description="Nombre de lignes à retourner"),
+    level: Optional[str] = Query(default=None, description="Filtrer par niveau (INFO, WARNING, ERROR)"),
+    search: Optional[str] = Query(default=None, description="Rechercher dans les logs"),
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    v10.17.8: Retourne les dernières lignes du fichier de logs API.
+
+    - lines: Nombre de lignes (défaut 100, max 1000)
+    - level: Filtrer par niveau (INFO, WARNING, ERROR, DEBUG)
+    - search: Rechercher une chaîne dans les logs
+
+    Requires: Permission can_view_debug (admin)
+    """
+    if not check_permission(token_info, "can_view_debug"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission requise: can_view_debug"
+        )
+
+    if not os.path.exists(LOG_FILE):
+        return {
+            "status": "ok",
+            "lines": [],
+            "total_lines": 0,
+            "message": "Fichier de logs non encore créé"
+        }
+
+    try:
+        # Lire le fichier de logs
+        with open(LOG_FILE, "r", encoding="utf-8") as f:
+            all_lines = f.readlines()
+
+        # Filtrer par niveau si demandé
+        if level:
+            level_upper = level.upper()
+            all_lines = [l for l in all_lines if f" - {level_upper} - " in l]
+
+        # Filtrer par recherche si demandé
+        if search:
+            search_lower = search.lower()
+            all_lines = [l for l in all_lines if search_lower in l.lower()]
+
+        # Prendre les N dernières lignes
+        result_lines = all_lines[-lines:]
+
+        return {
+            "status": "ok",
+            "lines": [l.rstrip() for l in result_lines],
+            "total_lines": len(all_lines),
+            "returned_lines": len(result_lines),
+            "log_file": LOG_FILE
+        }
+
+    except Exception as e:
+        logger.error(f"Erreur lecture logs: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erreur lecture fichier logs: {str(e)}"
+        )
+
+
+@router.get("/logs/files")
+def api_list_log_files(token_info: Dict = Depends(verify_token)):
+    """
+    v10.17.8: Liste les fichiers de logs disponibles (avec rotation).
+    """
+    if not check_permission(token_info, "can_view_debug"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission requise: can_view_debug"
+        )
+
+    log_files = []
+    base_name = LOG_FILE
+
+    # Fichier principal
+    if os.path.exists(base_name):
+        log_files.append({
+            "name": os.path.basename(base_name),
+            "path": base_name,
+            "size_bytes": os.path.getsize(base_name),
+            "size_human": _format_size(os.path.getsize(base_name))
+        })
+
+    # Fichiers de rotation (.1, .2, .3)
+    for i in range(1, 4):
+        rotated = f"{base_name}.{i}"
+        if os.path.exists(rotated):
+            log_files.append({
+                "name": os.path.basename(rotated),
+                "path": rotated,
+                "size_bytes": os.path.getsize(rotated),
+                "size_human": _format_size(os.path.getsize(rotated))
+            })
+
+    return {
+        "status": "ok",
+        "files": log_files,
+        "total_size_human": _format_size(sum(f["size_bytes"] for f in log_files))
+    }
+
+
+def _format_size(size_bytes: int) -> str:
+    """Formate une taille en bytes en format lisible."""
+    if size_bytes < 1024:
+        return f"{size_bytes} o"
+    elif size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f} Ko"
+    else:
+        return f"{size_bytes / (1024 * 1024):.1f} Mo"
