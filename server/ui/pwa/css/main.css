@@ -152,19 +152,14 @@
             content: "🔒 ";
         }
 
-        /* Info box pour serveur auto-detecte */
-        .auto-detect-info {
-            background: rgba(16, 185, 129, 0.1);
-            border: 1px solid var(--success);
-            border-radius: 8px;
-            padding: 12px;
-            margin-bottom: 16px;
-            font-size: 0.875rem;
-            color: var(--success);
-        }
-
-        .auto-detect-info::before {
-            content: "✓ ";
+        /* Info serveur (discret, en bas de la carte) */
+        .server-info {
+            margin-top: 16px;
+            padding-top: 12px;
+            border-top: 1px solid var(--border);
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            text-align: center;
         }
 
         /* Buttons */
