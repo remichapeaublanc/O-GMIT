@@ -1098,8 +1098,17 @@
                     const userChoice = await handleCardIdentification(identifyResult, quickManifest);
 
                     if (userChoice === 'CANCEL') {
+                        // Réinitialiser l'état visuel de la progression
+                        document.getElementById('progressBar').style.width = '0%';
+                        document.getElementById('progressBar').textContent = '0%';
+                        document.getElementById('progressBar').classList.remove('verifying');
+                        document.getElementById('currentFileName').textContent = '-';
+                        document.getElementById('statFiles').textContent = '0/0';
+                        document.getElementById('statSpeed').textContent = '-- MB/s';
+                        document.getElementById('statEta').textContent = '--:--';
+
                         showSection('uploadSection');
-                        showStatus('Upload annule par l\'utilisateur', 'warning');
+                        showStatus('Upload annulé', 'warning');
                         uploadState.isUploading = false;
                         return;
                     }
