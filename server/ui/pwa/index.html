@@ -25,7 +25,6 @@
     <div class="container">
         <header>
             <h1>O-GMIT Web Upload</h1>
-            <p>Transferez vos rushes en toute securite - Multi-OS, Zero Installation</p>
         </header>
 
         <!-- Status Messages -->
@@ -60,11 +59,8 @@
                     </div>
                 </div>
 
-                <div class="form-group">
-                    <label for="projectName">Projet</label>
-                    <input type="text" id="projectName" placeholder="NOM-DU-PROJET_2025" disabled>
-                    <div class="field-locked">Configuration admin</div>
-                </div>
+                <!-- Projet masqué (géré par config admin) -->
+                <input type="hidden" id="projectName" value="">
 
                 <div class="form-row">
                     <div class="form-group select-with-custom">
@@ -83,17 +79,10 @@
                     </div>
                 </div>
 
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="shootDate">Date de tournage</label>
-                        <input type="date" id="shootDate" onchange="validateDate()">
-                        <div id="dateHint" class="date-hint"></div>
-                    </div>
-                    <div class="form-group" style="display: flex; align-items: flex-end;">
-                        <button class="btn btn-secondary btn-small" onclick="loadConfigLists()" title="Recharger les listes">
-                            🔄 Actualiser
-                        </button>
-                    </div>
+                <div class="form-group">
+                    <label for="shootDate">Date de tournage</label>
+                    <input type="date" id="shootDate" onchange="validateDate()">
+                    <div id="dateHint" class="date-hint"></div>
                 </div>
 
                 <div class="actions">
@@ -103,17 +92,6 @@
                 </div>
             </div>
 
-            <div class="compat-notice">
-                <h3>Navigateurs supportes</h3>
-                <p>Cette application fonctionne sur tous les systemes d'exploitation modernes.</p>
-                <div class="compat-list">
-                    <span class="compat-item">Chrome 80+</span>
-                    <span class="compat-item">Firefox 75+</span>
-                    <span class="compat-item">Safari 14+</span>
-                    <span class="compat-item">Edge 80+</span>
-                    <span class="compat-item">Opera 67+</span>
-                </div>
-            </div>
         </section>
 
         <!-- Step 2: File Selection -->

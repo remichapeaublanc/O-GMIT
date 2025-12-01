@@ -781,23 +781,13 @@
 
         function updateConfigSummary() {
             // SEC-03: Utiliser escapeHtml pour prevenir les injections XSS
+            // v10.17.13: Résumé simplifié sur une ligne
+            const cadreur = escapeHtml(config.cadreur || '?');
+            const camera = escapeHtml(config.camera || '?');
+            const date = escapeHtml(config.shootDate || '?');
             document.getElementById('configSummary').innerHTML = `
-                <div class="summary-item">
-                    <span class="summary-label">Projet</span>
-                    <span>${escapeHtml(config.projectName || '')}</span>
-                </div>
-                <div class="summary-item">
-                    <span class="summary-label">Cadreur</span>
-                    <span>${escapeHtml(config.cadreur || '')}</span>
-                </div>
-                <div class="summary-item">
-                    <span class="summary-label">Camera</span>
-                    <span>${escapeHtml(config.camera || '')}</span>
-                </div>
-                <div class="summary-item">
-                    <span class="summary-label">Date</span>
-                    <span>${escapeHtml(config.shootDate || '')}</span>
-                </div>
+                <span style="color: var(--text-muted);">📋</span>
+                <strong>${cadreur}</strong> · ${camera} · ${date}
             `;
         }
 
@@ -1643,7 +1633,7 @@
                     continue;
                 }
 
-                const quickHash = await computeFileHashQuick(file);
+                const quickHash = await computeFileHashQuick(file, filePath);
                 manifest.push({
                     path: filePath,
                     size: file.size,
@@ -1676,13 +1666,18 @@
             return false;
         }
 
-        async function computeFileHashQuick(file) {
+        async function computeFileHashQuick(file, filePath) {
             // Hash RAPIDE: premier Mo + dernier Mo (pour fichiers > 50 Mo)
             // Compatible avec l'agent macOS _generate_quick_manifest()
+            // v10.17.12: Harmonisation avec macOS - virtual_sig_v2 pour petits fichiers
 
             if (file.size < QUICK_HASH_THRESHOLD) {
-                // Petits fichiers: pas de hash, juste taille+mtime
-                return "skipped_small_file";
+                // v10.17.12: Petits fichiers: signature virtuelle (taille + chemin)
+                // Identique à macOS card_scanner.py virtual_sig_v2
+                const hasher = xxhashInstance.create64();
+                const sigData = `${file.size}_${filePath}`;
+                hasher.update(new TextEncoder().encode(sigData));
+                return `small_${hasher.digest().toString(16)}`;
             }
 
             // Verifier que xxhash est initialise
@@ -2890,4 +2885,4 @@
             }, { once: true });
         }
 
-        console.log('O-GMIT PWA Uploader v10.14.2 initialized');
+        console.log('O-GMIT PWA Uploader v10.17.12 initialized');

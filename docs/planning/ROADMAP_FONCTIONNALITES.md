@@ -123,6 +123,63 @@ config/
 
 ---
 
+### F09 - Double mode d'import PWA (Carte complète / Fichiers)
+**Priorité**: Moyenne
+**Composants**: PWA (index.html, app.js)
+**Demandé le**: 1 décembre 2025
+
+**Description**: Permettre à l'utilisateur de choisir entre deux modes d'import :
+1. **Import Carte complète** : Sélection d'un dossier entier (carte SD, dossier DCIM, etc.)
+2. **Import Fichiers** : Sélection de fichiers individuels (vidéos téléphone, fichiers spécifiques)
+
+**Problème actuel**:
+L'utilisateur qui veut envoyer une seule vidéo de son téléphone est obligé d'envoyer tout le dossier parent (ex: Pellicule complète), ce qui n'est pas souhaitable.
+
+**Interface proposée**:
+
+```
+┌─────────────────────────────────────────┐
+│           Configuration                  │
+│  Token: [••••••••••••]                  │
+│  Cadreur: [REMI ▼]  Caméra: [FX3 ▼]   │
+│  Date: [2025-12-01]                      │
+│                                          │
+│  ┌─────────────────┐ ┌─────────────────┐│
+│  │ 📁 Carte        │ │ 📄 Fichiers     ││
+│  │   complète      │ │   individuels   ││
+│  └─────────────────┘ └─────────────────┘│
+└─────────────────────────────────────────┘
+```
+
+**Mode "Carte complète"** (actuel):
+- `webkitdirectory` pour sélection de dossier
+- Scan de tous les fichiers du dossier
+- Détection DELTA/DUPLICATE basée sur signature dossier
+- Idéal pour : Cartes SD, dossiers DCIM, rushes organisés
+
+**Mode "Fichiers individuels"** (nouveau):
+- `multiple` sans `webkitdirectory`
+- Sélection de fichiers spécifiques uniquement
+- Pas de détection DELTA (fichiers toujours traités comme NEW)
+- Chemin relatif = nom du fichier seul
+- Idéal pour : Vidéos téléphone, fichiers isolés, corrections
+
+**Détails techniques**:
+1. Remplacer le bouton "Continuer" par deux boutons
+2. Variable `importMode: 'folder' | 'files'` dans le state
+3. Modifier l'input file dynamiquement :
+   - Carte: `<input type="file" webkitdirectory>`
+   - Fichiers: `<input type="file" multiple>`
+4. Adapter `prepareFileList()` pour gérer les deux cas
+5. Afficher le mode choisi dans le résumé config
+
+**Impact API**:
+- Aucun changement requis côté API
+- Les fichiers sont envoyés de la même façon
+- Le `relative_path` sera juste le nom du fichier en mode "Fichiers"
+
+---
+
 ## Terminé
 
 ### F01 - Mise à jour dynamique cadreur/caméra ✅
