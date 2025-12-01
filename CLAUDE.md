@@ -1,7 +1,7 @@
 # O-GMIT - Guide Claude Code
 
-**Version actuelle:** v10.17.5
-**Date de mise à jour:** 2025-11-30
+**Version actuelle:** v10.17.8
+**Date de mise à jour:** 2025-12-01
 
 ---
 
@@ -486,12 +486,34 @@ git push
 
 ---
 
-## BUGS CONNUS (v10.17.5)
+## BUGS CONNUS (v10.17.8)
 
-### BUG-001 : Dialog DELTA affiché après création de job
-- **Description:** Le dialog de confirmation DELTA s'affiche DANS le job créé au lieu de la zone d'importation AVANT création
-- **Fichier:** `/Volumes/O-GMIT_Server/ui/src/main.py`
-- **Status:** À investiguer (code semble correct, problème de timing?)
+*Aucun bug critique connu.*
+
+### Bugs corrigés récemment
+
+| Bug | Description | Corrigé en |
+|-----|-------------|------------|
+| BUG-001 | Dialog DELTA s'affichait après création de job | v10.17.5 |
+| project_name='Unknown' | Agent envoyait 'Unknown' au lieu du vrai projet | v10.17.7 |
+
+---
+
+## LIMITATIONS CONNUES
+
+### SQLite inaccessible via SMB
+
+La base de données SQLite (`files_index.db`) ne peut pas être ouverte directement via le montage SMB depuis le Mac :
+```
+sqlite3 /Volumes/O-GMIT_Server/data/files_index.db
+Error: unable to open database file (14)
+```
+
+**Impact :** Aucun bug - limitation technique du protocole SMB avec SQLite.
+
+**Solutions pour consulter les données :**
+1. Via l'API : `curl http://192.168.1.200:9000/api/system/stats`
+2. Via SSH : `ssh nas-ogmit "sqlite3 /volume1/docker/O-GMIT_Server/data/files_index.db 'SELECT COUNT(*) FROM files;'"`
 
 ---
 
@@ -499,6 +521,8 @@ git push
 
 | Date | Version | Travail effectué |
 |------|---------|------------------|
+| 2025-12-01 | v10.17.8 | Nettoyage logs DEBUG, cache cartes persistant, documentation SQLite/SMB |
+| 2025-12-01 | v10.17.7 | Correction bug project_name='Unknown', tests DELTA réussis |
 | 2025-11-30 | v10.17.5 | Audit complet, corrections SQL, filtre projet DELTA, documentation |
 | 2025-11-29 | v10.17.4 | Corrections bugs détection cartes |
 

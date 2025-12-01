@@ -1,6 +1,10 @@
 """
-Routes Cards - O-GMIT API v10.17.1
+Routes Cards - O-GMIT API v10.17.8
 Registre des cartes pour détection de doublons
+
+v10.17.8: Cache _available_cards persistant
+- Sauvegarde/chargement automatique depuis available_cards.json
+- Survit aux redémarrages de l'API
 
 v10.17.1: Intégration du système SQLite (card_identity.py + files_index.py)
 - /api/cards/identify utilise maintenant card_identity.identify_card()
@@ -8,6 +12,8 @@ v10.17.1: Intégration du système SQLite (card_identity.py + files_index.py)
 - Détection RESUMABLE via find_failed_job_for_card()
 - Double enregistrement JSON + SQLite pour compatibilité
 """
+import os
+import json
 import logging
 from typing import Dict, Optional, List, Any
 
@@ -43,8 +49,38 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/cards", tags=["Cards"])
 
-# Cache des cartes disponibles signalées par les agents
+# v10.17.8: Cache persistant des cartes disponibles
+DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
+AVAILABLE_CARDS_FILE = os.path.join(DATA_DIR, "available_cards.json")
+
 _available_cards: Dict[str, Dict[str, Any]] = {}
+
+
+def _load_available_cards():
+    """Charge le cache depuis le fichier JSON au démarrage."""
+    global _available_cards
+    if os.path.exists(AVAILABLE_CARDS_FILE):
+        try:
+            with open(AVAILABLE_CARDS_FILE, "r", encoding="utf-8") as f:
+                _available_cards = json.load(f)
+            logger.info(f"Cache cartes chargé: {len(_available_cards)} entrée(s)")
+        except Exception as e:
+            logger.warning(f"Erreur chargement cache cartes: {e}")
+            _available_cards = {}
+
+
+def _save_available_cards():
+    """Sauvegarde le cache dans le fichier JSON."""
+    try:
+        with open(AVAILABLE_CARDS_FILE, "w", encoding="utf-8") as f:
+            json.dump(_available_cards, f, indent=2, ensure_ascii=False)
+        logger.debug(f"Cache cartes sauvegardé: {len(_available_cards)} entrée(s)")
+    except Exception as e:
+        logger.error(f"Erreur sauvegarde cache cartes: {e}")
+
+
+# Charger le cache au démarrage du module
+_load_available_cards()
 
 
 @router.post("/check-v2")
@@ -437,9 +473,9 @@ def api_notify_card_available(
     previous_card_id = req.previous_card_id
 
     logger.info(f"Carte disponible: {agent_id} - {mountpoint} ({card_status})")
-    logger.info(f"🔍 [DEBUG] /cards/notify-available reçu: status={card_status}, "
-               f"new_files={new_files_count}, existing_files={existing_files_count}, "
-               f"failed_job_id={failed_job_id}")
+    logger.debug(f"notify-available: status={card_status}, "
+                f"new_files={new_files_count}, existing_files={existing_files_count}, "
+                f"failed_job_id={failed_job_id}")
 
     key = f"{agent_id}:{mountpoint}"
     card_data = {
@@ -480,8 +516,8 @@ def api_notify_card_available(
                 logger.info(f"📋 DUPLICATE: métadonnées depuis agent (job {previous_card_id} non trouvé)")
 
     _available_cards[key] = card_data
-    logger.info(f"🔍 [DEBUG] Carte stockée dans _available_cards[{key}] avec status={card_status}")
-    logger.info(f"🔍 [DEBUG] _available_cards contient maintenant {len(_available_cards)} carte(s)")
+    _save_available_cards()  # v10.17.8: Persistance
+    logger.debug(f"Carte stockée: {key} -> {card_status} (total: {len(_available_cards)})")
 
     return {"status": "ok", "message": f"Carte {mountpoint} enregistrée"}
 
@@ -528,6 +564,7 @@ def api_notify_card_removed(
                         logger.info(f"🔄 Job {failed_job_id} remis en FAILED (carte retirée)")
 
         del _available_cards[key]
+        _save_available_cards()  # v10.17.8: Persistance
 
     return {"status": "ok"}
 
@@ -542,14 +579,14 @@ def api_get_available_cards(token_info: Dict = Depends(verify_token)):
     cutoff = time.time() - 300
 
     to_remove = [k for k, v in _available_cards.items() if v.get("notified_at", 0) < cutoff]
-    for k in to_remove:
-        logger.info(f"🔍 [DEBUG] /cards/available: suppression carte expirée {k}")
-        del _available_cards[k]
+    if to_remove:
+        for k in to_remove:
+            logger.debug(f"Carte expirée supprimée: {k}")
+            del _available_cards[k]
+        _save_available_cards()  # v10.17.8: Persistance après nettoyage
 
     cards_list = list(_available_cards.values())
-    logger.info(f"🔍 [DEBUG] /cards/available appelé par {token_info['name']}: {len(cards_list)} carte(s)")
-    for card in cards_list:
-        logger.info(f"🔍 [DEBUG]   - {card.get('agent_id')}:{card.get('mountpoint')} -> status={card.get('status')}")
+    logger.debug(f"/cards/available: {len(cards_list)} carte(s) pour {token_info['name']}")
 
     return {
         "status": "ok",
