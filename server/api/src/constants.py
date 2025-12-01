@@ -94,12 +94,15 @@ ETA_SMOOTHING_ALPHA = get_constant("eta", "smoothing_alpha", 0.05)
 ETA_MIN_SAMPLE_INTERVAL = get_constant("eta", "min_sample_interval", 0.5)
 ETA_WARMUP_SAMPLES = get_constant("eta", "warmup_samples", 10)
 
-# Fichiers ignorés
+# Fichiers ignorés (v10.17.12: harmonisation avec agents)
 IGNORED_DIRS = set(get_constant("ignored", "directories", [
     ".Spotlight-V100", ".fseventsd", ".Trashes",
     "System Volume Information", "$RECYCLE.BIN"
 ]))
-IGNORED_FILES = set(get_constant("ignored", "files", [".DS_Store"]))
+IGNORED_FILES = set(get_constant("ignored", "files", [
+    ".DS_Store", ".localized", "Thumbs.db", "desktop.ini"
+]))
+IGNORED_PREFIXES = set(get_constant("ignored", "prefixes", [".", "._"]))
 IGNORE_VOLUMES = set(get_constant("ignored", "volumes", [
     "Macintosh HD", "Time Machine", "O-GMIT_tests", "docker"
 ]))

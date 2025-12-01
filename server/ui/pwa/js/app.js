@@ -1,5 +1,5 @@
         // O-GMIT PWA Uploader - Client JavaScript
-        // Version 10.17.15 - UX mobile: alertes modales, accents, interface compacte
+        // Version 10.17.16 - Fix: masquer status message avant modal pour éviter confusion
         // ============================================================
 
         // Configuration
@@ -213,7 +213,10 @@
             const protocol = window.location.protocol;
 
             // Cas 1: Acces via reverse proxy avec sous-domaine dedie
-            // ingest.example.com -> api-ingest.example.com
+            // ingest.xxx.com -> api-ingest.xxx.com
+            if (currentHost === 'ingest.example.com') {
+                return 'https://api-ingest.example.com';
+            }
             if (currentHost === 'ingest.example.com') {
                 return 'https://api-ingest.example.com';
             }
@@ -564,6 +567,16 @@
 
         // Variable pour tracker le timeout en cours
         let statusTimeoutId = null;
+
+        // Masquer le message de status immédiatement
+        function hideStatus() {
+            const el = document.getElementById('statusMessage');
+            if (statusTimeoutId) {
+                clearTimeout(statusTimeoutId);
+                statusTimeoutId = null;
+            }
+            el.classList.remove('visible');
+        }
 
         function showStatus(message, type = 'success', duration = null) {
             const el = document.getElementById('statusMessage');
@@ -1098,7 +1111,16 @@
                     const userChoice = await handleCardIdentification(identifyResult, quickManifest);
 
                     if (userChoice === 'CANCEL') {
-                        // Réinitialiser l'état visuel de la progression
+                        // Réinitialiser complètement l'état
+                        uploadState.files = [];
+                        uploadState.totalBytes = 0;
+                        uploadState.isUploading = false;
+                        uploadState.uploadId = null;
+                        uploadState.jobId = null;
+                        uploadState.cardSignature = null;
+                        uploadState.quickManifest = null;
+
+                        // Réinitialiser l'UI de progression
                         document.getElementById('progressBar').style.width = '0%';
                         document.getElementById('progressBar').textContent = '0%';
                         document.getElementById('progressBar').classList.remove('verifying');
@@ -1107,9 +1129,19 @@
                         document.getElementById('statSpeed').textContent = '-- MB/s';
                         document.getElementById('statEta').textContent = '--:--';
 
-                        showSection('uploadSection');
+                        // Vider l'UI de la liste des fichiers
+                        document.getElementById('fileList').innerHTML = '';
+                        document.getElementById('fileSummary').textContent = '';
+                        document.getElementById('startUploadBtn').disabled = true;
+                        document.getElementById('clearListBtn').style.display = 'none';
+
+                        // Reset les inputs file
+                        document.getElementById('folderInput').value = '';
+                        document.getElementById('filesInput').value = '';
+
+                        // Revenir à la page de configuration
+                        showSection('configSection');
                         showStatus('Upload annulé', 'warning');
-                        uploadState.isUploading = false;
                         return;
                     }
 
@@ -1128,7 +1160,12 @@
                         console.log(`Mode DELTA: ${uploadState.files.length} nouveaux fichiers`);
                         showStatus(`${uploadState.files.length} nouveaux fichiers a uploader`, 'warning');
                     }
+
+                    // FORCE ou CONTINUE: on continue normalement avec tous les fichiers
+                    console.log(`[DEBUG] userChoice=${userChoice}, quickManifest.length=${quickManifest.length}`);
                 }
+
+                console.log('[DEBUG] Après identification, préparation du manifest...');
 
                 // ============================================================
                 // ETAPE 2: Upload des fichiers (PAS de hash complet - v10.9)
@@ -1139,14 +1176,17 @@
 
                 // Construire le manifest pour l'API init (format attendu par le serveur)
                 // v10.13.1: quickManifest est maintenant filtré en mode DELTA
+                console.log(`[DEBUG] Construction filesManifest à partir de ${quickManifest.length} fichiers`);
                 const filesManifest = quickManifest.map(qm => ({
                     path: qm.path,
                     size: qm.size,
                     xxhash64: qm.quick_hash  // Le serveur utilisera ce quick_hash pour verifier
                 }));
+                console.log(`[DEBUG] filesManifest créé: ${filesManifest.length} fichiers`);
 
                 // Calculer la taille totale des fichiers qui seront RÉELLEMENT uploadés (ceux du manifest)
                 const manifestTotalBytes = filesManifest.reduce((sum, f) => sum + f.size, 0);
+                console.log(`[DEBUG] manifestTotalBytes = ${manifestTotalBytes}`);
 
                 let initData;
 
@@ -1549,6 +1589,9 @@
             return new Promise((resolve) => {
                 modalResolver = resolve;
 
+                // Masquer le status message pour éviter confusion avec le modal
+                hideStatus();
+
                 // Configurer le modal
                 document.getElementById('modalIcon').textContent = options.icon || '📁';
                 document.getElementById('modalTitle').textContent = options.title || 'Choix requis';
@@ -1573,8 +1616,10 @@
                     button.className = `btn ${btn.primary ? 'btn-primary' : 'btn-secondary'} ${btn.recommended ? 'btn-recommended' : ''}`;
                     button.textContent = btn.label;
                     button.onclick = () => {
+                        // Capturer la référence AVANT hideDecisionModal qui la met à null
+                        const resolver = modalResolver;
                         hideDecisionModal();
-                        modalResolver(btn.value);
+                        if (resolver) resolver(btn.value);
                     };
                     buttonsEl.appendChild(button);
                 });
@@ -1612,18 +1657,17 @@
             }
 
             if (status === 'EXACT_MATCH') {
-                // v10.16: Modal 2 boutons pour doublon exact
+                // v10.17.20: Messages simplifiés pour mobile
                 console.log('Doublon exact detecte:', result);
+                const count = result.existing_files_count || quickManifest.length;
 
                 return await showDecisionModal({
                     icon: '⚠️',
-                    title: 'Carte déjà importée',
-                    message: result.user_message || 'Cette carte a déjà été transférée.',
-                    existingCount: result.existing_files_count || quickManifest.length,
-                    newCount: 0,
+                    title: 'Fichiers déjà importés',
+                    message: `Ces ${count} fichiers ont déjà été transférés.`,
                     buttons: [
                         { label: 'Annuler', value: 'CANCEL', primary: false },
-                        { label: 'Forcer nouvelle copie', value: 'FORCE', primary: true }
+                        { label: 'Nouvelle copie', value: 'FORCE', primary: true }
                     ]
                 });
             }
@@ -1634,19 +1678,19 @@
 
                 // Si prompt requis, demander confirmation
                 if (result.prompt_required) {
-                    // v10.16: Modal 3 boutons pour PARTIAL_MATCH
+                    // v10.17.20: Messages simplifiés pour mobile
                     console.log('PARTIAL_MATCH avec prompt:', result);
 
                     return await showDecisionModal({
                         icon: '📁',
                         title: 'Fichiers existants détectés',
-                        message: result.user_message || `${existingCount} fichiers déjà copiés, ${newCount} nouveaux.`,
+                        message: `${existingCount} fichiers déjà copiés, ${newCount} nouveaux.`,
                         existingCount: existingCount,
                         newCount: newCount,
                         buttons: [
                             { label: 'Annuler', value: 'CANCEL', primary: false },
                             { label: 'Tout recopier', value: 'FORCE', primary: false },
-                            { label: `Copier ${newCount} nouveaux`, value: 'DELTA', primary: true, recommended: true }
+                            { label: `${newCount} nouveaux`, value: 'DELTA', primary: true, recommended: true }
                         ]
                     });
                 } else {
@@ -1657,16 +1701,16 @@
             }
 
             if (status === 'RESUMABLE') {
-                // v10.16: Modal 3 boutons pour reprise
+                // v10.17.20: Messages simplifiés pour mobile
                 console.log('RESUMABLE detecte:', result);
 
                 return await showDecisionModal({
                     icon: '🔄',
                     title: 'Transfert interrompu',
-                    message: result.user_message || 'Un transfert précédent peut être repris.',
+                    message: 'Un transfert précédent peut être repris.',
                     buttons: [
                         { label: 'Annuler', value: 'CANCEL', primary: false },
-                        { label: 'Recommencer à zéro', value: 'FORCE', primary: false },
+                        { label: 'Recommencer', value: 'FORCE', primary: false },
                         { label: 'Reprendre', value: 'DELTA', primary: true, recommended: true }
                     ]
                 });
@@ -1997,23 +2041,8 @@
             document.getElementById('currentFileName').textContent = 'Vérification en cours...';
             showStatus('Vérification des fichiers...', 'warning');
 
-            // Notifier le serveur du changement d'état
-            try {
-                await fetchWithRetry(
-                    `${config.serverUrl}/api/jobs/${uploadState.jobId}/status`,
-                    {
-                        method: 'PUT',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-API-Token': config.apiToken
-                        },
-                        body: JSON.stringify({ status: 'VERIFYING_SERVER' })
-                    },
-                    { timeout: 10000, showRetryUI: false, context: 'Mise à jour statut' }
-                );
-            } catch (e) {
-                console.warn('Notification VERIFYING_SERVER échouée (non bloquant):', e);
-            }
+            // v10.17.19: Notification VERIFYING_SERVER supprimée (route non existante)
+            // Le serveur met à jour le statut automatiquement via /complete
 
             // v10.16: État transitoire - VERIFYING_SERVER
             uploadState.status = 'VERIFYING_SERVER';
@@ -2113,7 +2142,7 @@
             // Show completion
             showSection('completeSection');
             document.getElementById('completeSummary').textContent =
-                `${finalStats.filesCount} fichiers (${formatBytes(finalStats.totalBytes)}) transférés vers ${finalStats.finalPath}`;
+                `${finalStats.filesCount} fichiers (${formatBytes(finalStats.totalBytes)}) transférés vers le serveur.`;
 
             // Notification navigateur si autorisé (avec fallback pour mobile)
             if ('Notification' in window && Notification.permission === 'granted') {

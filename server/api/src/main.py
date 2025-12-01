@@ -76,8 +76,13 @@ app = FastAPI(
 
 # Configuration CORS
 ALLOWED_ORIGINS = [
+    # Production (nouveaux domaines)
     "https://ingest.example.com",
     "https://dashboard.example.com",
+    # Legacy (anciens domaines)
+    "https://ingest.example.com",
+    "https://dashboard.example.com",
+    # Développement local
     "http://192.168.1.200:8080",
     "http://192.168.1.200:8501",
     "http://localhost:8080",

@@ -45,7 +45,7 @@
                 </div>
 
                 <div class="form-group">
-                    <label for="apiToken">Token API</label>
+                    <label for="apiToken">🔑 Token API</label>
                     <div style="display: flex; gap: 8px;">
                         <input type="password" id="apiToken" placeholder="beta_xxx_xxxxxxxxxxxx" style="flex: 1;">
                         <button type="button" class="btn btn-secondary btn-small" onclick="clearSavedToken()" title="Oublier le token sauvegardé">
@@ -59,23 +59,23 @@
 
                 <div class="form-row">
                     <div class="form-group select-with-custom">
-                        <label for="cadreur">Cadreur</label>
+                        <label for="cadreur">👤 Cadreur</label>
                         <select id="cadreur" onchange="handleCadreurChange()">
                             <option value="">-- Chargement... --</option>
                         </select>
                         <input type="text" id="cadreurCustom" class="custom-input" placeholder="Nom du cadreur (MAJUSCULES)">
                     </div>
                     <div class="form-group select-with-custom">
-                        <label for="camera">Camera</label>
+                        <label for="camera">📷 Caméra</label>
                         <select id="camera" onchange="handleCameraChange()">
                             <option value="">-- Chargement... --</option>
                         </select>
-                        <input type="text" id="cameraCustom" class="custom-input" placeholder="Nom de la camera (MAJUSCULES)">
+                        <input type="text" id="cameraCustom" class="custom-input" placeholder="Nom de la caméra (MAJUSCULES)">
                     </div>
                 </div>
 
                 <div class="form-group">
-                    <label for="shootDate">Date de tournage</label>
+                    <label for="shootDate">📅 Date de tournage</label>
                     <input type="date" id="shootDate" onchange="validateDate()">
                     <div id="dateHint" class="date-hint"></div>
                 </div>
@@ -228,6 +228,6 @@
         </div>
     </div>
 
-    <script src="js/app.js"></script>
+    <script src="js/app.js?v=10.17.22"></script>
 </body>
 </html>

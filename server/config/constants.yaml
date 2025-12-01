@@ -1,8 +1,8 @@
 # =============================================================================
 # O-GMIT - CONSTANTES DE CONFIGURATION CENTRALISÉES
 # =============================================================================
-# Version: 10.14.2
-# Date: 28 novembre 2025
+# Version: 10.17.12
+# Date: 1 décembre 2025
 #
 # Ce fichier centralise toutes les constantes utilisées par l'API.
 # Les constantes de l'agent macOS restent dans le code car l'agent
@@ -87,6 +87,7 @@ eta:
 
 # -----------------------------------------------------------------------------
 # FICHIERS IGNORÉS - Ne pas transférer ces fichiers/dossiers
+# v10.17.12: Harmonisation macOS agent, PWA agent et serveur
 # -----------------------------------------------------------------------------
 ignored:
   # Dossiers système à ignorer
@@ -100,6 +101,14 @@ ignored:
   # Fichiers à ignorer
   files:
     - ".DS_Store"
+    - ".localized"
+    - "Thumbs.db"
+    - "desktop.ini"
+
+  # Préfixes de fichiers à ignorer (fichiers cachés, resource forks macOS)
+  prefixes:
+    - "."
+    - "._"
 
   # Volumes macOS à ignorer (agent)
   volumes:

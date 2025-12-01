@@ -345,7 +345,7 @@ def show_login_page():
                 st.error("❌ Token invalide ou serveur inaccessible")
 
     st.markdown("---")
-    st.caption("O-GMIT Orchestrator v10.3 • Accès réservé aux utilisateurs autorisés")
+    st.caption("O-GMIT Orchestrator v10.17.12 • Accès réservé aux utilisateurs autorisés")
 
 
 # Vérification de l'authentification

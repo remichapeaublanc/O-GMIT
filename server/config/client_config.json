@@ -6,9 +6,10 @@
   "project_name": "DEMO-PROJECT",
 
   "server_urls": [
+    "https://api-ingest.example.com",
+    "https://api-ingest.example.com",
     "http://192.168.1.200:9000",
-    "http://nas-wwp:9000",
-	"https://api-ingest.example.com"
+    "http://nas-wwp:9000"
   ],
 
   "pwa_settings": {
