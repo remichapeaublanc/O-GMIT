@@ -85,8 +85,16 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
 
     new_job = req.dict()
     new_job["id"] = job_id
-    # v10.17.4: Statut initial selon le mode
-    new_job["status"] = "DELTA" if req.delta_mode else "PENDING"
+    # v10.17.10: Statut initial selon le mode et la validation pré-scan
+    # - DELTA: mode delta explicite (nouveaux fichiers uniquement)
+    # - PRESCAN_NEW: pré-scan a validé NEW, skip re-identification dans le worker
+    # - PENDING: pas de pré-scan, le worker fera l'identification
+    if req.delta_mode:
+        new_job["status"] = "DELTA"
+    elif req.prescan_validated:
+        new_job["status"] = "PRESCAN_NEW"
+    else:
+        new_job["status"] = "PENDING"
     new_job["progress"] = 0
     new_job["speed"] = "N/A"
     new_job["eta"] = "N/A"

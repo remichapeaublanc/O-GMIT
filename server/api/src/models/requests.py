@@ -33,7 +33,7 @@ class CheckRequest(BaseModel):
 
 
 class JobCreateRequest(BaseModel):
-    """Requête de création de job (v10.17.4: ajout delta_mode)."""
+    """Requête de création de job (v10.17.4: ajout delta_mode, v10.17.10: prescan_validated)."""
     agent_id: str
     drive_mountpoint: str
     project_name: str
@@ -41,6 +41,7 @@ class JobCreateRequest(BaseModel):
     camera: str
     shoot_date: str
     delta_mode: bool = False  # v10.17.4: Mode delta (copier uniquement les nouveaux fichiers)
+    prescan_validated: bool = False  # v10.17.10: Si True, le pré-scan a validé NEW - skip re-identification
 
 
 class JobUpdateRequest(BaseModel):

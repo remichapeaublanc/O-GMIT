@@ -358,6 +358,15 @@ if API_TOKEN and not st.session_state.auth_verified:
         st.session_state.auth_verified = True
         st.session_state.auth_token = API_TOKEN
 
+# Priorité 2: Si token en query param URL (pour développement)
+# Usage: http://192.168.1.200:8501/?token=beta_xxx_yyy
+if not st.session_state.auth_verified:
+    url_token = st.query_params.get("token")
+    if url_token:
+        if verify_dashboard_token(url_token):
+            st.session_state.auth_verified = True
+            st.session_state.auth_token = url_token
+
 # Si pas authentifié, afficher la page de login
 if not st.session_state.auth_verified:
     show_login_page()
@@ -2064,6 +2073,8 @@ def dashboard_fragment():
                             st.rerun()
                         else:
                             # Pas de job FAILED, DUPLICATE ni DELTA - créer normalement
+                            # v10.17.10: prescan_validated=True car le pré-scan a validé NEW
+                            # Ceci empêche le worker de refaire l'identification (bug double DELTA)
                             # Ajouter cadreur/caméra aux listes si nouveau
                             if st.session_state.selected_cadreur == "➕ Autre..." and cadr:
                                 if add_official_entry("operators", cadr):
@@ -2081,7 +2092,8 @@ def dashboard_fragment():
                                 "agent_id": agent_id,
                                 "drive_mountpoint": mount_point,
                                 "project_name": proj, "cadreur": cadr, "camera": cam,
-                                "shoot_date": shoot_date_input.strftime("%Y-%m-%d")
+                                "shoot_date": shoot_date_input.strftime("%Y-%m-%d"),
+                                "prescan_validated": True  # v10.17.10: Skip re-identification
                             })
                             st.toast("💾 Ordre de copie envoyé !", icon="🚀")
                 else:

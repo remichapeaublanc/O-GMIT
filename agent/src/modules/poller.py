@@ -134,9 +134,10 @@ async def poll_server(agent_id: str, available_drives: list):
             if job_id in active_workers: continue
 
             # v10.15.4: Gérer les jobs PENDING normaux
-            if job_status == "PENDING":
+            # v10.17.10: PRESCAN_NEW = pré-scan validé, skip re-identification
+            if job_status in ["PENDING", "PRESCAN_NEW"]:
                 if job.get("drive_mountpoint") in drive_map:
-                    logger.info(f"Nouvelle tache detectee : {job_id}")
+                    logger.info(f"Nouvelle tache detectee : {job_id} (status: {job_status})")
                     claimed_job = await loop.run_in_executor(None, lambda: claim_job(job_id))
                     if claimed_job:
                         worker = AsyncRsyncWorker(claimed_job)

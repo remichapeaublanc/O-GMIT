@@ -45,12 +45,16 @@ MAX_RETRIES = 3
 RETRY_DELAY_BASE = 5  # secondes
 RETRY_BACKOFF = 2     # multiplicateur
 
-# --- ALGORITHME ETA (v9.6) ---
-SMOOTHING_ALPHA = 0.05
+# --- ALGORITHME ETA (v10.17.11) ---
+# Refonte basée sur tests du 2025-12-01 (Sessions 1-3)
+SMOOTHING_ALPHA = 0.15          # Réactivité 3x (était 0.05)
 MIN_SAMPLE_INTERVAL = 0.5
 WARMUP_SAMPLES = 10
-PESSIMISM_BASE = 0.5
-PESSIMISM_START = 1.0
+PESSIMISM_BASE = 0.3            # Moins pessimiste (était 0.5)
+PESSIMISM_START = 0.5           # Début moins extrême (était 1.0)
+ETA_SMOOTHING = 0.15            # Lissage ETA plus réactif (était 0.05)
+RAMP_START = 0.7                # Début moins réduit (était 0.4)
+END_FACTOR_MAX = 1.3            # +30% en fin de transfert
 
 
 # --- EXCEPTIONS POUR RETRY (v10.15) ---
@@ -105,12 +109,16 @@ class RobustEtaEstimator:
         progress = current_bytes / total_bytes if total_bytes > 0 else 0
         if progress > 1: progress = 1
 
+        # v10.17.11: Plafonner sigma pour éviter ETA erratiques (petits fichiers)
         sigma = math.sqrt(self.var_speed) if self.var_speed > 0 else 0
+        sigma = min(sigma, self.avg_speed * 0.5)  # sigma max = 50% de la vitesse moyenne
+
         dynamic_k = PESSIMISM_BASE + (PESSIMISM_START * ((1.0 - progress) ** 2))
         pessimistic_speed = self.avg_speed - (dynamic_k * sigma)
 
+        # v10.17.11: Ramp factor moins agressif au début
         if progress < 0.2:
-            ramp_factor = 0.4 + (progress * 3.0)
+            ramp_factor = RAMP_START + (progress * (1.0 - RAMP_START) / 0.2)  # 0.7 à 1.0
             pessimistic_speed *= ramp_factor
 
         pessimistic_speed = max(pessimistic_speed, 10_000)
@@ -120,10 +128,20 @@ class RobustEtaEstimator:
 
         raw_eta = remaining_bytes / pessimistic_speed
 
+        # v10.17.11: Facteur de fin pour éviter l'optimisme excessif
+        if progress > 0.8:
+            end_factor = 1.0 + ((END_FACTOR_MAX - 1.0) * ((progress - 0.8) / 0.2))
+            raw_eta *= end_factor
+
+        # v10.17.11: Limiter l'ETA max raisonnable (basé sur 10 MB/s minimum)
+        max_reasonable_eta = remaining_bytes / (10 * 1024 * 1024)
+        raw_eta = min(raw_eta, max_reasonable_eta)
+
+        # v10.17.11: Lissage ETA plus réactif
         if self.display_eta_seconds is None:
             self.display_eta_seconds = raw_eta
         else:
-            self.display_eta_seconds = (self.display_eta_seconds * 0.95) + (raw_eta * 0.05)
+            self.display_eta_seconds = (self.display_eta_seconds * (1.0 - ETA_SMOOTHING)) + (raw_eta * ETA_SMOOTHING)
 
         self.last_update_time = now
         self.last_bytes = current_bytes
@@ -609,8 +627,15 @@ class AsyncRsyncWorker:
                 logger.warning("⚠️ Pas de pré-scan avec new_files, refaire l'identification")
                 initial_status = "PENDING"  # Force l'identification normale
 
+        elif initial_status == "PRESCAN_NEW":
+            # v10.17.10: Le pré-scan a validé que c'est une nouvelle carte (NEW)
+            # Pas besoin de re-identifier, on procède directement au transfert
+            logger.info("🆕 Démarrage direct en mode STANDARD (pré-scan validé NEW)")
+            mode = "STANDARD"
+            self.files_to_transfer = self.manifest
+
         # Si pas de statut d'action, faire l'identification normale
-        if initial_status not in ["RESUME", "FORCE_NEW", "DELTA"] or (mode == "DELTA" and not self.files_to_transfer):
+        if initial_status not in ["RESUME", "FORCE_NEW", "DELTA", "PRESCAN_NEW"] or (mode == "DELTA" and not self.files_to_transfer):
             # Étape 3: Identifier la carte via le nouveau système v10.15
             await self._report_status("RUNNING",
                                       progress=0,
