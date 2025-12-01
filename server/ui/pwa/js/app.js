@@ -1,5 +1,5 @@
         // O-GMIT PWA Uploader - Client JavaScript
-        // Version 10.16 - Retry réseau robuste avec backoff exponentiel
+        // Version 10.17.14 - Double mode import (Carte complète / Fichiers)
         // ============================================================
 
         // Configuration
@@ -111,7 +111,8 @@
             projectName: '',
             cadreur: '',
             camera: '',
-            shootDate: ''
+            shootDate: '',
+            importMode: 'folder'  // 'folder' ou 'files'
         };
 
         let uploadState = {
@@ -663,13 +664,14 @@
         // Step 1: Configuration
         // ============================================================
 
-        async function validateConfig() {
+        async function validateConfig(importMode = 'folder') {
             config.serverUrl = document.getElementById('serverUrl').value.trim().replace(/\/$/, '');
             config.apiToken = cleanToken(document.getElementById('apiToken').value);
             config.projectName = document.getElementById('projectName').value.trim().toUpperCase().replace(/\s+/g, '-');
             config.cadreur = getCadreurValue();
             config.camera = getCameraValue();
             config.shootDate = document.getElementById('shootDate').value;
+            config.importMode = importMode;
 
             // Validation
             if (!config.serverUrl) {
@@ -726,6 +728,9 @@
 
                 // Ajouter le cadreur/camera custom si necessaire
                 await saveCustomEntries();
+
+                // Adapter l'interface selon le mode d'import
+                setupUploadSection();
 
                 // Show upload section
                 showSection('uploadSection');
@@ -791,9 +796,12 @@
             const cadreur = escapeHtml(config.cadreur || '?');
             const camera = escapeHtml(config.camera || '?');
             const date = escapeHtml(config.shootDate || '?');
+            const modeIcon = config.importMode === 'folder' ? '📁' : '📄';
+            const modeText = config.importMode === 'folder' ? 'Carte' : 'Fichiers';
             document.getElementById('configSummary').innerHTML = `
-                <span style="color: var(--text-muted);">📋</span>
+                <span style="color: var(--text-muted);">${modeIcon}</span>
                 <strong>${cadreur}</strong> · ${camera} · ${date}
+                <span style="color: var(--text-muted); font-size: 0.8em; margin-left: 8px;">(${modeText})</span>
             `;
         }
 
@@ -805,10 +813,39 @@
         // Step 2: File Selection
         // ============================================================
 
+        // Configure l'interface de la section upload selon le mode choisi
+        function setupUploadSection() {
+            const isFolder = config.importMode === 'folder';
+
+            // Mettre à jour le titre
+            document.getElementById('uploadTitle').textContent = isFolder
+                ? 'Selection du dossier'
+                : 'Selection des fichiers';
+
+            // Mettre à jour la drop zone
+            document.getElementById('dropZoneIcon').textContent = isFolder ? '📁' : '📄';
+            document.getElementById('dropZoneText').textContent = isFolder
+                ? 'Glissez votre dossier ici'
+                : 'Glissez vos fichiers ici';
+            document.getElementById('dropZoneHint').textContent = isFolder
+                ? 'ou cliquez pour selectionner un dossier'
+                : 'ou cliquez pour selectionner des fichiers';
+        }
+
+        // Déclenche le bon input file selon le mode
+        function triggerFileInput() {
+            if (config.importMode === 'folder') {
+                document.getElementById('folderInput').click();
+            } else {
+                document.getElementById('filesInput').click();
+            }
+        }
+
         // Setup drop zone
         document.addEventListener('DOMContentLoaded', async function() {
             const dropZone = document.getElementById('dropZone');
-            const fileInput = document.getElementById('fileInput');
+            const folderInput = document.getElementById('folderInput');
+            const filesInput = document.getElementById('filesInput');
 
             dropZone.addEventListener('dragover', (e) => {
                 e.preventDefault();
@@ -825,7 +862,12 @@
                 handleFiles(e.dataTransfer.files);
             });
 
-            fileInput.addEventListener('change', (e) => {
+            // Gestionnaire pour les deux inputs
+            folderInput.addEventListener('change', (e) => {
+                handleFiles(e.target.files);
+            });
+
+            filesInput.addEventListener('change', (e) => {
                 handleFiles(e.target.files);
             });
 
@@ -930,8 +972,9 @@
             renderFileList();
             updateFileSummary();
             updateFileListButtons();
-            // Reset l'input file pour permettre de re-selectionner le meme dossier
-            document.getElementById('fileInput').value = '';
+            // Reset les inputs file pour permettre de re-selectionner
+            document.getElementById('folderInput').value = '';
+            document.getElementById('filesInput').value = '';
             showStatus('Liste des fichiers videe', 'success');
         }
 
@@ -2159,8 +2202,9 @@
             document.getElementById('fileSummary').textContent = '';
             document.getElementById('startUploadBtn').disabled = true;
             document.getElementById('clearListBtn').style.display = 'none';
-            // Reset l'input file pour permettre de re-selectionner le meme dossier
-            document.getElementById('fileInput').value = '';
+            // Reset les inputs file pour permettre de re-selectionner
+            document.getElementById('folderInput').value = '';
+            document.getElementById('filesInput').value = '';
 
             showSection('uploadSection');
         }

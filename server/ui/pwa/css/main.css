@@ -181,6 +181,56 @@
             content: "✗ ";
         }
 
+        /* Import mode choice buttons */
+        .import-mode-choice {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-top: 20px;
+        }
+
+        @media (max-width: 500px) {
+            .import-mode-choice {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .btn-mode {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px 16px;
+            background: var(--bg-dark);
+            border: 2px solid var(--border);
+            border-radius: 12px;
+            cursor: pointer;
+            transition: all 0.2s;
+            text-align: center;
+        }
+
+        .btn-mode:hover {
+            border-color: var(--primary);
+            background: rgba(79, 70, 229, 0.1);
+        }
+
+        .btn-mode .mode-icon {
+            font-size: 32px;
+            margin-bottom: 8px;
+        }
+
+        .btn-mode .mode-title {
+            font-size: 1rem;
+            font-weight: 600;
+            color: var(--text);
+            margin-bottom: 4px;
+        }
+
+        .btn-mode .mode-desc {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            line-height: 1.3;
+        }
+
         /* Buttons */
         .btn {
             display: inline-flex;

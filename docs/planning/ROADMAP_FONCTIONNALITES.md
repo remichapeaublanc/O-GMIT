@@ -2,7 +2,7 @@
 
 **Date de création**: 28 novembre 2025
 **Dernière mise à jour**: 1 décembre 2025
-**Version actuelle**: v10.17.12
+**Version actuelle**: v10.17.14
 
 Ce document liste les fonctionnalités à développer ou améliorer, classées par priorité.
 
@@ -123,64 +123,25 @@ config/
 
 ---
 
-### F09 - Double mode d'import PWA (Carte complète / Fichiers)
-**Priorité**: Moyenne
-**Composants**: PWA (index.html, app.js)
-**Demandé le**: 1 décembre 2025
+## Terminé
 
-**Description**: Permettre à l'utilisateur de choisir entre deux modes d'import :
-1. **Import Carte complète** : Sélection d'un dossier entier (carte SD, dossier DCIM, etc.)
-2. **Import Fichiers** : Sélection de fichiers individuels (vidéos téléphone, fichiers spécifiques)
+### F09 - Double mode d'import PWA (Carte complète / Fichiers) ✅
+**Implémenté**: v10.17.14 (1 décembre 2025)
 
-**Problème actuel**:
-L'utilisateur qui veut envoyer une seule vidéo de son téléphone est obligé d'envoyer tout le dossier parent (ex: Pellicule complète), ce qui n'est pas souhaitable.
+**Fonctionnalités livrées**:
+- Deux boutons de choix de mode au lieu du bouton "Continuer"
+- Mode "Carte complète" (📁) : sélection dossier via `webkitdirectory`
+- Mode "Fichiers" (📄) : sélection fichiers individuels via `multiple`
+- Interface adaptative : titre, icône et texte drop zone changent selon le mode
+- Résumé config affiche le mode choisi avec icône
+- Deux inputs file séparés pour éviter les conflits
 
-**Interface proposée**:
-
-```
-┌─────────────────────────────────────────┐
-│           Configuration                  │
-│  Token: [••••••••••••]                  │
-│  Cadreur: [REMI ▼]  Caméra: [FX3 ▼]   │
-│  Date: [2025-12-01]                      │
-│                                          │
-│  ┌─────────────────┐ ┌─────────────────┐│
-│  │ 📁 Carte        │ │ 📄 Fichiers     ││
-│  │   complète      │ │   individuels   ││
-│  └─────────────────┘ └─────────────────┘│
-└─────────────────────────────────────────┘
-```
-
-**Mode "Carte complète"** (actuel):
-- `webkitdirectory` pour sélection de dossier
-- Scan de tous les fichiers du dossier
-- Détection DELTA/DUPLICATE basée sur signature dossier
-- Idéal pour : Cartes SD, dossiers DCIM, rushes organisés
-
-**Mode "Fichiers individuels"** (nouveau):
-- `multiple` sans `webkitdirectory`
-- Sélection de fichiers spécifiques uniquement
-- Pas de détection DELTA (fichiers toujours traités comme NEW)
-- Chemin relatif = nom du fichier seul
-- Idéal pour : Vidéos téléphone, fichiers isolés, corrections
-
-**Détails techniques**:
-1. Remplacer le bouton "Continuer" par deux boutons
-2. Variable `importMode: 'folder' | 'files'` dans le state
-3. Modifier l'input file dynamiquement :
-   - Carte: `<input type="file" webkitdirectory>`
-   - Fichiers: `<input type="file" multiple>`
-4. Adapter `prepareFileList()` pour gérer les deux cas
-5. Afficher le mode choisi dans le résumé config
-
-**Impact API**:
-- Aucun changement requis côté API
-- Les fichiers sont envoyés de la même façon
-- Le `relative_path` sera juste le nom du fichier en mode "Fichiers"
+**Fichiers modifiés**:
+- `ui/pwa/index.html` : Nouveau HTML pour les deux boutons et inputs
+- `ui/pwa/css/main.css` : Styles des boutons de mode
+- `ui/pwa/js/app.js` : `importMode` dans config, `setupUploadSection()`, `triggerFileInput()`
 
 ---
-
-## Terminé
 
 ### F01 - Mise à jour dynamique cadreur/caméra ✅
 **Implémenté**: v10.17.0 (29 novembre 2025)

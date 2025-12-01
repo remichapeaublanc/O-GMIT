@@ -80,9 +80,17 @@
                     <div id="dateHint" class="date-hint"></div>
                 </div>
 
-                <div class="actions">
-                    <button class="btn btn-primary" onclick="validateConfig()">
-                        Continuer
+                <!-- Choix du mode d'import -->
+                <div class="import-mode-choice">
+                    <button class="btn btn-mode" onclick="validateConfig('folder')">
+                        <span class="mode-icon">📁</span>
+                        <span class="mode-title">Carte complète</span>
+                        <span class="mode-desc">Importer un dossier entier (carte SD, DCIM...)</span>
+                    </button>
+                    <button class="btn btn-mode" onclick="validateConfig('files')">
+                        <span class="mode-icon">📄</span>
+                        <span class="mode-title">Fichiers</span>
+                        <span class="mode-desc">Sélectionner des fichiers individuels</span>
                     </button>
                 </div>
 
@@ -95,17 +103,19 @@
         <!-- Step 2: File Selection -->
         <section id="uploadSection" class="config-section">
             <div class="card">
-                <h2>Selection des fichiers</h2>
+                <h2 id="uploadTitle">Selection des fichiers</h2>
 
                 <div class="summary" id="configSummary"></div>
 
-                <div class="drop-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
-                    <div class="drop-zone-icon">&#128194;</div>
-                    <div class="drop-zone-text">Glissez vos fichiers ou dossier ici</div>
-                    <div class="drop-zone-hint">ou cliquez pour selectionner</div>
+                <div class="drop-zone" id="dropZone" onclick="triggerFileInput()">
+                    <div class="drop-zone-icon" id="dropZoneIcon">📁</div>
+                    <div class="drop-zone-text" id="dropZoneText">Glissez votre dossier ici</div>
+                    <div class="drop-zone-hint" id="dropZoneHint">ou cliquez pour selectionner</div>
                 </div>
 
-                <input type="file" id="fileInput" multiple webkitdirectory>
+                <!-- Deux inputs: un pour dossier, un pour fichiers -->
+                <input type="file" id="folderInput" webkitdirectory style="display: none;">
+                <input type="file" id="filesInput" multiple style="display: none;">
 
                 <div class="file-list" id="fileList"></div>
 
