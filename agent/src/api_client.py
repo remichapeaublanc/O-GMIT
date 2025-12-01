@@ -294,3 +294,63 @@ def notify_card_removed(mountpoint: str) -> bool:
         return True
 
     return False
+
+
+# --- v10.17.6 : Récupération configuration serveur ---
+
+def get_client_config() -> Optional[dict]:
+    """
+    v10.17.6: Récupère la configuration client depuis le serveur.
+
+    Cette fonction permet à l'agent macOS de récupérer dynamiquement
+    le project_name configuré sur le serveur, au lieu de dépendre
+    d'une variable d'environnement locale.
+
+    Returns:
+        {
+            "project_name": "DEMO-PROJECT",
+            "projects": [...],
+            "server_urls": [...],
+            ...
+        }
+        ou None si erreur
+    """
+    try:
+        headers = {}
+        if API_TOKEN:
+            headers["X-API-Token"] = API_TOKEN
+
+        response = requests.get(f"{API_URL}/api/config/client", headers=headers, timeout=TIMEOUT)
+        if response.status_code == 200:
+            config = response.json()
+            logger.info(f"✅ Configuration serveur récupérée: project_name='{config.get('project_name')}'")
+            return config
+    except requests.exceptions.Timeout:
+        logger.warning("Timeout lors de la récupération de la configuration serveur")
+    except requests.exceptions.ConnectionError:
+        logger.warning("Serveur inaccessible pour la récupération de la configuration")
+    except Exception as e:
+        logger.warning(f"Erreur récupération config serveur: {e}")
+
+    return None
+
+
+def get_project_name_from_server(fallback: str = "Unknown") -> str:
+    """
+    v10.17.6: Récupère le project_name depuis le serveur.
+
+    Cette fonction est une version simplifiée de get_client_config()
+    qui retourne directement le project_name.
+
+    Args:
+        fallback: Valeur de repli si le serveur est inaccessible
+
+    Returns:
+        Le project_name du serveur ou la valeur de repli
+    """
+    config = get_client_config()
+    if config and config.get("project_name"):
+        return config["project_name"]
+
+    logger.warning(f"⚠️ Impossible de récupérer project_name du serveur, utilisation de '{fallback}'")
+    return fallback

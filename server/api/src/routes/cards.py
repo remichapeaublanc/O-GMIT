@@ -188,7 +188,7 @@ def api_identify_card(
     signature = req.signature
     source = getattr(req, 'source', 'agent')
 
-    logger.info(f"🔍 Identification carte par {token_info['name']}: {len(files)} fichiers (source: {source})")
+    logger.info(f"🔍 Identification carte par {token_info['name']}: {len(files)} fichiers, projet: {project_name} (source: {source})")
     logger.info(f"🔑 Signature reçue: {signature[:32] if signature else 'None'}...")
 
     # v10.17.1: Utiliser le nouveau système card_identity.py (SQLite)
@@ -260,7 +260,8 @@ def api_identify_card(
                     "error_message": result.previous_card.get("error_message", "")
                 }
 
-        logger.info(f"✅ Identification: {result.status.value} ({result.check_time_ms:.1f}ms)")
+        logger.info(f"✅ Identification: {result.status.value} ({result.check_time_ms:.1f}ms) - "
+                   f"{response.get('existing_files_count')} existants, {response.get('new_files_count')} nouveaux")
         return response
 
     except Exception as e:
@@ -436,6 +437,9 @@ def api_notify_card_available(
     previous_card_id = req.previous_card_id
 
     logger.info(f"Carte disponible: {agent_id} - {mountpoint} ({card_status})")
+    logger.info(f"🔍 [DEBUG] /cards/notify-available reçu: status={card_status}, "
+               f"new_files={new_files_count}, existing_files={existing_files_count}, "
+               f"failed_job_id={failed_job_id}")
 
     key = f"{agent_id}:{mountpoint}"
     card_data = {
@@ -476,6 +480,8 @@ def api_notify_card_available(
                 logger.info(f"📋 DUPLICATE: métadonnées depuis agent (job {previous_card_id} non trouvé)")
 
     _available_cards[key] = card_data
+    logger.info(f"🔍 [DEBUG] Carte stockée dans _available_cards[{key}] avec status={card_status}")
+    logger.info(f"🔍 [DEBUG] _available_cards contient maintenant {len(_available_cards)} carte(s)")
 
     return {"status": "ok", "message": f"Carte {mountpoint} enregistrée"}
 
@@ -537,9 +543,15 @@ def api_get_available_cards(token_info: Dict = Depends(verify_token)):
 
     to_remove = [k for k, v in _available_cards.items() if v.get("notified_at", 0) < cutoff]
     for k in to_remove:
+        logger.info(f"🔍 [DEBUG] /cards/available: suppression carte expirée {k}")
         del _available_cards[k]
+
+    cards_list = list(_available_cards.values())
+    logger.info(f"🔍 [DEBUG] /cards/available appelé par {token_info['name']}: {len(cards_list)} carte(s)")
+    for card in cards_list:
+        logger.info(f"🔍 [DEBUG]   - {card.get('agent_id')}:{card.get('mountpoint')} -> status={card.get('status')}")
 
     return {
         "status": "ok",
-        "cards": list(_available_cards.values())
+        "cards": cards_list
     }

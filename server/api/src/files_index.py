@@ -244,6 +244,7 @@ def check_files_existence(
 
     # v10.17.5: Si project_name est fourni, utiliser une requête SQLite avec filtre
     # Sinon, utiliser l'index mémoire (plus rapide mais global)
+    logger.info(f"🔍 [DEBUG] check_files_existence: project_name='{project_name}', utilise {'SQLite' if project_name else 'index mémoire'}")
     if project_name:
         existing, new = _check_files_by_project(files, project_name)
     else:

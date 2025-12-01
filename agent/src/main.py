@@ -63,7 +63,8 @@ try:
         update_drives,
         notify_card_available,
         update_failed_job_to_resume_available,
-        notify_card_removed
+        notify_card_removed,
+        get_project_name_from_server
     )
 except ImportError as e:
     logging.critical(f"Erreur d'importation : {e}. L'installation semble corrompue.")
@@ -71,8 +72,9 @@ except ImportError as e:
 
 AGENT_ID = os.environ.get("AGENT_ID", "Unknown-Agent")
 
-# v10.15.4: Nom du projet par défaut (sera mis à jour dynamiquement si possible)
-DEFAULT_PROJECT_NAME = os.environ.get("PROJECT_NAME", "Unknown")
+# v10.17.6: Le project_name sera récupéré depuis le serveur au démarrage
+# La variable d'environnement PROJECT_NAME n'est plus utilisée
+DEFAULT_PROJECT_NAME = None  # Sera initialisé dans main_loop()
 
 
 async def handle_card_scan_result(scan_result):
@@ -116,8 +118,16 @@ async def handle_card_scan_result(scan_result):
 
 
 async def main_loop():
+    global DEFAULT_PROJECT_NAME
+
     logging.info(f"🚀 Agent O-GMIT démarré. ID: {AGENT_ID}")
     logging.info(f"📡 Cerveau (API) : {os.environ.get('API_BASE_URL')}")
+
+    # v10.17.6: Récupérer le project_name depuis le serveur
+    # Cela garantit que l'agent utilise le même project_name que le serveur
+    # pour une identification correcte des cartes (DELTA, DUPLICATE, etc.)
+    DEFAULT_PROJECT_NAME = get_project_name_from_server(fallback="Unknown")
+    logging.info(f"📋 Projet actif: {DEFAULT_PROJECT_NAME}")
 
     # v10.15.4: Initialiser le scanner de cartes avec callback
     card_scanner = init_card_scanner(
@@ -128,6 +138,9 @@ async def main_loop():
     # Garder trace des cartes précédemment vues pour détecter les retraits
     previous_mountpoints = set()
 
+    # v10.17.7: Compteur pour réessayer de récupérer le project_name
+    project_name_retry_counter = 0
+
     while True:
         try:
             # 1. Scan du matériel (Disques)
@@ -136,7 +149,17 @@ async def main_loop():
 
             # 2. Envoi de l'état au serveur (Heartbeat)
             if update_drives(drives):
-                pass  # Succès silencieux
+                # v10.17.7: Si le project_name est "Unknown", réessayer de le récupérer
+                # On réessaie toutes les 30 secondes (15 cycles de 2s)
+                if DEFAULT_PROJECT_NAME == "Unknown":
+                    project_name_retry_counter += 1
+                    if project_name_retry_counter >= 15:  # ~30 secondes
+                        project_name_retry_counter = 0
+                        new_project_name = get_project_name_from_server(fallback="Unknown")
+                        if new_project_name != "Unknown":
+                            DEFAULT_PROJECT_NAME = new_project_name
+                            card_scanner.set_project_name(new_project_name)
+                            logging.info(f"✅ Projet récupéré du serveur: {DEFAULT_PROJECT_NAME}")
             else:
                 logging.warning("Impossible de contacter le serveur (Heartbeat échoué).")
 

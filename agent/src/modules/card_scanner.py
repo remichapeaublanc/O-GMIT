@@ -149,8 +149,18 @@ class CardScanner:
         self._lock = asyncio.Lock()
 
     def set_project_name(self, project_name: str):
-        """Met à jour le nom du projet pour les identifications futures."""
-        self.project_name = project_name
+        """
+        Met à jour le nom du projet pour les identifications futures.
+
+        v10.17.7: Invalide aussi le cache des cartes scannées pour forcer
+        un nouveau scan avec le bon project_name.
+        """
+        if project_name != self.project_name:
+            logger.info(f"🔄 Changement de projet: {self.project_name} -> {project_name}")
+            self.project_name = project_name
+            # Invalider le cache pour forcer un rescan avec le bon project_name
+            self._scanned_cards.clear()
+            logger.info("🔄 Cache des cartes invalidé - rescan automatique")
 
     def mark_card_busy(self, mountpoint: str):
         """Marque une carte comme ayant un job actif (ne pas re-scanner)."""
