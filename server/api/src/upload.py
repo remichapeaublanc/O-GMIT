@@ -47,6 +47,28 @@ NAS_ROOT_MOUNT_POINT = os.environ.get("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
 # Lock pour les opérations concurrentes
 _uploads_lock = threading.RLock()
 
+# SEC: Locks par fichier pour éviter les race conditions lors de l'écriture des chunks
+_file_locks: Dict[str, threading.Lock] = {}
+_file_locks_lock = threading.Lock()  # Lock pour accéder au dictionnaire de locks
+
+def _get_file_lock(file_key: str) -> threading.Lock:
+    """
+    Retourne un lock dédié pour un fichier spécifique.
+    Crée le lock s'il n'existe pas encore.
+    """
+    with _file_locks_lock:
+        if file_key not in _file_locks:
+            _file_locks[file_key] = threading.Lock()
+        return _file_locks[file_key]
+
+def _release_file_lock(file_key: str):
+    """
+    Supprime le lock d'un fichier (appelé après complétion de l'upload).
+    """
+    with _file_locks_lock:
+        if file_key in _file_locks:
+            del _file_locks[file_key]
+
 # Cache des uploads en cours (persisté en fichier pour survie au redémarrage)
 UPLOADS_STATE_FILE = os.path.join(os.path.dirname(UPLOADS_DIR), ".uploads_state.json")
 
@@ -444,26 +466,31 @@ def receive_chunk(
     if chunk_size == 0:
         logger.warning(f"⚠️ DATA-01: Chunk vide recu pour {file_path} index {chunk_index}")
 
-    # Écriture directe à la bonne position (mode r+b si existe, sinon wb)
-    # On utilise un lock par fichier pour éviter les écritures concurrentes
+    # SEC: Écriture avec lock par fichier pour éviter les race conditions
+    # Chaque fichier a son propre lock pour permettre uploads parallèles de fichiers différents
     file_lock_key = f"{upload_id}_{safe_file_path}"
+    file_lock = _get_file_lock(file_lock_key)
 
     try:
-        # Ouvrir en mode lecture+écriture binaire, créer si n'existe pas
-        if os.path.exists(target_file):
-            mode = 'r+b'
-        else:
-            # Premier chunk: créer le fichier
-            mode = 'wb'
+        # Acquérir le lock pour ce fichier spécifique
+        with file_lock:
+            # Utiliser os.open avec O_CREAT pour création atomique
+            # Évite le TOCTOU (time-of-check-time-of-use) entre exists() et open()
+            flags = os.O_RDWR | os.O_CREAT
+            fd = os.open(target_file, flags, 0o644)
 
-        with open(target_file, mode) as f:
-            f.seek(write_position)
-            bytes_written = f.write(chunk_data)
+            try:
+                with os.fdopen(fd, 'r+b') as f:
+                    f.seek(write_position)
+                    bytes_written = f.write(chunk_data)
 
-            # DATA-01: Verifier que tous les bytes ont ete ecrits
-            if bytes_written != chunk_size:
-                logger.error(f"❌ DATA-01: Ecriture incomplete: {bytes_written}/{chunk_size} bytes pour {file_path}")
-                raise IOError(f"Ecriture incomplete: {bytes_written}/{chunk_size} bytes")
+                    # DATA-01: Verifier que tous les bytes ont ete ecrits
+                    if bytes_written != chunk_size:
+                        logger.error(f"❌ DATA-01: Ecriture incomplete: {bytes_written}/{chunk_size} bytes pour {file_path}")
+                        raise IOError(f"Ecriture incomplete: {bytes_written}/{chunk_size} bytes")
+            except:
+                # fd est fermé par fdopen, pas besoin de os.close(fd) ici
+                raise
 
     except Exception as e:
         logger.error(f"❌ Erreur écriture chunk {chunk_index} pour {file_path}: {e}")
@@ -659,6 +686,10 @@ def complete_file(
 
         logger.info(f"{'✅' if verified else '❌'} Fichier {'vérifié' if verified else 'ERREUR'}: {upload_id}/{file_path}")
 
+        # SEC: Libérer le lock du fichier maintenant qu'il est complet
+        file_lock_key = f"{upload_id}_{safe_file_path}"
+        _release_file_lock(file_lock_key)
+
         return {
             "status": "completed" if verified else "error",
             "file_path": file_path,
@@ -669,6 +700,9 @@ def complete_file(
 
     except Exception as e:
         logger.error(f"❌ Erreur vérification {file_path}: {e}")
+        # SEC: Libérer le lock même en cas d'erreur
+        file_lock_key = f"{upload_id}_{safe_file_path}"
+        _release_file_lock(file_lock_key)
         return {
             "status": "error",
             "file_path": file_path,

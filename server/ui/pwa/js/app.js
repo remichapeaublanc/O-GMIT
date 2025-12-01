@@ -2626,7 +2626,8 @@
                 // Décaler le contenu
                 document.body.style.paddingTop = '50px';
             }
-            blockedBanner.innerHTML = '⚠️ Vous avez été temporairement bloqué. Veuillez contacter un administrateur.';
+            // SEC: textContent au lieu de innerHTML pour éviter XSS
+            blockedBanner.textContent = '⚠️ Vous avez été temporairement bloqué. Veuillez contacter un administrateur.';
             blockedBanner.style.display = 'block';
         }
 
@@ -2660,7 +2661,8 @@
                 document.body.prepend(adminBanner);
                 document.body.style.paddingTop = '50px';
             }
-            adminBanner.innerHTML = '⚠️ ' + message;
+            // SEC: textContent au lieu de innerHTML pour éviter XSS
+            adminBanner.textContent = '⚠️ ' + message;
             adminBanner.style.display = 'block';
         }
 

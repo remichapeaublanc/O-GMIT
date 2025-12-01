@@ -192,7 +192,8 @@ def verify_token(x_api_token: Optional[str] = Header(None, alias="X-API-Token"))
     # Vérifier validité du token
     token_info = get_token_info(x_api_token)
     if not token_info:
-        logger.warning(f"❌ Token invalide ou révoqué: {x_api_token[:20]}...")
+        # SEC: Ne pas exposer plus de 6 caractères du token dans les logs
+        logger.warning(f"❌ Token invalide ou révoqué (préfixe: {x_api_token[:6]}...)")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token API invalide ou révoqué."

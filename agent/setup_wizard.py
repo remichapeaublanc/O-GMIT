@@ -224,7 +224,9 @@ LOG_TO_FILE=TRUE
     try:
         with open(".env", "w") as f:
             f.write(env_content)
-        print(f"\n{GREEN}📝 Configuration sauvegardée.{RESET}")
+        # SEC: Permissions 0600 pour protéger le token API (lecture/écriture propriétaire seulement)
+        os.chmod(".env", 0o600)
+        print(f"\n{GREEN}📝 Configuration sauvegardée (permissions: 0600).{RESET}")
     except Exception as e:
         print(f"{RED}Erreur écriture : {e}{RESET}")
 
