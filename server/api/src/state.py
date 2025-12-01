@@ -142,7 +142,48 @@ def _save_state(state: dict):
 # --- Fonctions Publiques ---
 
 def get_full_state() -> dict:
-    with STATE_LOCK: return _read_state()
+    """
+    Retourne l'état complet avec nettoyage automatique des jobs bloqués.
+    """
+    with STATE_LOCK:
+        state = _read_state()
+        # v10.17.23: Auto-timeout des jobs CANCELLING sans réponse agent
+        _timeout_cancelling_jobs(state)
+        return state
+
+
+def _timeout_cancelling_jobs(state: dict, timeout_seconds: int = 30):
+    """
+    v10.17.23: Passe automatiquement les jobs CANCELLING à CANCELLED
+    si l'agent n'a pas répondu dans le délai imparti.
+
+    Cela évite les jobs "zombies" quand l'agent PWA/macOS n'est plus connecté.
+
+    Args:
+        state: État actuel (modifié in-place si nécessaire)
+        timeout_seconds: Délai avant passage automatique à CANCELLED (défaut: 30s)
+    """
+    now = time.time()
+    changed = False
+
+    for job in state.get("jobs", []):
+        if job.get("status") != "CANCELLING":
+            continue
+
+        # Vérifier depuis combien de temps le job est en CANCELLING
+        updated_at = job.get("updated_at", 0)
+        elapsed = now - updated_at
+
+        if elapsed > timeout_seconds:
+            job["status"] = "CANCELLED"
+            job["error_message"] = f"Annulation automatique (agent non répondu après {timeout_seconds}s)"
+            job["updated_at"] = now
+            job["command"] = None  # Effacer la commande
+            changed = True
+            logger.info(f"⏱️ Job {job.get('id')} auto-annulé (timeout CANCELLING: {elapsed:.0f}s > {timeout_seconds}s)")
+
+    if changed:
+        _save_state(state)
 
 
 def trigger_manual_backup(label: str = "user_req") -> bool:
