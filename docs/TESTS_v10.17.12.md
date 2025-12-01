@@ -1,6 +1,7 @@
-# Plan de Tests O-GMIT v10.17.5
+# Plan de Tests O-GMIT v10.17.12
 
 **Date de création:** 2025-11-30
+**Dernière mise à jour:** 2025-12-01
 **Objectif:** Vérifier que tous les cas de figure sont correctement gérés avec les dialogs de confirmation AVANT création de job.
 
 ---
@@ -363,8 +364,9 @@
 - **Découvert lors de:** Test N2 (2025-11-30)
 - **Description:** Quand une carte DELTA est détectée, le Dashboard crée d'abord le job puis affiche le dialog de choix dans le job créé. Le comportement attendu est d'afficher le dialog AVANT de créer le job, dans la zone d'importation.
 - **Fichier concerné:** `/Volumes/O-GMIT_Server/ui/src/main.py`
-- **Statut:** 🔴 À CORRIGER
+- **Statut:** ✅ CORRIGÉ (v10.17.10)
 - **Priorité:** HAUTE
+- **Solution:** Nouveau statut `PRESCAN_NEW` qui skip la re-identification dans le worker
 
 ---
 
@@ -392,3 +394,8 @@
 | Date | Testeur | Tests effectués | Résultat |
 |------|---------|-----------------|----------|
 | 2025-11-30 | Rémi | P1-P3, N1, N2 | 4 passés, 1 partiel (BUG-001) |
+| 2025-12-01 | Rémi | Tests ETA Session 3/4 | BUG-001 corrigé, ETA amélioré |
+
+## Voir aussi
+
+- `docs/TESTS_ETA_2025-12-01.md` - Tests détaillés de l'algorithme ETA

@@ -1,6 +1,6 @@
 # O-GMIT - Guide Claude Code
 
-**Version actuelle:** v10.17.8
+**Version actuelle:** v10.17.12
 **Date de mise à jour:** 2025-12-01
 
 ---

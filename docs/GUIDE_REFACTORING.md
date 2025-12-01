@@ -1,7 +1,7 @@
-# Guide de Refactoring O-GMIT v10.17
+# Guide de Refactoring O-GMIT v10.17.12
 
-**Date**: 29 novembre 2025
-**Statut**: En cours
+**Date**: 1 décembre 2025
+**Statut**: Phase 2 terminée, Phase 3-4 en attente
 
 ---
 
@@ -38,7 +38,7 @@ api/src/
     └── system.py        # /api/system/*
 ```
 
-### Phase 3: Dashboard Refactoring 🔄 Structure créée
+### Phase 3: Dashboard Refactoring ⏳ En attente
 - Structure de dossiers créée
 - Fichiers __init__.py créés
 - **Refactoring du code à finaliser**

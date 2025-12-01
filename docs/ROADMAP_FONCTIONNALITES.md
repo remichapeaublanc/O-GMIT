@@ -1,7 +1,8 @@
 # Roadmap des Fonctionnalités O-GMIT
 
 **Date de création**: 28 novembre 2025
-**Version actuelle**: v10.17.0-beta
+**Dernière mise à jour**: 1 décembre 2025
+**Version actuelle**: v10.17.12
 
 Ce document liste les fonctionnalités à développer ou améliorer, classées par priorité.
 
@@ -82,33 +83,6 @@ config/
 
 ---
 
-### F05 - Amélioration ETA
-**Priorité**: Haute
-**Composants**: Agent (worker.py), PWA
-
-**Description**: Améliorer l'estimation du temps restant pour qu'elle soit plus rapide à apparaître, même si moins précise au début.
-
-**Problèmes actuels**:
-- ETA "Calcul..." pendant les 10 premiers échantillons (WARMUP_SAMPLES)
-- Peut prendre 5-10 secondes avant d'afficher une estimation
-
-**Solutions proposées**:
-1. **ETA optimiste rapide**: Dès le 3ème échantillon, afficher une estimation basée sur la vitesse moyenne instantanée
-2. **ETA à deux phases**:
-   - Phase 1 (0-10 samples): ETA basée sur vitesse moyenne simple
-   - Phase 2 (10+ samples): ETA avec lissage et pessimisme (actuel)
-3. **Indicateur de confiance**: Afficher `~XX min` (approximatif) puis `XX min` (précis)
-
-**Constantes à ajuster** (`constants.yaml`):
-```yaml
-eta:
-  warmup_samples: 3      # Réduire de 10 à 3
-  initial_pessimism: 1.2 # Plus pessimiste au début
-  smoothing_alpha: 0.1   # Plus réactif
-```
-
----
-
 ### F06 - Meilleure gestion des erreurs
 **Priorité**: Haute
 **Composants**: PWA, Dashboard, Agent
@@ -152,7 +126,7 @@ eta:
 ## Terminé
 
 ### F01 - Mise à jour dynamique cadreur/caméra ✅
-**Implémenté**: v10.17 (29 novembre 2025)
+**Implémenté**: v10.17.0 (29 novembre 2025)
 
 **Fonctionnalités livrées**:
 - Endpoint `PATCH /api/jobs/{job_id}/metadata` pour modifier cadreur, caméra, date
@@ -164,8 +138,23 @@ eta:
 
 ---
 
+### F05 - Amélioration ETA ✅
+**Implémenté**: v10.17.11 (1 décembre 2025)
+
+**Fonctionnalités livrées**:
+- Algorithme ETA refactoré avec nouveaux paramètres :
+  - `SMOOTHING_ALPHA`: 0.05 → 0.15 (3x plus réactif)
+  - `PESSIMISM_BASE`: 0.5 → 0.3 (moins pessimiste)
+  - `RAMP_START`: 0.4 → 0.7 (début moins extrême)
+  - `END_FACTOR_MAX`: 1.3 (évite l'optimisme en fin de transfert)
+- Plafonnement sigma à 50% de la vitesse moyenne
+- ETA max basé sur débit minimum 10 MB/s (plus d'affichage "> 24h")
+- Tests validés sur 4 cartes en parallèle (Session 3 et 4)
+
+---
+
 ### F08 - Statistiques NAS en temps réel ✅
-**Implémenté**: v10.17 (29 novembre 2025)
+**Implémenté**: v10.17.0 (29 novembre 2025)
 
 **Fonctionnalités livrées**:
 - Endpoint `GET /api/system/stats` pour récupérer les stats système

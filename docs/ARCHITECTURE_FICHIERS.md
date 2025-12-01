@@ -1,4 +1,6 @@
-# Architecture des Fichiers O-GMIT v10.14
+# Architecture des Fichiers O-GMIT v10.17.12
+
+**Date de mise à jour:** 1 décembre 2025
 
 Ce document décrit l'organisation des fichiers de configuration et de données du système O-GMIT.
 
@@ -10,6 +12,7 @@ Ce document décrit l'organisation des fichiers de configuration et de données 
 /Volumes/O-GMIT_Server/          # Racine du serveur (NAS Synology)
 ├── config/                       # 📁 CONFIGURATION (éditable par admin)
 │   ├── settings.yaml            # Config projet et validation dates
+│   ├── constants.yaml           # Constantes centralisées (v10.17.12)
 │   ├── operators.json           # Liste officielle des cadreurs
 │   ├── cameras.json             # Liste officielle des caméras
 │   ├── custom_entries.json      # Entrées ajoutées par utilisateurs
@@ -18,20 +21,38 @@ Ce document décrit l'organisation des fichiers de configuration et de données 
 ├── data/                         # 📁 DONNÉES (généré automatiquement)
 │   ├── tasks.json               # État des jobs (historique complet)
 │   ├── tasks_wal.log            # Write-Ahead Log (récupération crash)
+│   ├── files_index.db           # Index SQLite des fichiers (v10.15+)
 │   ├── blocked_devices.json     # Devices bloqués + historique
 │   ├── card_hashes.json         # Signatures cartes (anti-doublon)
+│   ├── activity_log.json        # Log d'activité centralisé (v10.17+)
 │   └── backups/                 # Sauvegardes automatiques
 │       └── tasks.boot_last.json # Dernier état avant redémarrage
 │
 ├── api/                          # 📁 CODE API
 │   ├── tokens.yaml              # ⚠️ SENSIBLE: Tokens d'authentification
 │   ├── src/                     # Code source Python
+│   │   ├── main.py              # Point d'entrée FastAPI
+│   │   ├── state.py             # Gestion état global
+│   │   ├── auth.py              # Authentification
+│   │   ├── upload.py            # Gestion uploads PWA
+│   │   ├── card_identity.py     # Identification cartes (v10.15+)
+│   │   ├── files_index.py       # Index SQLite (v10.15+)
+│   │   ├── constants.py         # Chargement constantes
+│   │   ├── models/              # Modèles Pydantic
+│   │   │   └── requests.py
+│   │   └── routes/              # Endpoints API (v10.17+)
+│   │       ├── jobs.py
+│   │       ├── cards.py
+│   │       ├── uploads.py
+│   │       └── ...
 │   └── Dockerfile
 │
 ├── ui/                           # 📁 INTERFACES
 │   ├── src/main.py              # Dashboard Streamlit
 │   ├── pwa/                     # Agent Web (PWA)
-│   │   ├── index.html
+│   │   ├── index.html           # Page principale PWA
+│   │   ├── js/app.js            # Logique JavaScript séparée (v10.17+)
+│   │   ├── css/main.css         # Styles séparés (v10.17+)
 │   │   ├── manifest.json
 │   │   └── nginx.conf
 │   └── Dockerfile
@@ -311,4 +332,4 @@ tokens:
 
 ---
 
-*Document généré le 28/11/2025 - O-GMIT v10.14.2*
+*Document mis à jour le 01/12/2025 - O-GMIT v10.17.12*

@@ -35,8 +35,10 @@ NAS_LOCAL_MOUNT = os.environ.get("NAS_LOCAL_MOUNT", "/Volumes/O-GMIT_Data")
 RSYNC_BIN = shutil.which("rsync") or "/usr/bin/rsync"
 
 # --- CONSTANTES ---
+# v10.17.12: Harmonisation avec PWA et card_scanner.py
 IGNORED_DIRS = {".Spotlight-V100", ".fseventsd", ".Trashes", "System Volume Information", "$RECYCLE.BIN"}
-IGNORED_FILES = {".DS_Store"}
+IGNORED_FILES = {".DS_Store", ".localized", "Thumbs.db", "desktop.ini"}
+IGNORED_PREFIXES = {".", "._"}  # Fichiers cachés et resource forks macOS
 SAMPLE_SIZE = 1024 * 1024  # 1 MB
 HASH_THRESHOLD_SIZE = 50 * 1024 * 1024
 
@@ -234,13 +236,21 @@ class AsyncRsyncWorker:
         first_file_hash = "nohash"
         try:
             for root, dirs, files in os.walk(self.source):
-                # v10.15.2: Filtrer aussi les dossiers cachés (commençant par .)
-                dirs[:] = [d for d in dirs if d not in IGNORED_DIRS and not d.startswith(".")]
+                # v10.17.12: Filtrer dossiers ignorés et cachés (harmonisation)
+                dirs[:] = [d for d in dirs if d not in IGNORED_DIRS and not any(d.startswith(p) for p in IGNORED_PREFIXES)]
                 for f in files:
-                    if f.startswith("."): continue
+                    # v10.17.12: Filtrer fichiers ignorés, préfixes et fichiers vides
+                    if f in IGNORED_FILES:
+                        continue
+                    if any(f.startswith(p) for p in IGNORED_PREFIXES):
+                        continue
                     fp = os.path.join(root, f)
                     try:
                         s = os.path.getsize(fp)
+                        # v10.17.12: Ignorer fichiers vides (harmonisation PWA)
+                        if s == 0:
+                            logger.debug(f"Fichier vide ignoré: {f}")
+                            continue
                         total_size += s
                         if first_file_hash == "nohash" and s > SAMPLE_SIZE:
                             hasher = xxhash.xxh64()
@@ -268,18 +278,26 @@ class AsyncRsyncWorker:
                 self.temp_mhl_path = tmp_file.name
 
             for root, dirs, files in os.walk(self.source):
-                # v10.15.2: Filtrer aussi les dossiers cachés (commençant par .)
-                dirs[:] = [d for d in dirs if d not in IGNORED_DIRS and not d.startswith(".")]
+                # v10.17.12: Filtrer dossiers ignorés et cachés (harmonisation)
+                dirs[:] = [d for d in dirs if d not in IGNORED_DIRS and not any(d.startswith(p) for p in IGNORED_PREFIXES)]
                 for file_name in files:
-                    # v10.15.2: Filtrer TOUS les fichiers cachés (commençant par .)
-                    # Cela inclut .DS_Store, ._*, .TemporaryItems, etc.
-                    if file_name.startswith(".") or file_name.endswith(".mhl.json"):
+                    # v10.17.12: Filtrer fichiers ignorés, préfixes et fichiers MHL
+                    if file_name in IGNORED_FILES:
+                        continue
+                    if any(file_name.startswith(p) for p in IGNORED_PREFIXES):
+                        continue
+                    if file_name.endswith(".mhl.json"):
                         continue
                     full_path = os.path.join(root, file_name)
                     relative_path = os.path.relpath(full_path, self.source)
                     try:
                         stats = os.stat(full_path)
                         f_size = stats.st_size
+
+                        # v10.17.12: Ignorer fichiers vides (harmonisation PWA)
+                        if f_size == 0:
+                            logger.debug(f"Fichier vide ignoré: {file_name}")
+                            continue
 
                         if f_size > HASH_THRESHOLD_SIZE:
                             # Gros fichiers: hash du début + fin (lecture disque)
@@ -422,6 +440,7 @@ class AsyncRsyncWorker:
     def _build_rsync_command(self, mode: str = "STANDARD") -> List[str]:
         """
         v10.15: Construit la commande rsync selon le mode.
+        v10.17.12: Ajout exclusion préfixes (fichiers cachés, resource forks)
 
         Args:
             mode: "STANDARD", "RESUME", ou "DELTA"
@@ -435,6 +454,9 @@ class AsyncRsyncWorker:
             rsync_flags.extend(["--exclude", d])
         for f in IGNORED_FILES:
             rsync_flags.extend(["--exclude", f])
+        # v10.17.12: Exclure fichiers par préfixe (cachés et resource forks)
+        for p in IGNORED_PREFIXES:
+            rsync_flags.extend(["--exclude", f"{p}*"])
 
         if mode == "RESUME":
             rsync_flags.extend(["--inplace", "--no-whole-file", "--size-only", "-i"])

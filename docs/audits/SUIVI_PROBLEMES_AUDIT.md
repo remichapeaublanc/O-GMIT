@@ -1,7 +1,7 @@
 # Suivi des Problèmes Identifiés dans les Audits O-GMIT
 
-**Date de consolidation**: 28 novembre 2025 (mis à jour nuit)
-**Versions auditées**: v10.10, v10.12.3, v10.14.2, **v10.16.0**
+**Date de consolidation**: 1 décembre 2025
+**Versions auditées**: v10.10, v10.12.3, v10.14.2, v10.16.0, **v10.17.12**
 
 Ce document analyse l'état actuel de chaque problème identifié dans les audits précédents.
 
@@ -307,29 +307,52 @@ Persistance de session demandée par l'utilisateur.
 
 ---
 
+## NOUVEAUTÉS v10.17.x (29 Nov - 1 Dec 2025)
+
+### Fonctionnalités ajoutées
+| ID | Version | Fonctionnalité | Évaluation |
+|----|---------|----------------|------------|
+| F01 | v10.17.0 | Modification métadonnées post-transfert | ✅ Implémenté |
+| F08 | v10.17.0 | Stats NAS temps réel (stockage, réseau) | ✅ Implémenté |
+| DELTA-FIX | v10.17.10 | Correction bug dialog DELTA | ✅ Corrigé via PRESCAN_NEW |
+| ETA | v10.17.11 | Algorithme ETA refactoré | ✅ Amélioré (+réactivité, -erreurs) |
+| HARM | v10.17.12 | Harmonisation constantes agents | ✅ IGNORED_PREFIXES centralisé |
+
+### Corrections v10.17.x
+| ID | Description | Statut |
+|----|-------------|--------|
+| BUG-001 | Dialog DELTA après création job | ✅ Corrigé (PRESCAN_NEW) |
+| ETA-01 | ETA "> 24h" absurdes | ✅ Corrigé (plafonnement) |
+| ETA-02 | ETA trop pessimiste au début | ✅ Amélioré (RAMP_START 0.7) |
+| ETA-03 | ETA trop optimiste à la fin | ✅ Amélioré (END_FACTOR_MAX 1.3) |
+| HASH-01 | Hash petits fichiers inconsistant | ✅ Corrigé (virtual_sig_v2) |
+
+---
+
 ## RÉSUMÉ STATISTIQUE
 
-### Par statut (v10.16)
-| Statut | Nombre | Évolution |
-|--------|--------|-----------|
-| ✅ RÉSOLU | 27 | +3 |
-| ⚠️ PARTIELLEMENT | 4 | -1 |
-| 📌 ACCEPTÉ | 12 | +1 |
+### Par statut (v10.17.12)
+| Statut | Nombre | Évolution v10.16 → v10.17.12 |
+|--------|--------|------------------------------|
+| ✅ RÉSOLU | 32 | +5 |
+| ⚠️ PARTIELLEMENT | 4 | = |
+| 📌 ACCEPTÉ | 12 | = |
 | 🔄 OBSOLÈTE | 6 | = |
-| ❌ TOUJOURS PRÉSENT | 4 | +1 |
+| ❌ TOUJOURS PRÉSENT | 3 | -1 |
 
 ### Par priorité (problèmes non résolus)
 | Priorité | Items | Détails |
 |----------|-------|---------|
 | Critique | 0 | - |
 | Important | 2 | Bare excepts, polling sans backoff |
-| Mineur | 3 | JSDoc, CSS inline, constantes dupliquées |
+| Mineur | 2 | JSDoc, CSS inline |
 
 ### Évolution dette technique
 ```
-v10.14: ████████████████░░░░ (16 problèmes actifs)
-v10.16: ██████░░░░░░░░░░░░░░ (6 problèmes actifs)
-        Réduction: 62.5%
+v10.14:    ████████████████░░░░ (16 problèmes actifs)
+v10.16:    ██████░░░░░░░░░░░░░░ (6 problèmes actifs)
+v10.17.12: █████░░░░░░░░░░░░░░░ (5 problèmes actifs)
+           Réduction totale: 69%
 ```
 
 ---
@@ -357,5 +380,5 @@ Les problèmes restants sont soit :
 
 ---
 
-*Document mis à jour le 28/11/2025 (nuit)*
+*Document mis à jour le 01/12/2025*
 *🤖 Generated with [Claude Code](https://claude.com/claude-code)*

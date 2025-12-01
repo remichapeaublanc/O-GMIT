@@ -27,8 +27,10 @@ from enum import Enum
 logger = logging.getLogger(__name__)
 
 # Constantes (partagées avec worker.py)
+# v10.17.12: Harmonisation avec PWA
 IGNORED_DIRS = {".Spotlight-V100", ".fseventsd", ".Trashes", "System Volume Information", "$RECYCLE.BIN"}
-IGNORED_FILES = {".DS_Store"}
+IGNORED_FILES = {".DS_Store", ".localized", "Thumbs.db", "desktop.ini"}
+IGNORED_PREFIXES = {".", "._"}  # Fichiers cachés et resource forks macOS
 SAMPLE_SIZE = 1024 * 1024  # 1 MB
 HASH_THRESHOLD_SIZE = 50 * 1024 * 1024  # 50 MB
 
@@ -355,7 +357,12 @@ class CardScanner:
                 dirs[:] = [d for d in dirs if d not in IGNORED_DIRS and not d.startswith(".")]
 
                 for file_name in files:
-                    if file_name.startswith(".") or file_name.endswith(".mhl.json"):
+                    # v10.17.12: Harmonisation avec PWA - utiliser IGNORED_FILES et IGNORED_PREFIXES
+                    if file_name in IGNORED_FILES:
+                        continue
+                    if any(file_name.startswith(prefix) for prefix in IGNORED_PREFIXES):
+                        continue
+                    if file_name.endswith(".mhl.json"):
                         continue
 
                     full_path = os.path.join(root, file_name)
@@ -364,6 +371,11 @@ class CardScanner:
                     try:
                         stats = os.stat(full_path)
                         f_size = stats.st_size
+
+                        # v10.17.12: Ignorer les fichiers vides (harmonisation PWA)
+                        if f_size == 0:
+                            logger.debug(f"Fichier vide ignoré: {file_name}")
+                            continue
 
                         if f_size > HASH_THRESHOLD_SIZE:
                             # Gros fichiers: hash du début + fin
