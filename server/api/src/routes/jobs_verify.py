@@ -1,9 +1,12 @@
 """
-Logique de vérification d'intégrité - O-GMIT API v10.17
+Logique de vérification d'intégrité - O-GMIT API v10.17.9
 Tâche de fond pour vérifier les fichiers transférés
+
+v10.17.9: Fix encodage Unicode NFC/NFD pour noms de fichiers avec accents
 """
 import os
 import logging
+import unicodedata
 
 from state import get_job, update_job_status
 
@@ -68,7 +71,11 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
 
     for f in files_list:
         f_rel = f.get("path")
-        f_full = os.path.join(real_path, f_rel)
+        # v10.17.9: Normaliser en NFC pour compatibilité macOS (NFD) -> Linux (NFC)
+        # macOS utilise NFD (décomposé): é = e + accent combinant
+        # Linux utilise NFC (composé): é = caractère unique
+        f_rel_normalized = unicodedata.normalize("NFC", f_rel)
+        f_full = os.path.join(real_path, f_rel_normalized)
 
         if not os.path.exists(f_full):
             errors.append(f"Manquant: {f_rel}")

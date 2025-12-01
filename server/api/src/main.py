@@ -1,11 +1,9 @@
 """
-O-GMIT Orchestrator API v10.17.8
+O-GMIT Orchestrator API v10.17.9
 Point d'entrée principal - Architecture modulaire avec routes séparées
 
+v10.17.9: Fix encodage Unicode NFC/NFD (faux CORRUPTED sur fichiers avec accents)
 v10.17.8: Ajout logging fichier (RotatingFileHandler)
-- Logs écrits dans /app/data/api.log
-- Rotation automatique (5 Mo max, 3 backups)
-- Accessible via SSH ou endpoint API
 """
 import os
 import logging
@@ -148,5 +146,5 @@ try:
 except Exception as e:
     logger.warning(f"⚠️ Initialisation index SQLite: {e}")
 
-logger.info(f"🚀 O-GMIT API v10.17.8 démarrée")
+logger.info(f"🚀 O-GMIT API v10.17.9 démarrée")
 logger.info(f"📝 Logs fichier: {LOG_FILE}")
