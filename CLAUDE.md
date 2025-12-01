@@ -548,7 +548,85 @@ git push
 
 ---
 
-## BUGS CONNUS (v10.17.8)
+## TESTS DEPUIS MACOS
+
+### Lancer l'agent macOS
+
+```bash
+# Activer l'environnement virtuel et lancer l'agent
+cd /Users/example/Documents/O-GMIT_Master/agent
+source venv/bin/activate
+python3 src/main.py
+```
+
+### Suivre les transferts en temps réel
+
+```bash
+# Méthode 1 : Polling de l'état API (toutes les 2 secondes)
+watch -n 2 'curl -s "http://192.168.1.200:9000/api/state" -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+for j in d.get(\"jobs\", []):
+    if j.get(\"status\") == \"RUNNING\":
+        print(f\"{j.get(\"source\",\"?\")}: {j.get(\"progress\",0)}% | ETA: {j.get(\"eta\",\"N/A\")} | Speed: {j.get(\"speed\",\"N/A\")}\")"'
+
+# Méthode 2 : Commande curl simple (exécuter plusieurs fois)
+curl -s "http://192.168.1.200:9000/api/state" -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" | python3 -m json.tool | grep -E '"status"|"progress"|"eta"|"speed"'
+
+# Méthode 3 : Script de monitoring avec timestamps
+while true; do
+  echo "=== $(date +%H:%M:%S) ==="
+  curl -s "http://192.168.1.200:9000/api/state" -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+for j in d.get('jobs', []):
+    s = j.get('status')
+    if s in ['RUNNING', 'VERIFYING_SERVER', 'PENDING']:
+        print(f\"{j.get('source','?')[:20]:20} | {s:18} | {j.get('progress',0):3}% | ETA: {j.get('eta','N/A'):10} | {j.get('speed','N/A')}\")"
+  sleep 5
+done
+```
+
+### Analyser les résultats après transfert
+
+```bash
+# 1. Vérifier le statut final des jobs
+curl -s "http://192.168.1.200:9000/api/state" -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+for j in d.get('jobs', []):
+    print(f\"{j.get('status'):18} | {j.get('source','?')[:25]:25} | {j.get('total_size',0)/1e9:.1f} GB | Files: {j.get('total_files',0)}\")"
+
+# 2. Voir les jobs d'aujourd'hui
+curl -s "http://192.168.1.200:9000/api/state" -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" | python3 -c "
+import json,sys
+from datetime import datetime
+d=json.load(sys.stdin)
+today = datetime.now().strftime('%Y-%m-%d')
+for j in d.get('jobs', []):
+    created = datetime.fromtimestamp(j.get('created_at',0)).strftime('%Y-%m-%d %H:%M')
+    if today in created:
+        print(f\"{created} | {j.get('status'):15} | {j.get('source','?')[:20]}\")"
+
+# 3. Compter les fichiers dans la base SQLite
+ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/data/files_index.db 'SELECT COUNT(*) as total, project_name FROM files GROUP BY project_name;'"
+
+# 4. Vérifier les logs pour les erreurs
+curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" "http://192.168.1.200:9000/api/admin/logs?level=ERROR&lines=20"
+```
+
+### Tests de transferts en parallèle
+
+Pour tester plusieurs transferts simultanés (comme dans Session 3/4 des tests ETA) :
+
+1. **Insérer plusieurs cartes** dans le Mac
+2. **Créer les jobs depuis le Dashboard** (http://192.168.1.200:8501)
+3. **Monitorer avec le script de suivi** ci-dessus
+4. **Analyser les résultats** dans `docs/TESTS_ETA_2025-12-01.md`
+
+---
+
+## BUGS CONNUS (v10.17.12)
 
 *Aucun bug critique connu.*
 
@@ -556,7 +634,11 @@ git push
 
 | Bug | Description | Corrigé en |
 |-----|-------------|------------|
-| BUG-001 | Dialog DELTA s'affichait après création de job | v10.17.5 |
+| BUG-001 | Dialog DELTA s'affichait après création de job | v10.17.10 (PRESCAN_NEW) |
+| ETA "> 24h" | ETA absurdes affichées pour longs transferts | v10.17.11 |
+| ETA trop pessimiste | ETA +100% au début des transferts | v10.17.11 (RAMP_START 0.7) |
+| ETA trop optimiste | ETA -50% en fin de transfert | v10.17.11 (END_FACTOR_MAX 1.3) |
+| Hash petits fichiers | Inconsistance hash <50MB entre agents | v10.17.12 (virtual_sig_v2) |
 | project_name='Unknown' | Agent envoyait 'Unknown' au lieu du vrai projet | v10.17.7 |
 
 ---
@@ -583,8 +665,10 @@ Error: unable to open database file (14)
 
 | Date | Version | Travail effectué |
 |------|---------|------------------|
-| 2025-12-01 | v10.17.8 | Logging fichier (api.log), endpoint /api/admin/logs, accès Docker sudo, documentation complète accès Claude |
-| 2025-12-01 | v10.17.8 | Nettoyage logs DEBUG, cache cartes persistant, documentation SQLite/SMB |
+| 2025-12-01 | v10.17.12 | Harmonisation agents (IGNORED_PREFIXES, virtual_sig_v2), nettoyage documentation, CLAUDE.md avec tests macOS |
+| 2025-12-01 | v10.17.11 | Refonte algorithme ETA (RAMP_START, END_FACTOR_MAX, SMOOTHING_ALPHA) |
+| 2025-12-01 | v10.17.10 | Correction BUG-001 (dialog DELTA avant job via PRESCAN_NEW) |
+| 2025-12-01 | v10.17.8 | Logging fichier (api.log), endpoint /api/admin/logs, documentation SQLite/SMB |
 | 2025-12-01 | v10.17.7 | Correction bug project_name='Unknown', tests DELTA réussis |
 | 2025-11-30 | v10.17.5 | Audit complet, corrections SQL, filtre projet DELTA, documentation |
 | 2025-11-29 | v10.17.4 | Corrections bugs détection cartes |
@@ -593,9 +677,11 @@ Error: unable to open database file (14)
 
 ## DOCUMENTS DE RÉFÉRENCE
 
-- `docs/AUDIT_COMPLET_v10.17.5.md` - Audit exhaustif du code
-- `docs/TESTS_v10.17.5.md` - Plan de tests complet
-- `docs/ARCHITECTURE_GLOBALE_O-GMIT.html` - Vue d'ensemble visuelle
+- `docs/audits/SUIVI_PROBLEMES_AUDIT.md` - Suivi consolidé tous audits (v10.10 → v10.17.12)
+- `docs/TESTS_v10.17.12.md` - Plan de tests complet avec statut
+- `docs/ROADMAP_FONCTIONNALITES.md` - Fonctionnalités à développer et terminées
+- `docs/GUIDE_REFACTORING.md` - État du refactoring API/Dashboard/PWA
+- `docs/ARCHITECTURE_FICHIERS.md` - Structure des fichiers du projet
 
 ---
 
