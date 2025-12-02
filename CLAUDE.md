@@ -1,7 +1,42 @@
 # O-GMIT - Guide Claude Code
 
-**Version actuelle:** v10.17.12
-**Date de mise à jour:** 2025-12-01
+**Version actuelle:** v10.19
+**Date de mise à jour:** 2025-12-02
+
+---
+
+## ⚠️ RÈGLE CRITIQUE - DASHBOARD REACT vs STREAMLIT ⚠️
+
+### DASHBOARD ACTUEL = REACT (prototype en développement)
+
+```
+DASHBOARD ACTUEL (à modifier par défaut):
+/Volumes/O-GMIT_Server/ui-react/src/    → Code React (TypeScript/JSX)
+URL: http://192.168.1.200:8502
+
+ANCIEN DASHBOARD (NE PAS MODIFIER sauf demande explicite):
+/Volumes/O-GMIT_Server/ui/src/main.py   → Streamlit (Python) - LEGACY
+URL: http://192.168.1.200:8501
+```
+
+### Règle absolue
+
+| Quand l'utilisateur dit... | Modifier... |
+|---------------------------|-------------|
+| "le dashboard" | **React** (`/Volumes/O-GMIT_Server/ui-react/`) |
+| "l'interface" | **React** (`/Volumes/O-GMIT_Server/ui-react/`) |
+| "ajoute un bouton" | **React** (`/Volumes/O-GMIT_Server/ui-react/`) |
+| "l'ancien dashboard" | Streamlit (`/Volumes/O-GMIT_Server/ui/`) |
+| "Streamlit" | Streamlit (`/Volumes/O-GMIT_Server/ui/`) |
+
+### Containers Docker
+
+| Container | Port | Description | À MODIFIER ? |
+|-----------|------|-------------|--------------|
+| `ogmit-react-server` | 8502 | Dashboard React (ACTUEL) | ✅ OUI |
+| `ogmit-ui-server` | 8501 | Dashboard Streamlit (ANCIEN) | ❌ NON |
+| `ogmit-api-server` | 9000 | API FastAPI | ✅ OUI |
+| `ogmit-pwa-server` | 8080 | PWA Agent Web | ✅ OUI |
 
 ---
 
@@ -28,15 +63,16 @@ ssh nas-ogmit
 # Équivalent à: ssh -i ~/.ssh/id_ogmit -p 2222 remi@192.168.1.200
 ```
 
-### Accès Docker (v10.17.8)
+### Accès Docker (v10.18.3)
 
 Claude Code a un accès **complet** aux commandes Docker via sudo sans mot de passe.
 
-**IMPORTANT :** Utiliser le chemin complet `/usr/local/bin/docker` :
+**IMPORTANT :** Utiliser `sudo /usr/local/bin/docker` ou `sudo /usr/local/bin/docker-compose` :
 
 ```bash
 # Voir les containers
 ssh nas-ogmit "sudo /usr/local/bin/docker ps"
+ssh nas-ogmit "sudo /usr/local/bin/docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'"
 
 # Logs API (dernières 50 lignes)
 ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-api-server --tail 50"
@@ -48,8 +84,21 @@ ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-api-server -f"
 ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-api-server"
 
 # Redémarrer tous les services O-GMIT
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-api-server ogmit-ui-server ogmit-pwa-server"
+ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-api-server ogmit-ui-server ogmit-pwa-server ogmit-react-server"
+
+# Build et redémarrer un service (DOCKER-COMPOSE)
+ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build ui-react"
+ssh nas-ogmit "sudo /usr/local/bin/docker-compose -f /volume1/O-GMIT_Server/docker-compose.yml up -d ui-react"
 ```
+
+### Containers O-GMIT actuels
+
+| Container | Port | Description |
+|-----------|------|-------------|
+| `ogmit-api-server` | 9000 | API FastAPI |
+| `ogmit-ui-server` | 8501 | Dashboard Streamlit (legacy) |
+| `ogmit-react-server` | 8502 | Dashboard React (nouveau) |
+| `ogmit-pwa-server` | 8080 | PWA Agent Web |
 
 ### Token API Admin
 
@@ -346,18 +395,21 @@ O-GMIT (Orchestrator - Global Media Ingest Tool) est un système de transfert s�
 ### Statuts des jobs
 
 ```
-PENDING         → Job créé, en attente de démarrage
-DELTA           → Job DELTA créé, en attente (nouveaux fichiers seulement)
-RUNNING         → Transfert en cours
-PAUSED          → Transfert en pause
-VERIFYING_SERVER→ Vérification en cours sur le serveur
-VERIFIED_OK     → Transfert réussi et vérifié
-EJECTED         → Carte éjectée après succès
-FAILED          → Échec du transfert
-TRANSFER_ERROR  → Erreur réseau pendant transfert
-CORRUPTED       → Vérification échouée (fichiers corrompus)
-CANCELLED       → Annulé par l'utilisateur
-RESUME_AVAILABLE→ Carte réinsérée, reprise possible
+PENDING          → Job créé, en attente de démarrage
+DELTA            → Job DELTA créé, en attente (nouveaux fichiers seulement)
+RUNNING          → Transfert en cours
+PAUSED           → Transfert en pause
+VERIFYING_SERVER → Vérification en cours sur le serveur
+VERIFIED_OK      → Transfert réussi et vérifié
+EJECTED          → Carte éjectée après succès
+FAILED           → Échec du transfert
+TRANSFER_ERROR   → Erreur réseau pendant transfert
+CORRUPTED        → Vérification échouée (fichiers corrompus)
+CANCELLED        → Annulé par l'utilisateur
+RESUME_AVAILABLE → Carte réinsérée, reprise possible (job FAILED)
+REPAIR_AVAILABLE → Carte réinsérée, réparation possible (job CORRUPTED) [v10.18.2]
+REVERIFY         → Re-vérification en cours avec manifest frais [v10.18.2]
+REPAIR_NEEDED    → Fichiers spécifiques à recopier identifiés [v10.18.2]
 ```
 
 ### Identification des cartes
@@ -626,7 +678,7 @@ Pour tester plusieurs transferts simultanés (comme dans Session 3/4 des tests E
 
 ---
 
-## BUGS CONNUS (v10.17.12)
+## BUGS CONNUS (v10.18.2)
 
 *Aucun bug critique connu.*
 
@@ -634,6 +686,7 @@ Pour tester plusieurs transferts simultanés (comme dans Session 3/4 des tests E
 
 | Bug | Description | Corrigé en |
 |-----|-------------|------------|
+| Message CORRUPTED identique à RESUME | Dashboard affichait le même message pour les deux cas | v10.18.2 (REPAIR_AVAILABLE) |
 | BUG-001 | Dialog DELTA s'affichait après création de job | v10.17.10 (PRESCAN_NEW) |
 | ETA "> 24h" | ETA absurdes affichées pour longs transferts | v10.17.11 |
 | ETA trop pessimiste | ETA +100% au début des transferts | v10.17.11 (RAMP_START 0.7) |
@@ -665,6 +718,7 @@ Error: unable to open database file (14)
 
 | Date | Version | Travail effectué |
 |------|---------|------------------|
+| 2025-12-02 | v10.18.2 | Workflow REVERIFY complet, statut REPAIR_AVAILABLE, audit intégrité données, package installer beta testeur |
 | 2025-12-01 | v10.17.12 | Harmonisation agents (IGNORED_PREFIXES, virtual_sig_v2), nettoyage documentation, CLAUDE.md avec tests macOS |
 | 2025-12-01 | v10.17.11 | Refonte algorithme ETA (RAMP_START, END_FACTOR_MAX, SMOOTHING_ALPHA) |
 | 2025-12-01 | v10.17.10 | Correction BUG-001 (dialog DELTA avant job via PRESCAN_NEW) |
@@ -704,11 +758,17 @@ docs/
 ```
 
 ### Documents clés
+- `docs/AUDIT_INTEGRITE_v10.18.2_2025-12-02.md` - Audit complet intégrité données (nouveau)
 - `docs/audits/SUIVI_PROBLEMES_AUDIT.md` - Suivi consolidé tous audits
 - `docs/tests/TESTS_v10.17.12.md` - Plan de tests complet avec statut
 - `docs/planning/ROADMAP_FONCTIONNALITES.md` - Fonctionnalités à développer
 - `docs/guides/GUIDE_REFACTORING.md` - État du refactoring
 - `docs/architecture/ARCHITECTURE_FICHIERS.md` - Structure des fichiers
+
+### Package Installer Beta Testeurs
+- **Emplacement:** `/Users/example/Desktop/O-GMIT_Installer_v10.18.2/`
+- **ZIP:** `/Users/example/Desktop/O-GMIT_Installer_v10.18.2.zip` (948 KB)
+- **Contenu:** Agent macOS v10.18.2 complet avec card_scanner.py
 
 ---
 

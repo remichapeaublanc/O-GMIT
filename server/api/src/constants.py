@@ -130,6 +130,9 @@ IGNORE_VOLUMES = set(get_constant("ignored", "volumes", [
 CONFIG_LISTS_CACHE_TTL = get_constant("cache", "config_lists_ttl", 120)
 STATE_CACHE_TTL = get_constant("cache", "state_ttl", 5)
 
+# v10.19: Scan progression transferts en cours
+TRANSFER_SCAN_INTERVAL = get_constant("transfer_scan", "interval_seconds", 10)  # Intervalle entre les scans
+
 
 def reload_constants():
     """Force le rechargement des constantes depuis le fichier."""

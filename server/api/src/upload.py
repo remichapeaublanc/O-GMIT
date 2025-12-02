@@ -800,6 +800,7 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
     signature = f"{upload_info['total_size']}_{xxhash.xxh64(upload_id.encode()).hexdigest()}"
 
     # Mettre à jour le job existant dans tasks.json (au lieu d'en créer un nouveau)
+    # v10.19: S'assurer que completed_files = total_files à la fin
     update_job_status(job_id, {
         "status": "VERIFIED_OK",  # Transfert + vérification OK
         "progress": 100,
@@ -808,6 +809,7 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
         "destination_path": final_path_ui,
         "final_path": final_path_ui,
         "verification_progress": 100,
+        "completed_files": total_files,  # v10.19: Forcer le compteur final
         "command": None  # Effacer toute commande en attente
     })
 

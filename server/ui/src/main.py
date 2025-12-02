@@ -429,6 +429,8 @@ if 'pending_archive_job_id' not in st.session_state:
     st.session_state.pending_archive_job_id = None
 if 'pending_archive_action' not in st.session_state:
     st.session_state.pending_archive_action = None  # "archive" ou "delete"
+if 'pending_delete_job_id' not in st.session_state:
+    st.session_state.pending_delete_job_id = None  # v10.19: Suppression définitive job bloqué
 if 'pending_edit_metadata_job_id' not in st.session_state:
     st.session_state.pending_edit_metadata_job_id = None  # v10.17 - F01: Modification métadonnées
 if 'last_known_drives' not in st.session_state:
@@ -793,6 +795,22 @@ def send_unarchive():
         pass
 
 
+def send_delete_job(job_id: str) -> bool:
+    """
+    v10.19: Supprime définitivement un job du fichier JSON.
+    À utiliser uniquement pour les jobs bloqués.
+    """
+    try:
+        resp = requests.delete(
+            f"{API_URL}/api/admin/job/{job_id}",
+            headers=get_auth_headers(),
+            timeout=5
+        )
+        return resp.status_code == 200
+    except:
+        return False
+
+
 def fetch_blocked_devices():
     """v10.14: Récupère la liste des devices bloqués depuis l'API."""
     try:
@@ -954,6 +972,47 @@ def confirm_archive_dialog():
             st.session_state.pending_archive_action = None
             st.toast(toast_msg, icon=confirm_icon)
             st.rerun()
+
+
+@st.dialog("Supprimer définitivement")
+def confirm_delete_job_dialog():
+    """
+    v10.19: Dialog de confirmation pour suppression définitive d'un job bloqué.
+    Cette action est irréversible - le job est retiré du fichier JSON.
+    """
+    job_id = st.session_state.get("pending_delete_job_id")
+
+    if not job_id:
+        st.error("Erreur: Aucun job sélectionné.")
+        return
+
+    # Trouver le job pour afficher des infos
+    job = None
+    for j in st.session_state.job_state:
+        if j['id'] == job_id:
+            job = j
+            break
+
+    st.warning("🗑️ **Supprimer DÉFINITIVEMENT cette tâche bloquée ?**")
+    st.caption("⚠️ Cette action est **irréversible**.")
+    st.caption("Le job sera retiré du fichier JSON. Les fichiers sur le NAS ne seront PAS affectés.")
+
+    if job:
+        st.info(f"**{job.get('project_name', 'N/A')}** — {job.get('cadreur', 'N/A')} — Statut: `{job.get('status')}`")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("❌ Annuler", use_container_width=True, key="cancel_delete"):
+            st.session_state.pending_delete_job_id = None
+            st.rerun()
+    with col2:
+        if st.button("🗑️ Supprimer", use_container_width=True, type="primary", key="confirm_delete"):
+            if send_delete_job(job_id):
+                st.session_state.pending_delete_job_id = None
+                st.toast("Tâche supprimée définitivement.", icon="🗑️")
+                st.rerun()
+            else:
+                st.error("Erreur lors de la suppression.")
 
 
 @st.dialog("Masquer toutes les erreurs")
@@ -1515,6 +1574,36 @@ def on_action_click(job_id, action):
     st.toast(f"Ordre envoyé : {action}", icon="📡")
 
 
+def on_delete_job_click(job_id):
+    """
+    v10.19: Demande confirmation avant suppression définitive d'un job bloqué.
+    """
+    st.session_state.pending_delete_job_id = job_id
+    confirm_delete_job_dialog()
+
+
+def confirm_delete_job():
+    """
+    v10.19: Exécute la suppression définitive après confirmation.
+    """
+    job_id = st.session_state.get("pending_delete_job_id")
+    if job_id:
+        if send_delete_job(job_id):
+            st.toast("Tâche supprimée définitivement.", icon="🗑️")
+            # Retirer le job de la liste locale immédiatement
+            st.session_state.job_state = [j for j in st.session_state.job_state if j['id'] != job_id]
+        else:
+            st.toast("Erreur lors de la suppression.", icon="❌")
+        st.session_state.pending_delete_job_id = None
+
+
+def cancel_delete_job():
+    """
+    v10.19: Annule la suppression.
+    """
+    st.session_state.pending_delete_job_id = None
+
+
 def on_clean_click():
     send_clean()
     st.toast("Succès masqués.", icon="✨")
@@ -1748,17 +1837,29 @@ def render_job_card(job, in_history=False):
                         b1.button("🛑 Annuler", key=f"dc_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
                         b2.button("📦 Archiver", key=f"arch_{job_id}", on_click=on_archive_click, args=(job_id,))
                 elif status == "DUPLICATE_DETECTED":
-                    b1, b2, b3 = st.columns(3)
+                    # v10.19: Ajout bouton suppression pour jobs bloqués
+                    b1, b2, b3, b4 = st.columns([1, 1, 1, 0.5])
                     b1.button("🔴 Annuler", key=f"dc_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
                     b2.button("🟠 Nouveau", key=f"dn_{job_id}", on_click=on_action_click, args=(job_id, "FORCE_NEW"))
                     b3.button("🟢 Réparer", key=f"dr_{job_id}", on_click=on_action_click, args=(job_id, "RESUME"))
+                    b4.button("🗑️", key=f"del_dup_{job_id}", on_click=on_delete_job_click, args=(job_id,),
+                              help="Supprimer définitivement")
                 elif status == "DELTA_DETECTED":
                     # v10.17.1: Boutons pour DELTA (nouveaux fichiers détectés sur une carte partiellement transférée)
+                    # v10.19: Ajout bouton suppression pour jobs bloqués
                     st.caption("🆕 Nouveaux fichiers détectés sur cette carte")
-                    b1, b2, b3 = st.columns(3)
+                    b1, b2, b3, b4 = st.columns([1, 1, 1, 0.5])
                     b1.button("🔴 Annuler", key=f"delta_c_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
                     b2.button("🟠 Tout copier", key=f"delta_n_{job_id}", on_click=on_action_click, args=(job_id, "FORCE_NEW"))
                     b3.button("🟢 Delta", key=f"delta_d_{job_id}", on_click=on_action_click, args=(job_id, "DELTA"))
+                    b4.button("🗑️", key=f"del_delta_{job_id}", on_click=on_delete_job_click, args=(job_id,),
+                              help="Supprimer définitivement")
+                elif status in ["PRESCAN_NEW", "PENDING"]:
+                    # v10.19: Jobs en attente qui n'ont pas démarré - peut-être bloqués
+                    # Bouton suppression pour débloquer si l'agent ne répond pas
+                    _, bin_col = st.columns([3, 1])
+                    bin_col.button("🗑️", key=f"del_pending_{job_id}", on_click=on_delete_job_click, args=(job_id,),
+                                   help="Supprimer définitivement")
                 elif status == "RESUME_AVAILABLE":
                     # v10.18: Option B - Reprise UNIQUEMENT via zone d'import (pas de bouton ici)
                     # Ceci évite la confusion du double chemin de reprise
@@ -2404,6 +2505,9 @@ def dashboard_fragment():
             with col2:
                 if st.button("🟠 Nouvelle copie", use_container_width=True, key="dup_new"):
                     # Créer un nouveau job malgré le doublon
+                    # v10.19: prescan_validated=True pour skip la re-identification par l'agent
+                    # L'utilisateur a déjà confirmé qu'il veut une nouvelle copie
+                    params["prescan_validated"] = True
                     send_create(params)
                     st.toast("💾 Nouvelle copie lancée !", icon="🚀")
                     st.session_state.duplicate_dialog_card = None
@@ -2441,6 +2545,9 @@ def dashboard_fragment():
             with col2:
                 if st.button("🟠 Tout copier", use_container_width=True, key="delta_all"):
                     # Créer un nouveau job complet (tous les fichiers)
+                    # v10.19: prescan_validated=True pour skip la re-identification par l'agent
+                    # L'utilisateur a déjà confirmé qu'il veut tout copier
+                    params["prescan_validated"] = True
                     send_create(params)
                     st.toast("💾 Copie complète lancée !", icon="🚀")
                     st.session_state.delta_dialog_card = None

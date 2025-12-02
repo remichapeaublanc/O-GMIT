@@ -159,6 +159,27 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
     dest_path = f"/nas/{req.project_name}/RUSHES/{req.shoot_date}/{req.cadreur}"
     new_job["destination_path"] = dest_path
 
+    # v10.19: Récupérer total_files et total_size depuis le cache des cartes scannées
+    # Ces infos viennent du manifest calculé par l'agent lors du scan de la carte
+    try:
+        from routes.cards import _available_cards
+        card_key = f"{req.agent_id}:{req.drive_mountpoint}"
+        card_info = _available_cards.get(card_key)
+        if card_info:
+            new_job["total_files"] = card_info.get("total_files", 0)
+            new_job["total_size"] = card_info.get("total_size", 0)
+            new_job["signature"] = card_info.get("signature", "")
+            logger.info(f"📊 Infos manifest récupérées: {new_job['total_files']} fichiers, "
+                       f"{new_job['total_size'] / 1e9:.2f} Go")
+        else:
+            logger.debug(f"Pas de carte dans le cache pour {card_key}")
+            new_job["total_files"] = 0
+            new_job["total_size"] = 0
+    except Exception as e:
+        logger.warning(f"Erreur récupération infos carte: {e}")
+        new_job["total_files"] = 0
+        new_job["total_size"] = 0
+
     add_new_job(new_job)
     mode_info = " (mode DELTA)" if req.delta_mode else ""
     logger.info(f"🆕 Nouveau Job créé{mode_info} : {job_id} -> {dest_path}")
@@ -199,7 +220,12 @@ def claim_job_endpoint(job_id: str, token_info: Dict = Depends(verify_token)):
 
 
 @router.post("/api/jobs/update/{job_id}")
-def update_job(job_id: str, req: JobUpdateRequest, token_info: Dict = Depends(verify_token)):
+def update_job(
+    job_id: str,
+    req: JobUpdateRequest,
+    background_tasks: BackgroundTasks,
+    token_info: Dict = Depends(verify_token)
+):
     """Mise à jour du statut/progression d'un job."""
     logger.debug(f"Update job {job_id} by {token_info['name']}")
     job = get_job(job_id)
@@ -288,6 +314,16 @@ def update_job(job_id: str, req: JobUpdateRequest, token_info: Dict = Depends(ve
             elif old_status in ["RESUME_AVAILABLE", "REPAIR_AVAILABLE", "FAILED", "PAUSED"]:
                 log_job("INFO", source, f"Transfert repris: {job.get('project_name')}/{job.get('cadreur')}/{job.get('camera')}",
                         actor=actor, job_id=job_id)
+
+        elif new_status == "REVERIFY":
+            # v10.19: Lancer automatiquement la re-vérification depuis le NAS
+            # Cela permet au bouton "Re-vérifier" du dashboard de fonctionner
+            # sans avoir besoin du manifest source (scan direct des fichiers NAS)
+            from routes.jobs_verify import reverify_from_nas
+            logger.info(f"🔄 Lancement REVERIFY automatique pour job {job_id} par {actor}")
+            background_tasks.add_task(reverify_from_nas, job_id)
+            log_job("INFO", source, f"Re-vérification lancée depuis le NAS",
+                    actor=actor, job_id=job_id)
 
     return {"status": "updated" if success else "error"}
 

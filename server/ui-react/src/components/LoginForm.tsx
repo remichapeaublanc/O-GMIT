@@ -1,0 +1,106 @@
+// Formulaire de connexion
+import { useState } from 'react';
+import { verifyToken, setApiToken } from '../services/api';
+import { Lock, Loader2 } from 'lucide-react';
+
+interface LoginFormProps {
+  onLogin: (name: string, role: string) => void;
+}
+
+export function LoginForm({ onLogin }: LoginFormProps) {
+  const [token, setToken] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token.trim()) {
+      setError('Veuillez entrer un token');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const result = await verifyToken(token.trim());
+      if (result.valid) {
+        setApiToken(token.trim());
+        onLogin(result.name, result.role);
+      } else {
+        setError('Token invalide');
+      }
+    } catch (err) {
+      setError('Erreur de connexion au serveur');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-ogmit-bg flex items-center justify-center p-4">
+      <div className="w-full max-w-md">
+        {/* Logo */}
+        <div className="text-center mb-8">
+          <div className="inline-flex items-center justify-center w-20 h-20 bg-ogmit-card rounded-2xl mb-4">
+            <span className="text-4xl">📦</span>
+          </div>
+          <h1 className="text-2xl font-bold text-ogmit-text">O-GMIT Dashboard</h1>
+          <p className="text-ogmit-text-muted mt-1">Version React (Prototype)</p>
+        </div>
+
+        {/* Formulaire */}
+        <form onSubmit={handleSubmit} className="bg-ogmit-card rounded-xl p-6 border border-ogmit-border">
+          <div className="mb-4">
+            <label htmlFor="token" className="block text-sm font-medium text-ogmit-text mb-2">
+              Token d'accès
+            </label>
+            <div className="relative">
+              <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-ogmit-text-muted" />
+              <input
+                id="token"
+                type="password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="beta_xxx_xxxxxxxx"
+                className="w-full pl-10 pr-4 py-3 bg-ogmit-bg border border-ogmit-border rounded-lg
+                         text-ogmit-text placeholder-ogmit-text-muted
+                         focus:outline-none focus:ring-2 focus:ring-ogmit-accent focus:border-transparent
+                         transition-all"
+                disabled={loading}
+              />
+            </div>
+          </div>
+
+          {error && (
+            <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 text-sm">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full py-3 bg-ogmit-accent hover:bg-ogmit-accent-hover disabled:opacity-50
+                     text-white font-medium rounded-lg transition-colors
+                     flex items-center justify-center gap-2"
+          >
+            {loading ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin" />
+                Connexion...
+              </>
+            ) : (
+              'Se connecter'
+            )}
+          </button>
+        </form>
+
+        {/* Aide */}
+        <p className="text-center text-xs text-ogmit-text-muted mt-6">
+          Contactez l'administrateur pour obtenir un token d'accès
+        </p>
+      </div>
+    </div>
+  );
+}

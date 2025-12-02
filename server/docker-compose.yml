@@ -102,6 +102,20 @@ services:
     environment:
       - TZ=Europe/Paris
 
+  # SERVICE 4: Dashboard React (v10.19 - Prototype)
+  # Nouvelle interface React en parallèle de Streamlit pour comparaison
+  ui-react:
+    build:
+      context: ./ui-react
+    container_name: ogmit-react-server
+    restart: unless-stopped
+    ports:
+      - "${REACT_PORT:-8502}:80"
+    environment:
+      - TZ=Europe/Paris
+    depends_on:
+      - api
+
 networks:
   default:
     driver: bridge

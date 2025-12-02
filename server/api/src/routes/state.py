@@ -1,7 +1,8 @@
 """
-Routes State - O-GMIT API v10.18
+Routes State - O-GMIT API v10.19
 Endpoint principal pour récupérer l'état complet du système
 
+v10.19: Ajout du scan périodique des transferts (transferred_files/size)
 v10.18: Ajout _sync_agent_jobs_status() pour détecter déconnexion agent macOS
         (fonctionnalité qui manquait depuis le début - parité avec PWA)
         Timeouts configurables via constants.yaml
@@ -17,6 +18,7 @@ from state import get_full_state
 from upload import get_active_pwa_clients, _load_uploads_state
 from progress_cache import get_heartbeat_info, enrich_jobs_with_cache
 from constants import AGENT_MACOS_DISCONNECTION_TIMEOUT, AGENT_PWA_DISCONNECTION_TIMEOUT
+from transfer_scanner import get_all_transfer_progress
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,9 @@ def get_state(token_info: Dict = Depends(verify_token)):
     # Enrichir avec les données du cache mémoire
     state["jobs"] = enrich_jobs_with_cache(state.get("jobs", []))
 
+    # v10.19: Enrichir les jobs RUNNING avec les données du scanner de transferts
+    _enrich_with_transfer_scan(state)
+
     # Ajouter le heartbeat info pour le cache client
     heartbeat = get_heartbeat_info()
     state["_heartbeat"] = {
@@ -51,6 +56,37 @@ def get_state(token_info: Dict = Depends(verify_token)):
     }
 
     return state
+
+
+def _enrich_with_transfer_scan(state: dict):
+    """
+    v10.19: Enrichit les jobs RUNNING avec transferred_files/size depuis le scanner.
+
+    Pour les jobs Agent macOS en cours de transfert, le scanner de fond
+    calcule périodiquement le nombre de fichiers et la taille dans le
+    dossier de destination.
+    """
+    transfer_progress = get_all_transfer_progress()
+
+    if not transfer_progress:
+        return
+
+    for job in state.get("jobs", []):
+        job_id = job.get("id")
+
+        # Ne pas enrichir les jobs PWA (ils ont leur propre comptage)
+        if job.get("_pwa_upload"):
+            continue
+
+        # Seulement pour les jobs actifs
+        if job.get("status") not in ("RUNNING", "RESUMING", "VERIFYING_SERVER"):
+            continue
+
+        progress_data = transfer_progress.get(job_id)
+        if progress_data and progress_data.get("error") is None:
+            # Mettre à jour seulement si on a des données valides
+            job["transferred_files"] = progress_data.get("transferred_files", 0)
+            job["transferred_size"] = progress_data.get("transferred_size", 0)
 
 
 def _sync_agent_jobs_status(state: dict):

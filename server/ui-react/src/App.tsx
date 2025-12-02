@@ -1,0 +1,278 @@
+// Application principale O-GMIT Dashboard React
+import { useState, useEffect, useMemo } from 'react';
+import { useApi } from './hooks/useApi';
+import { getApiToken, clearApiToken } from './services/api';
+import { isRunningStatus } from './types/api';
+import type { Job, AvailableCard } from './types/api';
+import { ToastProvider } from './contexts/ToastContext';
+import { LoginForm } from './components/LoginForm';
+import { Sidebar } from './components/Sidebar';
+import { JobsList } from './components/JobsList';
+import { CreateJobForm } from './components/CreateJobForm';
+import { ResumeDialog } from './components/dialogs/ResumeDialog';
+import { DuplicateDialog } from './components/dialogs/DuplicateDialog';
+import { DeltaDialog } from './components/dialogs/DeltaDialog';
+import { ArchiveDialog } from './components/dialogs/ArchiveDialog';
+import { DeleteJobDialog } from './components/dialogs/DeleteJobDialog';
+import { EditMetadataDialog } from './components/dialogs/EditMetadataDialog';
+import { RefreshCw, LogOut, AlertCircle, Download } from 'lucide-react';
+
+// Type pour les params de création de job
+interface CreateJobParams {
+  agent_id: string;
+  drive_mountpoint: string;
+  project_name: string;
+  cadreur: string;
+  camera: string;
+  shoot_date: string;
+}
+
+// Composant Dashboard (avec polling API)
+function Dashboard({ userName, userRole, onLogout }: {
+  userName: string | null;
+  userRole: string | null;
+  onLogout: () => void;
+}) {
+  // Hook API - ne s'exécute que quand le Dashboard est monté (donc authentifié)
+  const { jobs, agents, drives, heartbeats, isLoading, error, lastUpdate, systemStats, refresh } = useApi();
+
+  // État des dialogs
+  const [resumeDialog, setResumeDialog] = useState<{ job: Job; params: CreateJobParams } | null>(null);
+  const [duplicateDialog, setDuplicateDialog] = useState<{ card: AvailableCard; params: CreateJobParams } | null>(null);
+  const [deltaDialog, setDeltaDialog] = useState<{ card: AvailableCard; params: CreateJobParams } | null>(null);
+  const [archiveDialog, setArchiveDialog] = useState<{ job: Job; action: 'archive' | 'delete' } | null>(null);
+  const [deleteJobDialog, setDeleteJobDialog] = useState<Job | null>(null);
+  const [editMetadataJob, setEditMetadataJob] = useState<Job | null>(null);
+
+  // Calculer les stats pour la sidebar
+  const runningJobs = useMemo(
+    () => jobs.filter((j) => isRunningStatus(j.status)),
+    [jobs]
+  );
+
+  const totalSpeed = useMemo(() => {
+    return runningJobs.reduce((acc, job) => {
+      const speedStr = job.speed || '0';
+      const match = speedStr.match(/(\d+(?:\.\d+)?)/);
+      if (match) {
+        let speed = parseFloat(match[1]);
+        if (speedStr.toLowerCase().includes('go')) speed *= 1000;
+        if (speedStr.toLowerCase().includes('ko')) speed /= 1000;
+        return acc + speed;
+      }
+      return acc;
+    }, 0);
+  }, [runningJobs]);
+
+  return (
+    <div className="flex h-screen bg-ogmit-bg">
+      {/* Sidebar */}
+      <Sidebar
+        agents={agents}
+        systemStats={systemStats}
+        runningJobsCount={runningJobs.length}
+        totalSpeed={totalSpeed}
+        isConnected={!error}
+        lastUpdate={lastUpdate}
+        heartbeats={heartbeats}
+      />
+
+      {/* Contenu principal */}
+      <main className="flex-1 overflow-auto">
+        {/* Header */}
+        <header className="sticky top-0 z-10 bg-ogmit-bg/95 backdrop-blur border-b border-ogmit-border">
+          <div className="px-6 py-4 flex items-center justify-between">
+            <div>
+              <h1 className="text-xl font-semibold text-ogmit-text">Transferts</h1>
+              {userName && (
+                <p className="text-sm text-ogmit-text-muted">
+                  Connecté en tant que <span className="text-ogmit-accent">{userName}</span>
+                  {userRole && <span className="ml-1 opacity-60">({userRole})</span>}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {/* Bouton refresh */}
+              <button
+                onClick={refresh}
+                disabled={isLoading}
+                className="p-2 rounded-lg hover:bg-ogmit-card transition-colors disabled:opacity-50"
+                title="Rafraîchir"
+              >
+                <RefreshCw className={`w-5 h-5 ${isLoading ? 'animate-spin' : ''}`} />
+              </button>
+
+              {/* Bouton logout */}
+              <button
+                onClick={onLogout}
+                className="p-2 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors"
+                title="Déconnexion"
+              >
+                <LogOut className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Erreur de connexion */}
+        {error && (
+          <div className="mx-6 mt-4 p-4 bg-red-500/10 border border-red-500/30 rounded-lg flex items-center gap-3">
+            <AlertCircle className="w-5 h-5 text-red-400 flex-shrink-0" />
+            <div>
+              <p className="text-red-400 font-medium">Erreur de connexion</p>
+              <p className="text-red-300 text-sm">{error}</p>
+            </div>
+          </div>
+        )}
+
+        {/* Contenu */}
+        <div className="p-6 space-y-6">
+          {/* Section Nouvelle Importation */}
+          <div>
+            <h2 className="text-lg font-semibold text-ogmit-text flex items-center gap-2 mb-4">
+              <Download className="w-5 h-5" />
+              Nouvelle Importation
+            </h2>
+
+            {/* Formulaire Agent macOS */}
+            <CreateJobForm
+              drives={drives}
+              heartbeats={heartbeats}
+              jobs={jobs}
+              onJobCreated={refresh}
+              onResumeDialog={(job, params) => setResumeDialog({ job, params })}
+              onDuplicateDialog={(card, params) => setDuplicateDialog({ card, params })}
+              onDeltaDialog={(card, params) => setDeltaDialog({ card, params })}
+            />
+          </div>
+
+          {/* Liste des jobs */}
+          <JobsList
+            jobs={jobs}
+            onJobAction={refresh}
+            onEditMetadata={(job) => setEditMetadataJob(job)}
+            onArchiveConfirm={(job, action) => setArchiveDialog({ job, action })}
+            onDeleteConfirm={(job) => setDeleteJobDialog(job)}
+          />
+        </div>
+      </main>
+
+      {/* Dialogs */}
+      {resumeDialog && (
+        <ResumeDialog
+          job={resumeDialog.job}
+          params={resumeDialog.params}
+          onClose={() => setResumeDialog(null)}
+          onAction={refresh}
+        />
+      )}
+
+      {duplicateDialog && (
+        <DuplicateDialog
+          card={duplicateDialog.card}
+          params={duplicateDialog.params}
+          onClose={() => setDuplicateDialog(null)}
+          onAction={refresh}
+        />
+      )}
+
+      {deltaDialog && (
+        <DeltaDialog
+          card={deltaDialog.card}
+          params={deltaDialog.params}
+          onClose={() => setDeltaDialog(null)}
+          onAction={refresh}
+        />
+      )}
+
+      {archiveDialog && (
+        <ArchiveDialog
+          job={archiveDialog.job}
+          action={archiveDialog.action}
+          onClose={() => setArchiveDialog(null)}
+          onAction={refresh}
+        />
+      )}
+
+      {deleteJobDialog && (
+        <DeleteJobDialog
+          job={deleteJobDialog}
+          onClose={() => setDeleteJobDialog(null)}
+          onAction={refresh}
+        />
+      )}
+
+      {editMetadataJob && (
+        <EditMetadataDialog
+          job={editMetadataJob}
+          onClose={() => setEditMetadataJob(null)}
+          onAction={refresh}
+        />
+      )}
+    </div>
+  );
+}
+
+// Composant principal App
+function App() {
+  // État d'authentification
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [userName, setUserName] = useState<string | null>(null);
+  const [userRole, setUserRole] = useState<string | null>(null);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+
+  // Vérifier si un token existe au chargement
+  useEffect(() => {
+    const token = getApiToken();
+    if (token) {
+      setIsAuthenticated(true);
+    }
+    setIsCheckingAuth(false);
+  }, []);
+
+  // Handlers
+  const handleLogin = (name: string, role: string) => {
+    setIsAuthenticated(true);
+    setUserName(name);
+    setUserRole(role);
+  };
+
+  const handleLogout = () => {
+    clearApiToken();
+    setIsAuthenticated(false);
+    setUserName(null);
+    setUserRole(null);
+  };
+
+  // Écran de chargement pendant la vérification du token
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen bg-ogmit-bg flex items-center justify-center">
+        <div className="text-ogmit-text-muted">Chargement...</div>
+      </div>
+    );
+  }
+
+  // Afficher le formulaire de login si non authentifié
+  if (!isAuthenticated) {
+    return (
+      <ToastProvider>
+        <LoginForm onLogin={handleLogin} />
+      </ToastProvider>
+    );
+  }
+
+  // Afficher le dashboard si authentifié
+  return (
+    <ToastProvider>
+      <Dashboard
+        userName={userName}
+        userRole={userRole}
+        onLogout={handleLogout}
+      />
+    </ToastProvider>
+  );
+}
+
+export default App;

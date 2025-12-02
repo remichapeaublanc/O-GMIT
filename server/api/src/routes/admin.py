@@ -16,7 +16,8 @@ from state import (
     archive_old_jobs,
     archive_specific_job,
     clean_inactive_agents,
-    unarchive_all_jobs
+    unarchive_all_jobs,
+    delete_job_permanently
 )
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,52 @@ def admin_unarchive_all(token_info: Dict = Depends(verify_token)):
     logger.info(f"Admin unarchive all triggered by {token_info['name']} (DEV)")
     count = unarchive_all_jobs()
     return {"status": "success", "unarchived_count": count}
+
+
+@router.delete("/job/{job_id}")
+def admin_delete_job(job_id: str, token_info: Dict = Depends(verify_token)):
+    """
+    v10.19: Supprime définitivement un job du fichier JSON.
+
+    ATTENTION: Action irréversible !
+    À utiliser uniquement pour les jobs bloqués qui ne peuvent pas être nettoyés autrement.
+
+    Statuts typiques pour suppression:
+    - DELTA_DETECTED (bloqué en attente de décision)
+    - DUPLICATE_DETECTED (bloqué en attente de décision)
+    - PRESCAN_NEW (agent non connecté ou erreur)
+    - PENDING (jamais démarré)
+
+    Sécurités:
+    - Requiert permission admin
+    - Ne supprime PAS les fichiers sur le NAS
+    - Crée un backup automatique avant suppression
+    - Log complet de l'action
+
+    Returns:
+        {"status": "deleted", "job_id": str, "deleted_job": dict}
+    """
+    # Vérifier permission admin
+    if not check_permission(token_info, "can_reload_config"):
+        logger.warning(f"❌ {token_info['name']} a tenté de supprimer un job sans permission")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission admin requise pour supprimer un job"
+        )
+
+    logger.warning(f"🗑️ Demande de suppression job {job_id} par {token_info['name']}")
+
+    result = delete_job_permanently(job_id)
+
+    if not result["success"]:
+        raise HTTPException(status_code=404, detail=result["message"])
+
+    return {
+        "status": "deleted",
+        "job_id": job_id,
+        "deleted_job": result["deleted_job"],
+        "message": f"Job supprimé définitivement par {token_info['name']}"
+    }
 
 
 @router.post("/reverify/{job_id}")

@@ -108,6 +108,7 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
     total_files = len(files_list)
     errors = []
     verified_count = 0
+    valid_files_count = 0  # v10.19: Compter les fichiers réellement valides
 
     for f in files_list:
         f_rel = f.get("path")
@@ -120,6 +121,7 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
         f_rel_normalized = unicodedata.normalize("NFC", f_rel)
         f_full = os.path.join(real_path, f_rel_normalized)
 
+        file_valid = False
         if not os.path.exists(f_full):
             errors.append(f"Manquant: {f_rel}")
         else:
@@ -134,6 +136,14 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
                 if actual_hash != expected_hash:
                     errors.append(f"Hash incorrect: {f_rel} (attendu {expected_hash[:16]}..., reçu {actual_hash[:16]}...)")
                     logger.warning(f"[Job {job_id}] Hash mismatch: {f_rel} (expected={expected_hash}, actual={actual_hash})")
+                else:
+                    file_valid = True
+            else:
+                # Pas de hash attendu mais taille OK = fichier valide
+                file_valid = True
+
+        if file_valid:
+            valid_files_count += 1
 
         verified_count += 1
         if verified_count % 10 == 0:
@@ -142,7 +152,12 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
 
     if errors:
         logger.error(f"[Job {job_id}] Echec vérification : {errors}")
-        update_job_status(job_id, {"status": "CORRUPTED", "error_message": f"{len(errors)} erreurs intégrité"})
+        # v10.19: Stocker le nombre de fichiers valides même en cas d'erreur
+        update_job_status(job_id, {
+            "status": "CORRUPTED",
+            "error_message": f"{len(errors)} erreurs intégrité",
+            "completed_files": valid_files_count  # Fichiers réellement valides
+        })
         # Log unifié - échec vérification (PAS de category= car log_job l'ajoute déjà)
         log_job("ERROR", "api", f"Vérification échouée: {len(errors)} erreurs d'intégrité",
                 job_id=job_id, details={"errors": errors[:5]})
@@ -155,10 +170,12 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
         if old_job and "Doublon" in old_job.get("error_message", ""):
             final_msg = f"{old_job.get('error_message').split('(')[0].strip()} (VERIFIED_OK)"
 
+        # v10.19: Mettre à jour completed_files avec le nombre réel de fichiers vérifiés
         update_job_status(job_id, {
             "status": "VERIFIED_OK",
             "verification_progress": 100,
-            "error_message": final_msg
+            "error_message": final_msg,
+            "completed_files": valid_files_count  # v10.19: Nombre réel de fichiers valides
         })
 
         # Log unifié - vérification réussie (PAS de category= car log_job l'ajoute déjà)
@@ -249,16 +266,23 @@ def _reverify_from_nas_impl(job_id: str):
 
     errors = []
     verified_count = 0
+    valid_files_count = 0  # v10.19: Compter les fichiers réellement valides
 
     for full_path, rel_path in all_files:
+        file_valid = False
         try:
             file_size = os.path.getsize(full_path)
             # Calculer le hash pour vérifier que le fichier est lisible
             computed_hash = _compute_file_hash(full_path, file_size, rel_path)
             if computed_hash == "ERROR":
                 errors.append(f"Illisible: {rel_path}")
+            else:
+                file_valid = True
         except Exception as e:
             errors.append(f"Erreur: {rel_path} ({str(e)[:50]})")
+
+        if file_valid:
+            valid_files_count += 1
 
         verified_count += 1
         if verified_count % 10 == 0:
@@ -267,7 +291,13 @@ def _reverify_from_nas_impl(job_id: str):
 
     if errors:
         logger.error(f"[Job {job_id}] Re-vérification échouée: {errors}")
-        update_job_status(job_id, {"status": "CORRUPTED", "error_message": f"{len(errors)} fichiers illisibles"})
+        # v10.19: Stocker aussi total_files pour référence et valid_files_count
+        update_job_status(job_id, {
+            "status": "CORRUPTED",
+            "error_message": f"{len(errors)} fichiers illisibles",
+            "total_files": total_files,
+            "completed_files": valid_files_count
+        })
         log_job("ERROR", "api", f"Re-vérification échouée: {len(errors)} erreurs",
                 job_id=job_id, details={"errors": errors[:5]})
     else:
@@ -275,7 +305,9 @@ def _reverify_from_nas_impl(job_id: str):
         update_job_status(job_id, {
             "status": "VERIFIED_OK",
             "verification_progress": 100,
-            "error_message": ""
+            "error_message": "",
+            "total_files": total_files,  # v10.19: Mettre à jour total_files depuis scan NAS
+            "completed_files": valid_files_count  # v10.19: Nombre réel de fichiers valides
         })
         log_job("INFO", "api", f"Re-vérification OK: {total_files} fichiers valides",
                 job_id=job_id, details={"total_files": total_files, "path": ui_path})
@@ -347,6 +379,7 @@ def _reverify_with_manifest_impl(job_id: str, manifest: dict):
 
     corrupted_files = []  # Liste des fichiers à recopier
     verified_count = 0
+    valid_files_count = 0  # v10.19: Compter les fichiers réellement valides
 
     for f in files_list:
         f_rel = f.get("path")
@@ -379,6 +412,8 @@ def _reverify_with_manifest_impl(job_id: str, manifest: dict):
                 "xxhash64": expected_hash,
                 "error": error_type
             })
+        else:
+            valid_files_count += 1  # v10.19: Fichier valide
 
         verified_count += 1
         if verified_count % 10 == 0:
@@ -392,7 +427,8 @@ def _reverify_with_manifest_impl(job_id: str, manifest: dict):
             "status": "REPAIR_NEEDED",
             "verification_progress": 100,
             "error_message": f"{len(corrupted_files)} fichiers à réparer",
-            "corrupted_files": corrupted_files  # Liste pour l'agent
+            "corrupted_files": corrupted_files,  # Liste pour l'agent
+            "completed_files": valid_files_count  # v10.19: Fichiers valides
         })
         log_job("WARNING", "api", f"REVERIFY: {len(corrupted_files)} fichiers corrompus détectés",
                 job_id=job_id, details={"count": len(corrupted_files), "files": [f["path"] for f in corrupted_files[:5]]})
@@ -402,7 +438,8 @@ def _reverify_with_manifest_impl(job_id: str, manifest: dict):
         update_job_status(job_id, {
             "status": "VERIFIED_OK",
             "verification_progress": 100,
-            "error_message": ""
+            "error_message": "",
+            "completed_files": valid_files_count  # v10.19: Nombre réel de fichiers valides
         })
         log_job("INFO", "api", f"REVERIFY OK: {total_files} fichiers valides (faux négatif corrigé)",
                 job_id=job_id, details={"total_files": total_files})

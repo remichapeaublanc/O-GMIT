@@ -1,0 +1,541 @@
+// Carte d'affichage d'un job - Version compacte
+import { useState } from 'react';
+import type { Job } from '../types/api';
+import { formatBytes, formatDate, isRunningStatus, isErrorStatus, isSuccessStatus } from '../types/api';
+import { StatusBadge } from './StatusBadge';
+import { ProgressBar } from './ProgressBar';
+import { pauseJob, resumeJob, cancelJob, retryJob, archiveJob, updateJobStatus, deleteJob } from '../services/api';
+import { useToast } from '../contexts/ToastContext';
+import {
+  Pause,
+  Play,
+  X,
+  RotateCcw,
+  ChevronDown,
+  ChevronUp,
+  HardDrive,
+  User,
+  Camera,
+  Calendar,
+  Folder,
+  Archive,
+  Trash2,
+  Edit3,
+  Ban,
+  RefreshCw,
+  Globe,
+  Monitor,
+} from 'lucide-react';
+
+interface JobCardProps {
+  job: Job;
+  onAction?: () => void;
+  inHistory?: boolean;
+  onEditMetadata?: (job: Job) => void;
+  onBlockDevice?: (job: Job) => void;
+  onArchiveConfirm?: (job: Job, action: 'archive' | 'delete') => void;
+  onDeleteConfirm?: (job: Job) => void;
+}
+
+// Helper pour nettoyer le nom de l'agent
+function cleanAgentName(raw: string): string {
+  if (!raw) return 'Inconnu';
+  return raw.replace(/-[a-fA-F0-9]{4,6}$/, '').trim() || 'Inconnu';
+}
+
+// Statuts d'erreur
+const ERROR_STATUSES = new Set(['FAILED', 'CORRUPTED', 'TRANSFER_ERROR', 'CANCELLED', 'FAILED_EJECT']);
+
+// Statuts bloqués qui nécessitent suppression
+const BLOCKED_STATUSES = new Set(['DELTA_DETECTED', 'DUPLICATE_DETECTED', 'PRESCAN_NEW']);
+
+export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBlockDevice, onArchiveConfirm, onDeleteConfirm }: JobCardProps) {
+  const { showToast } = useToast();
+  const [expanded, setExpanded] = useState(!inHistory && !isSuccessStatus(job.status) && job.status !== 'EJECTED');
+  const [loading, setLoading] = useState<string | null>(null);
+
+  const isRunning = isRunningStatus(job.status);
+  const isError = isErrorStatus(job.status);
+  const isSuccess = isSuccessStatus(job.status);
+  const isPaused = job.status === 'PAUSED';
+  const isDisconnected = job.status === 'DISCONNECTED';
+  const isResumeAvailable = job.status === 'RESUME_AVAILABLE';
+  const isRepairAvailable = job.status === 'REPAIR_AVAILABLE';
+  const isBlocked = BLOCKED_STATUSES.has(job.status);
+  // Détection agent web: soit source === 'Agent Web', soit drive_mountpoint === 'Agent Web'
+  const isWebAgent = job.source === 'Agent Web' || job.drive_mountpoint === 'Agent Web';
+  const isArchived = job.archived || false;
+
+  // Exécuter une action
+  const handleAction = async (action: () => Promise<unknown>, actionName: string, successMsg?: string) => {
+    setLoading(actionName);
+    try {
+      await action();
+      if (successMsg) showToast(successMsg, 'success');
+      onAction?.();
+    } catch (error) {
+      console.error(`Erreur ${actionName}:`, error);
+      showToast(`Erreur lors de l'action`, 'error');
+    } finally {
+      setLoading(null);
+    }
+  };
+
+  // Gestion archive/delete avec confirmation si nécessaire
+  const handleArchive = () => {
+    const isErrorJob = ERROR_STATUSES.has(job.status);
+
+    if (isErrorJob && onArchiveConfirm) {
+      // Demander confirmation pour les erreurs
+      onArchiveConfirm(job, isArchived ? 'delete' : 'archive');
+    } else {
+      // Archiver directement
+      handleAction(
+        () => archiveJob(job.id),
+        'archive',
+        isArchived ? 'Tâche supprimée de l\'interface' : 'Tâche archivée'
+      );
+    }
+  };
+
+  // Extraire le nom de la source (dernière partie du chemin ou drive_mountpoint)
+  const getSourceName = (): string => {
+    if (job.source) {
+      return job.source.split('/').pop() || job.source;
+    }
+    if (job.drive_mountpoint) {
+      return job.drive_mountpoint.split('/').pop() || job.drive_mountpoint;
+    }
+    return 'Sans nom';
+  };
+  const sourceName = getSourceName();
+
+  // Obtenir le nom du projet (fallback si vide)
+  const getProjectName = (): string => {
+    if (job.project_name && job.project_name.trim()) {
+      return job.project_name;
+    }
+    // Essayer d'extraire du destination_path
+    if (job.destination_path) {
+      const match = job.destination_path.match(/\/nas\/([^/]+)\//);
+      if (match) return match[1];
+    }
+    return 'Projet par défaut';
+  };
+
+  // Obtenir la taille totale (PWA: total_size, macOS: extraire de signature si disponible)
+  const getTotalSize = (): number => {
+    if (job.total_size && job.total_size > 0) {
+      return job.total_size;
+    }
+    // Pour macOS, la signature contient "taille_hash", ex: "2426289672_3136be3e085b894a"
+    if ((job as Job & { signature?: string }).signature) {
+      const sig = (job as Job & { signature?: string }).signature!;
+      const sizePart = sig.split('_')[0];
+      const size = parseInt(sizePart, 10);
+      if (!isNaN(size) && size > 0) return size;
+    }
+    return 0;
+  };
+
+  // Obtenir les fichiers transférés (PWA: completed_files, macOS: non disponible)
+  const getTransferredFiles = (): number | null => {
+    if ((job as Job & { completed_files?: number }).completed_files !== undefined) {
+      return (job as Job & { completed_files?: number }).completed_files!;
+    }
+    if (job.transferred_files !== undefined && job.transferred_files > 0) {
+      return job.transferred_files;
+    }
+    // Pour jobs terminés, on suppose tous les fichiers transférés
+    if (isSuccess && job.total_files) {
+      return job.total_files;
+    }
+    return null;
+  };
+
+  // Obtenir la taille transférée
+  const getTransferredSize = (): number | null => {
+    if (job.transferred_size !== undefined && job.transferred_size > 0) {
+      return job.transferred_size;
+    }
+    // Pour jobs terminés, on suppose tout transféré
+    if (isSuccess) {
+      const total = getTotalSize();
+      if (total > 0) return total;
+    }
+    return null;
+  };
+
+  // Déterminer la couleur de la bordure selon le statut
+  const getBorderColor = () => {
+    if (isRunning) return 'border-l-emerald-500';
+    if (isError) return 'border-l-red-500';
+    if (isSuccess) return 'border-l-emerald-600';
+    if (isPaused) return 'border-l-yellow-500';
+    if (isDisconnected) return 'border-l-orange-500';
+    if (isResumeAvailable || isRepairAvailable) return 'border-l-yellow-500';
+    return 'border-l-blue-500';
+  };
+
+  // Calculer la durée du transfert pour les jobs terminés
+  const getDuration = (): string | null => {
+    if (!isSuccess) return null;
+    const start = job.created_at;
+    // Utiliser updated_at comme timestamp de fin (toujours disponible)
+    const end = (job as Job & { updated_at?: number }).updated_at || job.completed_at || job.created_at;
+    if (!start || !end || end <= start) return null;
+    const duration = end - start;
+    const totalSeconds = Math.floor(duration);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    if (hours > 0) return `${hours}h ${minutes}min`;
+    if (minutes > 0) return `${minutes}min ${seconds}s`;
+    return `${seconds}s`;
+  };
+
+  const totalSize = getTotalSize();
+  const transferredFiles = getTransferredFiles();
+  const transferredSize = getTransferredSize();
+
+  return (
+    <div
+      className={`
+        bg-ogmit-card rounded-lg border border-ogmit-border border-l-4 ${getBorderColor()}
+        hover:bg-ogmit-card-hover transition-colors duration-200
+      `}
+    >
+      {/* En-tête compact - 2 lignes max */}
+      <div
+        className="p-3 cursor-pointer select-none"
+        onClick={() => setExpanded(!expanded)}
+      >
+        {/* Ligne 1: Status, date, agent, cadreur, caméra, taille */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap min-w-0 flex-1">
+            <StatusBadge status={job.status} />
+            <span className="text-xs text-ogmit-text-muted whitespace-nowrap">
+              {formatDate(job.created_at)}
+            </span>
+            <span className="flex items-center gap-1 text-xs text-ogmit-text-muted" title={isWebAgent ? "Agent Web" : "Agent macOS"}>
+              {isWebAgent ? (
+                <Globe className="w-3 h-3 text-blue-400" />
+              ) : (
+                <Monitor className="w-3 h-3" />
+              )}
+              <span className="truncate max-w-[100px]">{cleanAgentName(job.agent_id)}</span>
+            </span>
+            <span className="text-xs text-ogmit-text-muted">•</span>
+            <span className="flex items-center gap-1 text-xs text-ogmit-text">
+              <User className="w-3 h-3" />
+              {job.cadreur}
+            </span>
+            <span className="flex items-center gap-1 text-xs text-ogmit-text">
+              <Camera className="w-3 h-3" />
+              {job.camera}
+            </span>
+            {totalSize > 0 && (
+              <>
+                <span className="text-xs text-ogmit-text-muted">•</span>
+                <span className="flex items-center gap-1 text-xs text-ogmit-text">
+                  <HardDrive className="w-3 h-3" />
+                  {formatBytes(totalSize)}
+                </span>
+              </>
+            )}
+            {isArchived && (
+              <span className="text-xs bg-ogmit-border text-ogmit-text-muted px-1.5 py-0.5 rounded">
+                Archivé
+              </span>
+            )}
+          </div>
+
+          {/* Boutons d'action */}
+          <div className="flex items-center gap-0.5 flex-shrink-0">
+            {isRunning && (
+              <>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAction(() => pauseJob(job.id), 'pause', 'Pause envoyée');
+                  }}
+                  disabled={loading === 'pause'}
+                  className="p-1.5 rounded-lg hover:bg-ogmit-border transition-colors disabled:opacity-50"
+                  title="Mettre en pause"
+                >
+                  <Pause className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAction(() => cancelJob(job.id), 'cancel', 'Annulation envoyée');
+                  }}
+                  disabled={loading === 'cancel'}
+                  className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
+                  title="Annuler"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
+            {isPaused && (
+              <>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAction(() => resumeJob(job.id), 'resume', 'Reprise envoyée');
+                  }}
+                  disabled={loading === 'resume'}
+                  className="p-1.5 rounded-lg hover:bg-emerald-500/20 text-emerald-400 transition-colors disabled:opacity-50"
+                  title="Reprendre"
+                >
+                  <Play className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAction(() => cancelJob(job.id), 'cancel', 'Annulation envoyée');
+                  }}
+                  disabled={loading === 'cancel'}
+                  className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
+                  title="Annuler"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
+            {isDisconnected && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleAction(() => cancelJob(job.id), 'cancel', 'Annulation envoyée');
+                }}
+                disabled={loading === 'cancel'}
+                className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
+                title="Annuler"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+
+            {job.status === 'PENDING' && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleAction(() => cancelJob(job.id), 'cancel', 'Annulation envoyée');
+                }}
+                disabled={loading === 'cancel'}
+                className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
+                title="Annuler"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+
+            {isError && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleAction(() => retryJob(job.id), 'retry', 'Relance envoyée');
+                }}
+                disabled={loading === 'retry'}
+                className="p-1.5 rounded-lg hover:bg-emerald-500/20 text-emerald-400 transition-colors disabled:opacity-50"
+                title="Réessayer"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            )}
+
+            {job.status === 'CORRUPTED' && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleAction(() => updateJobStatus(job.id, 'REVERIFY'), 'reverify', 'Re-vérification lancée');
+                }}
+                disabled={loading === 'reverify'}
+                className="p-1.5 rounded-lg hover:bg-blue-500/20 text-blue-400 transition-colors disabled:opacity-50"
+                title="Re-vérifier"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            )}
+
+            {isSuccess && onEditMetadata && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEditMetadata(job);
+                }}
+                className="p-1.5 rounded-lg hover:bg-blue-500/20 text-blue-400 transition-colors"
+                title="Modifier métadonnées"
+              >
+                <Edit3 className="w-4 h-4" />
+              </button>
+            )}
+
+            {isWebAgent && isError && onBlockDevice && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onBlockDevice(job);
+                }}
+                className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors"
+                title="Bloquer ce device"
+              >
+                <Ban className="w-4 h-4" />
+              </button>
+            )}
+
+            {/* Bouton supprimer pour jobs bloqués (DELTA_DETECTED, DUPLICATE_DETECTED, PRESCAN_NEW) */}
+            {isBlocked && onDeleteConfirm && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteConfirm(job);
+                }}
+                disabled={loading === 'delete'}
+                className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
+                title="Supprimer cette tâche bloquée"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+
+            {/* Bouton archive/delete */}
+            {(isSuccess || isError || isResumeAvailable || isRepairAvailable) && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleArchive();
+                }}
+                disabled={loading === 'archive'}
+                className={`p-1.5 rounded-lg transition-colors disabled:opacity-50 ${
+                  isArchived
+                    ? 'hover:bg-red-500/20 text-red-400'
+                    : 'hover:bg-ogmit-border text-ogmit-text-muted'
+                }`}
+                title={isArchived ? 'Supprimer' : 'Archiver'}
+              >
+                {isArchived ? <Trash2 className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+              </button>
+            )}
+
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpanded(!expanded);
+              }}
+              className="p-1.5 rounded-lg hover:bg-ogmit-border transition-colors"
+            >
+              {expanded ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Ligne 2: Barre de progression (toujours visible pour tâches en cours/pause/disconnected) */}
+        {(isRunning || isPaused || isDisconnected) && (
+          <div className="mt-2">
+            <ProgressBar
+              progress={job.progress}
+              speed={job.speed}
+              eta={job.eta}
+              color={isPaused ? 'yellow' : isDisconnected ? 'orange' : 'green'}
+            />
+            {isDisconnected && (
+              <p className="mt-1 text-xs text-orange-400 flex items-center gap-1">
+                📴 Relancez {isWebAgent ? "l'agent web" : "l'agent macOS"} pour reprendre
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Détails (expandable) */}
+      {expanded && (
+        <div className="px-3 pb-3 pt-0 border-t border-ogmit-border">
+          <div className="pt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
+            {/* Ligne 1: Projet | Date */}
+            <div className="flex items-baseline gap-1">
+              <Folder className="w-3 h-3 text-ogmit-text-muted flex-shrink-0 mt-0.5" />
+              <span className="text-ogmit-text-muted">Projet:</span>
+              <span className="text-ogmit-text">{getProjectName()}</span>
+            </div>
+            <div className="flex items-baseline gap-1">
+              <Calendar className="w-3 h-3 text-ogmit-text-muted flex-shrink-0 mt-0.5" />
+              <span className="text-ogmit-text-muted">Date:</span>
+              <span className="text-ogmit-text">{job.shoot_date}</span>
+            </div>
+
+            {/* Ligne 2: Source | Taille */}
+            <div className="flex items-baseline gap-1">
+              <HardDrive className="w-3 h-3 text-ogmit-text-muted flex-shrink-0 mt-0.5" />
+              <span className="text-ogmit-text-muted">Source:</span>
+              <span className="text-ogmit-text truncate" title={`${cleanAgentName(job.agent_id)}/${sourceName}`}>
+                {cleanAgentName(job.agent_id)}/{sourceName}
+              </span>
+            </div>
+            <div className="flex items-baseline gap-1">
+              <span className="text-ogmit-text-muted">Taille:</span>
+              <span className="text-ogmit-text">
+                {transferredSize !== null ? formatBytes(transferredSize) : '—'} / {totalSize > 0 ? formatBytes(totalSize) : '—'}
+              </span>
+            </div>
+
+            {/* Ligne 3: Destination | Fichiers */}
+            <div className="flex items-baseline gap-1 min-w-0">
+              <span className="text-ogmit-text-muted flex-shrink-0">Destination:</span>
+              <span className="text-ogmit-text text-xs truncate" title={job.final_path || job.destination_path}>
+                {job.final_path || job.destination_path}
+              </span>
+            </div>
+            <div className="flex items-baseline gap-1">
+              <span className="text-ogmit-text-muted">Fichiers:</span>
+              <span className="text-ogmit-text">
+                {transferredFiles !== null ? transferredFiles : '—'} / {job.total_files || '—'}
+              </span>
+            </div>
+          </div>
+
+          {/* Erreur */}
+          {job.error_message && (
+            <div className="mt-2 text-sm">
+              <span className="text-red-400">Erreur: </span>
+              <span className="text-red-300">{job.error_message}</span>
+            </div>
+          )}
+
+          {/* Messages spéciaux selon statut */}
+          {isSuccess && (
+            <div className="mt-2 bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-2">
+              <span className="text-emerald-400 text-sm">
+                ✅ Copié et vérifié avec succès{getDuration() ? ` en ${getDuration()}` : ''}
+              </span>
+            </div>
+          )}
+
+          {isResumeAvailable && (
+            <div className="mt-2 bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-2">
+              <span className="text-yellow-400 text-sm">
+                🔄 Carte détectée — Utilisez la zone d'import pour reprendre ({job.progress}%)
+              </span>
+            </div>
+          )}
+
+          {isRepairAvailable && (
+            <div className="mt-2 bg-orange-500/10 border border-orange-500/30 rounded-lg p-2">
+              <span className="text-orange-400 text-sm">
+                🔧 Corruption possible — Utilisez la zone d'import pour réparer
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

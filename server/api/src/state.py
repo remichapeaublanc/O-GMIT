@@ -258,6 +258,56 @@ def archive_specific_job(job_id: str) -> bool:
     return False
 
 
+def delete_job_permanently(job_id: str) -> dict:
+    """
+    v10.19: Supprime définitivement un job du fichier JSON.
+
+    ATTENTION: Cette action est irréversible !
+    À utiliser uniquement pour les jobs bloqués (DELTA_DETECTED, DUPLICATE_DETECTED,
+    PRESCAN_NEW, etc.) qui ne peuvent pas être nettoyés autrement.
+
+    Sécurités:
+    - Ne supprime PAS les fichiers sur le NAS (seulement l'entrée JSON)
+    - Crée un backup avant suppression
+    - Log l'action pour traçabilité
+
+    Returns:
+        {"success": bool, "message": str, "deleted_job": dict|None}
+    """
+    with STATE_LOCK:
+        state = _read_state()
+        jobs = state.get("jobs", [])
+
+        # Trouver le job
+        job_to_delete = None
+        job_index = -1
+        for i, job in enumerate(jobs):
+            if job.get("id") == job_id:
+                job_to_delete = job.copy()
+                job_index = i
+                break
+
+        if job_index == -1:
+            return {"success": False, "message": "Job non trouvé", "deleted_job": None}
+
+        # Backup avant suppression
+        _perform_backup(f"before_delete_{job_id[:20]}")
+
+        # Supprimer le job
+        del jobs[job_index]
+        _save_state(state)
+
+        logger.warning(f"🗑️ Job {job_id} SUPPRIMÉ DÉFINITIVEMENT du JSON "
+                      f"(status: {job_to_delete.get('status')}, "
+                      f"source: {job_to_delete.get('drive_mountpoint', 'N/A')})")
+
+        return {
+            "success": True,
+            "message": f"Job {job_id} supprimé définitivement",
+            "deleted_job": job_to_delete
+        }
+
+
 def update_agent_drives(agent_id: str, drives: List[Dict[str, Any]]):
     with STATE_LOCK:
         state = _read_state()
