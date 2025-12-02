@@ -711,11 +711,15 @@ class AsyncRsyncWorker:
                 initial_status = "PENDING"  # Force l'identification normale
 
         elif initial_status == "PRESCAN_NEW":
-            # v10.17.10: Le pré-scan a validé que c'est une nouvelle carte (NEW)
+            # v10.19.5: Le dashboard a validé la création (prescan_validated=true)
             # Pas besoin de re-identifier, on procède directement au transfert
-            logger.info("🆕 Démarrage direct en mode STANDARD (pré-scan validé NEW)")
+            # IMPORTANT: Ne JAMAIS refaire d'identification pour un job PRESCAN_NEW
+            # même si le pré-scan local n'est pas disponible (agent redémarré)
+            logger.info("🆕 Démarrage direct en mode STANDARD (prescan_validated)")
             mode = "STANDARD"
             self.files_to_transfer = self.manifest
+            # Marquer que ce job ne doit pas être re-identifié
+            self._skip_identification = True
 
         elif initial_status == "REVERIFY":
             # v10.18.2: Re-vérification après CORRUPTED
@@ -737,7 +741,9 @@ class AsyncRsyncWorker:
             return  # Le worker a fini son travail
 
         # Si pas de statut d'action, faire l'identification normale
-        if initial_status not in ["RESUME", "FORCE_NEW", "DELTA", "PRESCAN_NEW", "REVERIFY", "REPAIR_NEEDED"] or (mode == "DELTA" and not self.files_to_transfer):
+        # v10.19.5: Ajout de _skip_identification pour jobs prescan_validated
+        skip_ident = getattr(self, '_skip_identification', False)
+        if not skip_ident and (initial_status not in ["RESUME", "FORCE_NEW", "DELTA", "PRESCAN_NEW", "REVERIFY", "REPAIR_NEEDED"] or (mode == "DELTA" and not self.files_to_transfer)):
             # Étape 3: Identifier la carte via le nouveau système v10.15
             await self._report_status("RUNNING",
                                       progress=0,
@@ -806,60 +812,40 @@ class AsyncRsyncWorker:
                     logger.info(f"🆕 Mode DELTA confirmé: {new_count} fichiers à transférer")
 
             elif card_status == "RESUMABLE":
-                # Scénario B: Transfert interrompu, reprise possible
-                # v10.15.2: previous_path peut être directement dans la réponse ou dans previous_card
+                # v10.19.5: REFACTORING selon SPECIFICATIONS_NETTOYAGE_REACT.md
+                # Règle N°1: "L'agent informe, le serveur décide"
+                # L'agent NE PREND PAS DE DÉCISION - il informe seulement
+                #
+                # Ce cas ne devrait pas arriver si le flux dashboard est correct :
+                # - Le dashboard détecte la carte avec job FAILED existant
+                # - Le dashboard propose "Reprendre" ou "Nouvelle copie" à l'utilisateur
+                # - Le job est créé avec les bons paramètres (resume_job_id ou prescan_validated)
+                #
+                # Si on arrive ici, c'est un cas anormal. L'agent INFORME et ATTEND.
                 prev_card = identify_result.get("previous_card", {})
-                prev_path = identify_result.get("previous_path") or prev_card.get("final_path")
                 prev_job_id = prev_card.get("job_id")
-                prev_progress = prev_card.get("progress", 0)
-                user_message = identify_result.get("user_message", "Reprise possible.")
+                prev_path = identify_result.get("previous_path") or prev_card.get("final_path")
 
-                logger.info(f"🔄 RESUMABLE détecté - job_id: {prev_job_id}, previous_path: {prev_path}, progress: {prev_progress}%")
+                logger.warning(f"⚠️ RESUMABLE détecté - job FAILED existant: {prev_job_id}")
+                logger.warning(f"⚠️ Ce cas ne devrait pas arriver si le flux dashboard est correct")
+                logger.info(f"📋 L'agent INFORME le serveur et ATTEND une décision")
 
-                if prev_path and prev_path.startswith("/nas/"):
-                    logger.info(f"🔄 Reprise détectée: {prev_path}")
-                    await self._report_status("RESUME_AVAILABLE",
-                                              error_message=user_message,
-                                              progress=prev_progress)
+                # Informer le serveur de la situation (sans prendre de décision)
+                # Le serveur décidera quoi faire (via la commande du job)
+                await self._report_progress(
+                    status="PENDING",
+                    error_message=f"Job FAILED existant détecté ({prev_job_id}). En attente de décision serveur.",
+                    extra_data={
+                        "waiting_for_decision": True,
+                        "previous_job_id": prev_job_id,
+                        "previous_path": prev_path
+                    }
+                )
 
-                    decision = await self._wait_for_user_decision(accept_resume=True)
-                    if decision is None or decision == "CANCELLING":
-                        return
-                    elif decision == "RESUME":
-                        mode = "RESUME"
-                        self.destination = self._ui_to_local_path(prev_path)
-                        self.final_path_for_ui = prev_path
-
-                        # v10.15.3: Réutiliser le job FAILED existant au lieu d'en créer un nouveau
-                        # Cela permet de garder l'historique et la progression dans le même job
-                        if prev_job_id:
-                            old_job_id = self.job_id
-                            self.job_id = prev_job_id
-                            logger.info(f"🔄 Réutilisation du job FAILED: {prev_job_id} (remplace {old_job_id})")
-
-                            # Annuler le nouveau job orphelin (celui créé par le Dashboard)
-                            # On le masque simplement (visible=false) sans changer son statut
-                            # pour éviter qu'il apparaisse comme "annulé par l'utilisateur"
-                            await asyncio.get_running_loop().run_in_executor(
-                                None,
-                                lambda: update_job_status(old_job_id, "PENDING",
-                                                          error="",
-                                                          visible=False)
-                            )
-                            logger.info(f"🗑️ Job orphelin {old_job_id} masqué (visible=false)")
-
-                            # Mettre à jour le statut du job FAILED → RUNNING
-                            await self._report_status("RUNNING",
-                                                      progress=prev_progress,
-                                                      speed="Reprise en cours...",
-                                                      eta="Calcul...",
-                                                      error_message="")
-                    elif decision == "FORCE_NEW":
-                        mode = "STANDARD"
-                else:
-                    # Chemin invalide, traiter comme nouveau
-                    logger.warning(f"⚠️ RESUMABLE mais chemin invalide: {prev_path} - traitement comme nouvelle carte")
-                    mode = "STANDARD"
+                # Attendre que le serveur envoie une commande (RESUME, CANCEL, ou autre)
+                # Le poller vérifiera périodiquement les commandes
+                logger.info(f"⏳ En attente de commande du serveur pour job {self.job_id}...")
+                return
 
             else:
                 # Scénario A/C: Nouvelle carte

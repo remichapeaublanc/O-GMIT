@@ -46,17 +46,22 @@
 | P4 | Accumulation sur plusieurs jours | PARTIAL_MATCH, mode DELTA | ✅ | ✅ |
 | P5 | Mix: nouveaux + supprimés + modifiés | PARTIAL_MATCH, transférer nouveaux + modifiés | ✅ | ✅ |
 
-### 1.4 Reprise après erreur (RESUMABLE)
+### 1.4 Reprise après erreur
+
+> **Règle N°1** : L'agent informe, le serveur décide.
+> L'agent notifie le serveur qu'une carte est disponible. Le serveur met à jour le flag `source_card_available` sur le job existant. L'utilisateur décide via la zone d'import du dashboard.
 
 | ID | Scénario | Comportement attendu | macOS | Web |
 |----|----------|---------------------|-------|-----|
-| R1 | Carte éjectée pendant transfert | RESUMABLE, proposer Annuler/Recommencer/Réparer | ✅ | N/A |
-| R2 | Crash agent pendant transfert | RESUMABLE à la reconnexion | ✅ | ⚠️ |
-| R3 | Coupure réseau pendant transfert | RESUMABLE à la reconnexion | ✅ | ⚠️ |
-| R4 | Serveur redémarré pendant transfert | RESUMABLE au redémarrage | ✅ | ⚠️ |
-| R5 | Carte réinsérée après FAILED | RESUME_AVAILABLE, 3 boutons | ✅ | ❌ |
-| R6 | Carte réinsérée après TRANSFER_ERROR | RESUME_AVAILABLE, 3 boutons | ✅ | ❌ |
-| R7 | Carte réinsérée après CORRUPTED | RESUME_AVAILABLE, 3 boutons | ✅ | ❌ |
+| R1 | Carte éjectée pendant transfert | Job passe en FAILED, agent notifie carte indisponible | ✅ | N/A |
+| R2 | Crash agent pendant transfert | Job reste RUNNING puis DISCONNECTED après timeout | ✅ | ⚠️ |
+| R3 | Coupure réseau pendant transfert | Job reste RUNNING puis DISCONNECTED après timeout | ✅ | ⚠️ |
+| R4 | Serveur redémarré pendant transfert | Job repris au redémarrage si agent toujours connecté | ✅ | ⚠️ |
+| R5 | Carte réinsérée après FAILED | Agent notifie → Serveur met `source_card_available: true` → Zone d'import propose 3 boutons | ⚠️ | ❌ |
+| R6 | Carte réinsérée après TRANSFER_ERROR | Idem R5 | ⚠️ | ❌ |
+| R7 | Carte réinsérée après CORRUPTED | Agent notifie → Serveur met `source_card_available: true` → Zone d'import propose Réparer/Nouvelle copie | ⚠️ | ❌ |
+
+**Note v10.19.5** : Le statut `RESUME_AVAILABLE` n'existe plus. Le job reste `FAILED` avec le flag `source_card_available: true`.
 
 ---
 

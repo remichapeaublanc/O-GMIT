@@ -257,68 +257,10 @@ def notify_card_available(scan_result: dict) -> dict:
     return {"status": "error"}
 
 
-def update_failed_job_to_resume_available(job_id: str, mountpoint: str) -> bool:
-    """
-    v10.15.4: Met à jour un job FAILED vers RESUME_AVAILABLE.
-
-    Appelé quand le scan automatique détecte qu'une carte correspond
-    à un job FAILED existant. Le Dashboard affichera alors les boutons
-    "Annuler", "Nouvelle copie", "Réparer".
-
-    Args:
-        job_id: ID du job FAILED à mettre à jour
-        mountpoint: Point de montage de la carte (pour vérification)
-
-    Returns:
-        True si succès
-    """
-    endpoint = f"/api/jobs/update/{job_id}"
-    payload = {
-        "status": "RESUME_AVAILABLE",
-        "error_message": "Carte réinsérée - reprise possible",
-        "drive_mountpoint": mountpoint
-    }
-
-    result = _post(endpoint, payload)
-
-    if result and result.get("status") in ["updated", "success"]:
-        logger.info(f"✅ Job {job_id} mis à jour: FAILED → RESUME_AVAILABLE")
-        return True
-    else:
-        logger.error(f"Échec mise à jour job {job_id}: {result}")
-        return False
-
-
-def update_corrupted_job_to_repair_available(job_id: str, mountpoint: str) -> bool:
-    """
-    v10.18.2: Met à jour un job CORRUPTED vers REPAIR_AVAILABLE.
-
-    Appelé quand le scan automatique détecte qu'une carte correspond
-    à un job CORRUPTED existant. Le Dashboard affichera alors le message
-    de corruption avec les boutons "Annuler", "Nouvelle copie", "Réparer".
-
-    Args:
-        job_id: ID du job CORRUPTED à mettre à jour
-        mountpoint: Point de montage de la carte (pour vérification)
-
-    Returns:
-        True si succès
-    """
-    endpoint = f"/api/jobs/update/{job_id}"
-    payload = {
-        "status": "REPAIR_AVAILABLE",
-        "error_message": "Carte réinsérée - réparation possible",
-        "drive_mountpoint": mountpoint
-    }
-
-    result = _post(endpoint, payload)
-
-    if result and result.get("status") in ["updated", "success"]:
-        logger.info(f"✅ Job {job_id} mis à jour: CORRUPTED → REPAIR_AVAILABLE")
-        return True
-    else:
-        logger.error(f"Échec mise à jour job {job_id}: {result}")
-        return False
+# v10.19.5: Fonctions supprimées selon SPECIFICATIONS_NETTOYAGE_REACT.md
+# - update_failed_job_to_resume_available() → L'API gère source_card_available via notify_card_available
+# - update_corrupted_job_to_repair_available() → Idem
+# L'agent ne doit plus changer le statut des jobs FAILED/CORRUPTED
 
 
 def notify_card_removed(mountpoint: str) -> bool:

@@ -62,8 +62,9 @@ try:
     from api_client import (
         update_drives,
         notify_card_available,
-        update_failed_job_to_resume_available,
-        update_corrupted_job_to_repair_available,  # v10.18.2
+        # v10.19.5: Fonctions obsolètes supprimées selon SPECIFICATIONS_NETTOYAGE_REACT.md
+        # - update_failed_job_to_resume_available → L'API gère source_card_available
+        # - update_corrupted_job_to_repair_available → Idem
         notify_card_removed,
         get_project_name_from_server,
         notify_agent_disconnect
@@ -97,43 +98,14 @@ async def handle_card_scan_result(scan_result):
     # Convertir en dict pour l'API
     result_dict = scan_result.to_dict()
 
-    # Cas 1a: Carte correspond à un job FAILED → Mettre à jour le job
-    if status == CardScanStatus.RESUME_AVAILABLE and scan_result.failed_job_id:
-        logging.info(f"🔄 Reprise détectée! Job FAILED: {scan_result.failed_job_id}")
+    # v10.19.5: Selon SPECIFICATIONS_NETTOYAGE_REACT.md
+    # L'agent NE DOIT PLUS changer le statut des jobs FAILED/CORRUPTED
+    # L'API gère source_card_available via la notification de carte disponible
+    if status == CardScanStatus.FAILED_JOB_FOUND and scan_result.failed_job_id:
+        logging.info(f"📋 Job existant détecté: {scan_result.failed_job_id}")
+        logging.info(f"📋 L'API va mettre source_card_available=true (pas de changement de statut)")
 
-        # Mettre à jour le job FAILED → RESUME_AVAILABLE
-        success = await asyncio.get_running_loop().run_in_executor(
-            None,
-            lambda: update_failed_job_to_resume_available(
-                scan_result.failed_job_id,
-                mountpoint
-            )
-        )
-
-        if success:
-            logging.info(f"✅ Job {scan_result.failed_job_id} mis à jour: RESUME_AVAILABLE")
-        else:
-            logging.warning(f"⚠️ Impossible de mettre à jour le job {scan_result.failed_job_id}")
-
-    # Cas 1b: v10.18.2: Carte correspond à un job CORRUPTED → REPAIR_AVAILABLE
-    elif status == CardScanStatus.REPAIR_AVAILABLE and scan_result.failed_job_id:
-        logging.info(f"🔧 Réparation détectée! Job CORRUPTED: {scan_result.failed_job_id}")
-
-        # Mettre à jour le job CORRUPTED → REPAIR_AVAILABLE
-        success = await asyncio.get_running_loop().run_in_executor(
-            None,
-            lambda: update_corrupted_job_to_repair_available(
-                scan_result.failed_job_id,
-                mountpoint
-            )
-        )
-
-        if success:
-            logging.info(f"✅ Job {scan_result.failed_job_id} mis à jour: REPAIR_AVAILABLE")
-        else:
-            logging.warning(f"⚠️ Impossible de mettre à jour le job {scan_result.failed_job_id}")
-
-    # Cas 2: Notifier le serveur de la carte disponible (pour tous les cas)
+    # Notifier le serveur de la carte disponible (pour tous les cas)
     await asyncio.get_running_loop().run_in_executor(
         None,
         lambda: notify_card_available(result_dict)

@@ -367,12 +367,41 @@ L'agent peut seulement :
 
 ---
 
-## 10. Validation
+## 10. Vision Globale du Projet
 
-- [ ] Document validé par Rémi
-- [ ] Consolidé avec SPECIFICATIONS_NETTOYAGE_REACT.md
+Ce document concerne la **Brique 1 : Rushes Backup** du projet O-GMIT.
+
+O-GMIT est un écosystème de 4 briques logicielles :
+
+| Brique | Nom | Statut | Description |
+|--------|-----|--------|-------------|
+| 1 | **Rushes Backup** | En développement (v10.19.x) | Sauvegarde sécurisée des cartes vers le NAS |
+| 2 | Rushes Preparation | Planifié | Organisation des rushes pour le montage (liens symboliques) |
+| 3 | Operators Notes | Planifié | Annotations des cadreurs liées aux fichiers |
+| 4 | Editor Assistant | Planifié | Génération automatique de projets Premiere Pro |
+
+Pour la vision complète des 4 briques, voir `docs/architecture/ARCHITECTURE_GLOBALE_O-GMIT.md`.
+
+---
+
+## 11. Validation
+
+- [x] Document validé par Rémi
+- [x] Consolidé avec SPECIFICATIONS_NETTOYAGE_REACT.md
 - [ ] Code agent corrigé en conséquence
 
 ---
 
-*Document en attente de validation avant toute modification de code.*
+## 12. Documents de Référence
+
+| Document | Description |
+|----------|-------------|
+| `ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md` | **CE DOCUMENT** - Source de vérité pour la logique Agent/Serveur |
+| `SPECIFICATIONS_NETTOYAGE_REACT.md` | Spécifications techniques du dashboard React |
+| `architecture/ARCHITECTURE_GLOBALE_O-GMIT.md` | Vision long terme des 4 briques |
+| `tests/MATRICE_SCENARIOS_AGENTS.md` | Scénarios de test des agents |
+| `CLAUDE.md` | Guide pour Claude Code |
+
+---
+
+*Document de référence - Dernière mise à jour : 2025-12-02*

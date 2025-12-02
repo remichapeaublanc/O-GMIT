@@ -40,11 +40,16 @@ MIN_MATCH_PERCENT_FOR_PARTIAL = 1.0  # 1%
 
 
 class CardScanStatus(Enum):
-    """Statuts possibles après scan d'une carte."""
+    """Statuts possibles après scan d'une carte.
+
+    v10.19.5: Refactoring selon SPECIFICATIONS_NETTOYAGE_REACT.md
+    - RESUME_AVAILABLE supprimé → le job FAILED reste FAILED avec source_card_available=true
+    - REPAIR_AVAILABLE supprimé → le job CORRUPTED reste CORRUPTED avec source_card_available=true
+    - Ces statuts sont gérés par l'API via le flag source_card_available, pas par l'agent
+    """
     SCANNING = "SCANNING"           # Scan en cours
     AVAILABLE = "AVAILABLE"         # Nouvelle carte, prête pour transfert
-    RESUME_AVAILABLE = "RESUME_AVAILABLE"  # Reprise possible (job FAILED existant)
-    REPAIR_AVAILABLE = "REPAIR_AVAILABLE"  # v10.18.2: Réparation possible (job CORRUPTED)
+    FAILED_JOB_FOUND = "FAILED_JOB_FOUND"  # Job FAILED existant (info seulement, pas de changement)
     DELTA_AVAILABLE = "DELTA_AVAILABLE"    # Nouveaux fichiers détectés
     DUPLICATE = "DUPLICATE"         # Doublon exact
     ERROR = "ERROR"                 # Erreur de scan
@@ -91,13 +96,8 @@ class CardScanResult:
             "scan_time_ms": self.scan_time_ms
         }
 
-        if self.status == CardScanStatus.RESUME_AVAILABLE:
-            result["failed_job_id"] = self.failed_job_id
-            result["failed_job_path"] = self.failed_job_path
-            result["failed_job_progress"] = self.failed_job_progress
-
-        # v10.18.2: Même infos pour REPAIR_AVAILABLE (job CORRUPTED)
-        elif self.status == CardScanStatus.REPAIR_AVAILABLE:
+        # v10.19.5: FAILED_JOB_FOUND remplace RESUME_AVAILABLE et REPAIR_AVAILABLE
+        if self.status == CardScanStatus.FAILED_JOB_FOUND:
             result["failed_job_id"] = self.failed_job_id
             result["failed_job_path"] = self.failed_job_path
             result["failed_job_progress"] = self.failed_job_progress
@@ -495,18 +495,17 @@ class CardScanner:
             scan_result.new_files = identify_result.get("new_files", [])
 
         elif status == "RESUMABLE":
+            # v10.19.5: L'agent informe seulement, il ne change pas le statut du job
+            # L'API gère source_card_available sur le job FAILED/CORRUPTED existant
             prev_card = identify_result.get("previous_card", {})
+            prev_job_id = prev_card.get("job_id")
             prev_job_status = prev_card.get("status", "FAILED")
 
-            # v10.18.2: Différencier CORRUPTED des autres statuts FAILED
-            if prev_job_status == "CORRUPTED":
-                scan_result.status = CardScanStatus.REPAIR_AVAILABLE
-                logger.info(f"🔧 Job CORRUPTED détecté: {prev_card.get('job_id')} → REPAIR_AVAILABLE")
-            else:
-                scan_result.status = CardScanStatus.RESUME_AVAILABLE
-                logger.info(f"🔄 Job FAILED détecté: {prev_card.get('job_id')} → RESUME_AVAILABLE")
+            scan_result.status = CardScanStatus.FAILED_JOB_FOUND
+            logger.info(f"📋 Job {prev_job_status} existant détecté: {prev_job_id}")
+            logger.info(f"📋 L'API va mettre source_card_available=true sur ce job")
 
-            scan_result.failed_job_id = prev_card.get("job_id")
+            scan_result.failed_job_id = prev_job_id
             scan_result.failed_job_path = identify_result.get("previous_path") or prev_card.get("final_path")
             scan_result.failed_job_progress = prev_card.get("progress", 0)
 

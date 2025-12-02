@@ -392,25 +392,46 @@ O-GMIT (Orchestrator - Global Media Ingest Tool) est un système de transfert s�
    └─ Job archivé
 ```
 
-### Statuts des jobs
+### Statuts des jobs (14 statuts valides)
 
 ```
+# États actifs
 PENDING          → Job créé, en attente de démarrage
-DELTA            → Job DELTA créé, en attente (nouveaux fichiers seulement)
 RUNNING          → Transfert en cours
 PAUSED           → Transfert en pause
+
+# États transitoires
+PAUSING          → Pause demandée, attente confirmation agent
+RESUMING         → Reprise demandée, attente confirmation agent
+CANCELLING       → Annulation demandée, attente confirmation agent
 VERIFYING_SERVER → Vérification en cours sur le serveur
+
+# États de succès
 VERIFIED_OK      → Transfert réussi et vérifié
 EJECTED          → Carte éjectée après succès
+
+# États d'erreur
 FAILED           → Échec du transfert
 TRANSFER_ERROR   → Erreur réseau pendant transfert
 CORRUPTED        → Vérification échouée (fichiers corrompus)
 CANCELLED        → Annulé par l'utilisateur
-RESUME_AVAILABLE → Carte réinsérée, reprise possible (job FAILED)
-REPAIR_AVAILABLE → Carte réinsérée, réparation possible (job CORRUPTED) [v10.18.2]
-REVERIFY         → Re-vérification en cours avec manifest frais [v10.18.2]
-REPAIR_NEEDED    → Fichiers spécifiques à recopier identifiés [v10.18.2]
+DISCONNECTED     → Agent déconnecté (perte heartbeat)
+
+# États de réparation
+REVERIFY         → Re-vérification en cours avec manifest frais
+REPAIR_NEEDED    → Fichiers spécifiques à recopier identifiés
 ```
+
+### Flags sur les jobs (remplacent les anciens statuts)
+
+| Flag | Type | Description |
+|------|------|-------------|
+| `delta_mode` | boolean | Copier uniquement les nouveaux fichiers |
+| `prescan_validated` | boolean | L'agent ne doit pas re-identifier la carte |
+| `source_card_available` | boolean | La carte source est actuellement insérée |
+
+**Note:** Les statuts `DELTA`, `RESUME_AVAILABLE`, `REPAIR_AVAILABLE`, `PRESCAN_NEW` n'existent plus.
+Voir `docs/ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md` pour la logique complète.
 
 ### Identification des cartes
 
