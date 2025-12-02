@@ -553,6 +553,19 @@ def api_notify_card_available(
     _save_available_cards()  # v10.17.8: Persistance
     logger.debug(f"Carte stockée: {key} -> {card_status} (total: {len(_available_cards)})")
 
+    # v10.19.2: Pour RESUME_AVAILABLE et REPAIR_AVAILABLE, ajouter source_card_available au job
+    # sans changer son statut (le job reste FAILED/CORRUPTED jusqu'à correction effective)
+    if card_status in ("RESUME_AVAILABLE", "REPAIR_AVAILABLE") and failed_job_id:
+        from state import update_job_status, get_job
+        job = get_job(failed_job_id)
+        if job:
+            update_job_status(failed_job_id, {
+                "source_card_available": True,
+                "source_card_agent_id": agent_id,
+                "source_card_mountpoint": mountpoint
+            })
+            logger.info(f"📎 Job {failed_job_id}: source_card_available=True (carte {mountpoint})")
+
     return {"status": "ok", "message": f"Carte {mountpoint} enregistrée"}
 
 
@@ -575,27 +588,24 @@ def api_notify_card_removed(
     card_info = _available_cards.get(key)
 
     if card_info:
-        # v10.17.2: Si la carte était en RESUME_AVAILABLE, remettre le job en FAILED
-        # v10.17.3: Sauf si le job est déjà terminé avec succès
-        if card_info.get("status") == "RESUME_AVAILABLE":
-            failed_job_id = card_info.get("failed_job_id")
-            if failed_job_id:
-                from state import get_job, update_job_status
+        # v10.19.2: Retirer source_card_available du job (la carte n'est plus disponible)
+        failed_job_id = card_info.get("failed_job_id")
+        if failed_job_id:
+            from state import get_job, update_job_status
 
-                # Vérifier le statut actuel du job avant de le remettre en FAILED
-                current_job = get_job(failed_job_id)
-                if current_job:
-                    current_status = current_job.get("status", "")
-                    SUCCESS_STATUSES = {"VERIFIED_OK", "EJECTED", "COMPLETED"}
+            current_job = get_job(failed_job_id)
+            if current_job:
+                current_status = current_job.get("status", "")
+                SUCCESS_STATUSES = {"VERIFIED_OK", "EJECTED", "COMPLETED", "RUNNING"}
 
-                    if current_status in SUCCESS_STATUSES:
-                        logger.info(f"ℹ️ Job {failed_job_id} déjà terminé ({current_status}), pas de mise en FAILED")
-                    else:
-                        update_job_status(failed_job_id, {
-                            "status": "FAILED",
-                            "error_message": "Carte retirée"
-                        })
-                        logger.info(f"🔄 Job {failed_job_id} remis en FAILED (carte retirée)")
+                if current_status not in SUCCESS_STATUSES:
+                    # v10.19.2: Ne plus changer le statut, juste retirer source_card_available
+                    update_job_status(failed_job_id, {
+                        "source_card_available": False,
+                        "source_card_agent_id": None,
+                        "source_card_mountpoint": None
+                    })
+                    logger.info(f"📎 Job {failed_job_id}: source_card_available=False (carte retirée)")
 
         del _available_cards[key]
         _save_available_cards()  # v10.17.8: Persistance

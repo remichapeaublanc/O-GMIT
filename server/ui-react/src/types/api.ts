@@ -51,6 +51,10 @@ export interface Job {
   completed_at?: number;
   error_message?: string;
   archived?: boolean;
+  // v10.19.2: Indicateur carte source disponible (sans changer le statut d'erreur)
+  source_card_available?: boolean;
+  source_card_agent_id?: string;
+  source_card_mountpoint?: string;
 }
 
 export interface Drive {

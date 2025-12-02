@@ -367,9 +367,12 @@ Le dashboard React est maintenant **fonctionnellement équivalent à Streamlit**
 - L'icône suffit à différencier agents macOS et PWA
 - La barre de progression est déjà dans le titre
 
-### Points en discussion :
-- Point 10 : Badge "Carte détectée" sans changer le statut FAILED → à décider
+### v10.19.2 - Logique carte disponible
+- **Ancien comportement** : Quand une carte source était réinsérée pour un job FAILED/CORRUPTED, le statut changeait en RESUME_AVAILABLE/REPAIR_AVAILABLE
+- **Nouveau comportement** : Le statut reste FAILED/CORRUPTED (l'erreur n'est pas corrigée), mais un champ `source_card_available: true` est ajouté au job
+- **Affichage** : Message discret "📎 Carte source détectée — Reprise possible depuis la zone d'import"
+- **Cohérence** : Les actions se font depuis la zone d'import, le statut reflète l'état réel (erreur tant que non corrigée)
 
 ---
 
-*Rapport généré le 2025-12-02, mis à jour v10.19.1 par Claude Code*
+*Rapport généré le 2025-12-02, mis à jour v10.19.2 par Claude Code*

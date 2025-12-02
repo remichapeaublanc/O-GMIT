@@ -559,6 +559,16 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBl
             </div>
           )}
 
+          {/* v10.19.2: Message carte disponible pour jobs en erreur (sans changer le statut) */}
+          {isError && job.source_card_available && (
+            <div className="mt-2 bg-blue-500/10 border border-blue-500/30 rounded-lg p-2">
+              <span className="text-blue-400 text-sm">
+                📎 Carte source détectée — Reprise possible depuis la zone d'import
+              </span>
+            </div>
+          )}
+
+          {/* Anciens statuts RESUME_AVAILABLE/REPAIR_AVAILABLE (rétrocompatibilité) */}
           {isResumeAvailable && (
             <div className="mt-2 bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-2">
               <span className="text-yellow-400 text-sm">
