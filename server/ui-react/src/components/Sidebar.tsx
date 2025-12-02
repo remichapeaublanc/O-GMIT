@@ -1,11 +1,16 @@
 // Barre latérale avec statut système
 import type { SystemStats } from '../types/api';
-import { Activity, HardDrive, Users, Wifi, WifiOff } from 'lucide-react';
+import { Activity, HardDrive, Users, Wifi, WifiOff, Monitor, Globe } from 'lucide-react';
 import { AdminPanel } from './AdminPanel';
 
 interface Agent {
   id: string;
   lastHeartbeat: number;
+}
+
+interface PwaClient {
+  name: string;
+  last_seen: number;
 }
 
 interface SidebarProps {
@@ -16,6 +21,7 @@ interface SidebarProps {
   isConnected: boolean;
   lastUpdate: Date | null;
   heartbeats: Record<string, number>;
+  pwaClients: Record<string, PwaClient>;
 }
 
 const AGENT_TIMEOUT = 30; // secondes
@@ -28,12 +34,18 @@ export function Sidebar({
   isConnected,
   lastUpdate,
   heartbeats,
+  pwaClients,
 }: SidebarProps) {
   const now = Date.now() / 1000;
 
-  // Filtrer les agents actifs
+  // Filtrer les agents macOS actifs
   const activeAgents = agents.filter(
     (a) => now - a.lastHeartbeat < AGENT_TIMEOUT
+  );
+
+  // Filtrer les clients PWA actifs
+  const activePwaClients = Object.entries(pwaClients).filter(
+    ([, client]) => now - client.last_seen < AGENT_TIMEOUT
   );
 
   // Formater le nom de l'agent
@@ -84,21 +96,33 @@ export function Sidebar({
       <div className="p-4 border-b border-ogmit-border">
         <h2 className="text-sm font-semibold text-ogmit-text-muted uppercase tracking-wide mb-3 flex items-center gap-2">
           <Users className="w-4 h-4" />
-          Agents
+          Agents ({activeAgents.length + activePwaClients.length})
         </h2>
 
-        {activeAgents.length === 0 ? (
+        {activeAgents.length === 0 && activePwaClients.length === 0 ? (
           <div className="flex items-center gap-2 text-red-400">
             <span className="w-2 h-2 bg-red-500 rounded-full" />
             <span className="text-sm">Aucun agent connecté</span>
           </div>
         ) : (
           <div className="space-y-2">
+            {/* Agents macOS */}
             {activeAgents.map((agent) => (
               <div key={agent.id} className="flex items-center gap-2">
                 <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
+                <Monitor className="w-3 h-3 text-ogmit-text-muted" />
                 <span className="text-sm text-ogmit-text truncate">
                   {formatAgentName(agent.id)}
+                </span>
+              </div>
+            ))}
+            {/* Clients PWA (Agent Web) */}
+            {activePwaClients.map(([id, client]) => (
+              <div key={id} className="flex items-center gap-2">
+                <span className="w-2 h-2 bg-blue-500 rounded-full animate-pulse" />
+                <Globe className="w-3 h-3 text-blue-400" />
+                <span className="text-sm text-ogmit-text truncate">
+                  {client.name || 'Agent Web'}
                 </span>
               </div>
             ))}

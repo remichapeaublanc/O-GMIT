@@ -300,67 +300,76 @@ export type JobStatus =
 
 ### Priorité HAUTE (bloquant usage production)
 
-1. **Types statuts manquants** - `DELTA_DETECTED`, `DUPLICATE_DETECTED`, `PRESCAN_NEW`
-2. **Boutons actions jobs bloqués** - Annuler/Nouveau/Réparer/Delta pour statuts détectés
-3. **Affichage clients PWA** - Sidebar ne montre pas les agents web
+1. **Types statuts manquants** - `DELTA_DETECTED`, `DUPLICATE_DETECTED`, `PRESCAN_NEW` ✅ **CORRIGÉ v10.19.1**
+2. **~~Boutons actions jobs bloqués~~** - ❌ **NON APPLICABLE** - Les actions DUPLICATE_DETECTED et DELTA_DETECTED se font depuis la zone d'import, pas depuis la carte de job (cohérence métier)
+3. **Affichage clients PWA** - Sidebar ne montre pas les agents web ✅ **CORRIGÉ v10.19.1**
+4. **Bouton supprimer états transitoires** - Les états PAUSING, RESUMING, CANCELLING, RETRYING, TRANSFER_COMPLETE doivent avoir un bouton supprimer après 10s de blocage ✅ **CORRIGÉ v10.19.1**
 
 ### Priorité MOYENNE (confort utilisateur)
 
-4. **Masquer erreurs en masse** - Bouton admin avec confirmation
-5. **Inspecteur JSON** - Panel debug avec vue structurée de l'état
-6. **Barre progression dans titre** - Streamlit affiche `████░░░░ 45%` dans le titre du job
+5. **Masquer erreurs en masse** - Bouton admin avec confirmation 📅 **REPORTÉ**
+6. **Inspecteur JSON** - Panel debug avec vue structurée de l'état 📅 **REPORTÉ**
 
-### Priorité BASSE (améliorations)
+### NON APPLICABLE (décisions produit)
 
-7. **Couleurs différenciées agent** - Streamlit a des couleurs pâles pour web vs saturées pour macOS
-8. **Badge "Carte détectée"** - Streamlit affiche 🔄 *Carte détectée* dans le titre pour RESUME_AVAILABLE
+7. **~~Barre progression dans titre~~** - ❌ **NON NÉCESSAIRE** - Le nouveau dashboard a déjà la barre de progression dans le titre
+8. **~~Couleurs différenciées agent~~** - ❌ **NON NÉCESSAIRE** - L'icône suffit à différencier agents macOS et PWA
+9. **Badge "Carte détectée"** - 🔄 **À DISCUTER** - Problème de cohérence si on change le statut avant réparation effective
 
 ---
 
 ## 5. RECOMMANDATIONS
 
-### Corrections Immédiates (< 1h)
+### ✅ Corrections Effectuées (v10.19.1)
 
-1. **Ajouter les types manquants** dans `types/api.ts`
-2. **Vérifier que les boutons suppression s'affichent** après correction des types
+1. **Types manquants ajoutés** dans `types/api.ts` - DELTA_DETECTED, DUPLICATE_DETECTED, PRESCAN_NEW, RETRYING, TRANSFER_COMPLETE, BLOCKED
+2. **Bouton supprimer états transitoires** - Apparaît après 10s pour PAUSING, RESUMING, CANCELLING, RETRYING, TRANSFER_COMPLETE
+3. **Clients PWA affichés** dans la sidebar avec icône Globe
 
-### Corrections Court Terme (< 1 jour)
+### 📅 Reporté à plus tard
 
-3. **Ajouter les boutons actions** pour DUPLICATE_DETECTED et DELTA_DETECTED
-4. **Ajouter les clients PWA** dans la sidebar
+4. Panel inspecteur JSON
+5. Masquage en masse des erreurs
 
-### Améliorations Long Terme
+### ❌ Non applicable (décisions produit)
 
-5. Implémenter le panel inspecteur JSON
-6. Ajouter le masquage en masse des erreurs
-7. Harmoniser les couleurs et badges
+6. Boutons actions pour DUPLICATE_DETECTED/DELTA_DETECTED sur la carte (se fait depuis zone d'import)
+7. Couleurs différenciées agent (l'icône suffit)
+8. Barre progression dans titre (déjà présente)
 
 ---
 
-## 6. FICHIERS A MODIFIER
+## 6. FICHIERS MODIFIÉS (v10.19.1)
 
-| Fichier | Modification | Priorité |
-|---------|--------------|----------|
-| `types/api.ts` | Ajouter types statuts | HAUTE |
-| `JobCard.tsx` | Ajouter boutons actions bloqués | HAUTE |
-| `Sidebar.tsx` | Ajouter clients PWA | HAUTE |
-| `App.tsx` | Passer pwa_clients à Sidebar | HAUTE |
-| `hooks/useApi.ts` | Retourner pwa_clients | HAUTE |
-| `AdminPanel.tsx` | Ajouter masquage erreurs + JSON inspector | MOYENNE |
+| Fichier | Modification | Statut |
+|---------|--------------|--------|
+| `types/api.ts` | Ajout types statuts manquants | ✅ FAIT |
+| `JobCard.tsx` | Bouton supprimer états transitoires (10s délai) | ✅ FAIT |
+| `Sidebar.tsx` | Affichage clients PWA avec icône Globe | ✅ FAIT |
+| `App.tsx` | Passage pwa_clients à Sidebar | ✅ FAIT |
+| `hooks/useApi.ts` | Retour pwaClients | ✅ FAIT |
+| `AdminPanel.tsx` | Masquage erreurs + JSON inspector | 📅 REPORTÉ |
 
 ---
 
 ## 7. CONCLUSION
 
-Le dashboard React est une excellente base technique mais n'est **pas encore prêt pour la production** à cause des bugs critiques sur les jobs bloqués (DELTA_DETECTED, DUPLICATE_DETECTED, PRESCAN_NEW).
+Le dashboard React est maintenant **fonctionnellement équivalent à Streamlit** pour les cas d'usage principaux.
 
-Les corrections prioritaires sont :
-1. Ajouter les types de statuts manquants
-2. Implémenter les boutons d'action pour ces statuts
-3. Afficher les clients PWA
+### Corrections effectuées v10.19.1 :
+1. ✅ Types de statuts manquants ajoutés
+2. ✅ Bouton supprimer pour états transitoires bloqués (après 10s)
+3. ✅ Affichage clients PWA dans la sidebar
+4. ✅ Bouton Re-vérifier pour CORRUPTED (déjà présent)
 
-Une fois ces 3 points corrigés, le dashboard React sera fonctionnellement équivalent à Streamlit et pourra le remplacer en production.
+### Décisions produit clarifiées :
+- Les actions DUPLICATE_DETECTED/DELTA_DETECTED se font depuis la zone d'import (pas depuis la carte)
+- L'icône suffit à différencier agents macOS et PWA
+- La barre de progression est déjà dans le titre
+
+### Points en discussion :
+- Point 10 : Badge "Carte détectée" sans changer le statut FAILED → à décider
 
 ---
 
-*Rapport généré le 2025-12-02 par Claude Code*
+*Rapport généré le 2025-12-02, mis à jour v10.19.1 par Claude Code*

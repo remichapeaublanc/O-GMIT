@@ -19,7 +19,13 @@ export type JobStatus =
   | 'REPAIR_AVAILABLE'
   | 'REVERIFY'
   | 'REPAIR_NEEDED'
-  | 'DELTA';
+  | 'DELTA'
+  | 'DELTA_DETECTED'
+  | 'DUPLICATE_DETECTED'
+  | 'PRESCAN_NEW'
+  | 'RETRYING'
+  | 'TRANSFER_COMPLETE'
+  | 'BLOCKED';
 
 export interface Job {
   id: string;

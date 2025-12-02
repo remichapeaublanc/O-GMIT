@@ -34,7 +34,7 @@ function Dashboard({ userName, userRole, onLogout }: {
   onLogout: () => void;
 }) {
   // Hook API - ne s'exécute que quand le Dashboard est monté (donc authentifié)
-  const { jobs, agents, drives, heartbeats, isLoading, error, lastUpdate, systemStats, refresh } = useApi();
+  const { jobs, agents, drives, heartbeats, pwaClients, isLoading, error, lastUpdate, systemStats, refresh } = useApi();
 
   // État des dialogs
   const [resumeDialog, setResumeDialog] = useState<{ job: Job; params: CreateJobParams } | null>(null);
@@ -75,6 +75,7 @@ function Dashboard({ userName, userRole, onLogout }: {
         isConnected={!error}
         lastUpdate={lastUpdate}
         heartbeats={heartbeats}
+        pwaClients={pwaClients}
       />
 
       {/* Contenu principal */}

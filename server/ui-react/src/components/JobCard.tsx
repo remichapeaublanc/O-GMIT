@@ -1,5 +1,5 @@
 // Carte d'affichage d'un job - Version compacte
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import type { Job } from '../types/api';
 import { formatBytes, formatDate, isRunningStatus, isErrorStatus, isSuccessStatus } from '../types/api';
 import { StatusBadge } from './StatusBadge';
@@ -46,19 +46,39 @@ function cleanAgentName(raw: string): string {
 // Statuts d'erreur
 const ERROR_STATUSES = new Set(['FAILED', 'CORRUPTED', 'TRANSFER_ERROR', 'CANCELLED', 'FAILED_EJECT']);
 
-// Statuts bloqués qui nécessitent suppression
+// Statuts bloqués qui nécessitent suppression (appel à action)
 const BLOCKED_STATUSES = new Set(['DELTA_DETECTED', 'DUPLICATE_DETECTED', 'PRESCAN_NEW']);
+
+// Statuts transitoires qui peuvent se retrouver bloqués (affichage bouton supprimer après 10s)
+const TRANSIENT_STATUSES = new Set(['PAUSING', 'RESUMING', 'CANCELLING', 'RETRYING', 'TRANSFER_COMPLETE']);
+const TRANSIENT_DELETE_DELAY_MS = 10000; // 10 secondes avant d'afficher le bouton supprimer
 
 export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBlockDevice, onArchiveConfirm, onDeleteConfirm }: JobCardProps) {
   const { showToast } = useToast();
   const [expanded, setExpanded] = useState(!inHistory && !isSuccessStatus(job.status) && job.status !== 'EJECTED');
   const [loading, setLoading] = useState<string | null>(null);
+  const [showTransientDelete, setShowTransientDelete] = useState(false);
+
+  // Timer pour afficher le bouton supprimer sur les états transitoires bloqués
+  const isTransient = TRANSIENT_STATUSES.has(job.status);
+  useEffect(() => {
+    if (!isTransient) {
+      setShowTransientDelete(false);
+      return;
+    }
+    // Afficher le bouton après 10 secondes
+    const timer = setTimeout(() => {
+      setShowTransientDelete(true);
+    }, TRANSIENT_DELETE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [job.status, isTransient]);
 
   const isRunning = isRunningStatus(job.status);
   const isError = isErrorStatus(job.status);
   const isSuccess = isSuccessStatus(job.status);
   const isPaused = job.status === 'PAUSED';
   const isDisconnected = job.status === 'DISCONNECTED';
+  const isRetrying = job.status === 'RETRYING';
   const isResumeAvailable = job.status === 'RESUME_AVAILABLE';
   const isRepairAvailable = job.status === 'REPAIR_AVAILABLE';
   const isBlocked = BLOCKED_STATUSES.has(job.status);
@@ -403,6 +423,21 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBl
               </button>
             )}
 
+            {/* Bouton supprimer pour états transitoires bloqués (après 10s) */}
+            {isTransient && showTransientDelete && onDeleteConfirm && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteConfirm(job);
+                }}
+                disabled={loading === 'delete'}
+                className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50 animate-pulse"
+                title="Supprimer cette tâche bloquée (état transitoire anormal)"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+
             {/* Bouton archive/delete */}
             {(isSuccess || isError || isResumeAvailable || isRepairAvailable) && (
               <button
@@ -438,18 +473,23 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBl
           </div>
         </div>
 
-        {/* Ligne 2: Barre de progression (toujours visible pour tâches en cours/pause/disconnected) */}
-        {(isRunning || isPaused || isDisconnected) && (
+        {/* Ligne 2: Barre de progression (toujours visible pour tâches en cours/pause/disconnected/retrying) */}
+        {(isRunning || isPaused || isDisconnected || isRetrying) && (
           <div className="mt-2">
             <ProgressBar
               progress={job.progress}
-              speed={job.speed}
-              eta={job.eta}
-              color={isPaused ? 'yellow' : isDisconnected ? 'orange' : 'green'}
+              speed={isRetrying ? undefined : job.speed}
+              eta={isRetrying ? undefined : job.eta}
+              color={isPaused ? 'yellow' : isDisconnected ? 'orange' : isRetrying ? 'yellow' : 'green'}
             />
             {isDisconnected && (
               <p className="mt-1 text-xs text-orange-400 flex items-center gap-1">
                 📴 Relancez {isWebAgent ? "l'agent web" : "l'agent macOS"} pour reprendre
+              </p>
+            )}
+            {isRetrying && (
+              <p className="mt-1 text-xs text-yellow-400 flex items-center gap-1">
+                🔄 {job.error_message || 'Reconnexion en cours...'}
               </p>
             )}
           </div>

@@ -6,12 +6,18 @@ import { fetchState, fetchSystemStats } from '../services/api';
 const POLL_INTERVAL = 2000; // 2 secondes (plus réactif que Streamlit)
 const STATS_POLL_INTERVAL = 30000; // 30 secondes pour les stats
 
+interface PwaClient {
+  name: string;
+  last_seen: number;
+}
+
 interface UseApiReturn {
   // État
   jobs: Job[];
   agents: { id: string; lastHeartbeat: number }[];
   drives: Record<string, Drive[]>;
   heartbeats: Record<string, number>;
+  pwaClients: Record<string, PwaClient>;
   isLoading: boolean;
   error: string | null;
   lastUpdate: Date | null;
@@ -101,15 +107,17 @@ export function useApi(): UseApiReturn {
   // Retourner tous les jobs (le filtrage se fait dans JobsList)
   const jobs = state?.jobs ?? [];
 
-  // Drives et heartbeats bruts
+  // Drives, heartbeats et pwa_clients bruts
   const drives = state?.drives ?? {};
   const heartbeats = state?.heartbeats ?? {};
+  const pwaClients = state?.pwa_clients ?? {};
 
   return {
     jobs,
     agents,
     drives,
     heartbeats,
+    pwaClients,
     isLoading,
     error,
     lastUpdate,
