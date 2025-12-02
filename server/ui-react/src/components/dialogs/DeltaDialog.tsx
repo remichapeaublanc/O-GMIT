@@ -1,4 +1,5 @@
 // Dialog de confirmation pour carte DELTA (nouveaux fichiers)
+// v10.19.3: Crée un nouveau job avec prescan_validated=true ou delta_mode=true
 import { useState } from 'react';
 import type { AvailableCard } from '../../types/api';
 import { createJob } from '../../services/api';
@@ -32,9 +33,14 @@ export function DeltaDialog({ card, params, onClose, onAction }: DeltaDialogProp
   };
 
   const handleFullCopy = async () => {
+    // v10.19.3: Créer un nouveau job avec prescan_validated=true
+    // Cela indique à l'agent de copier TOUS les fichiers sans re-identification
     setLoading('full');
     try {
-      await createJob(params as Parameters<typeof createJob>[0]);
+      await createJob({
+        ...params,
+        prescan_validated: true,  // Skip re-identification, copier tout
+      } as Parameters<typeof createJob>[0]);
       showToast('Copie complète lancée !', 'success', '🚀');
       onAction?.();
       onClose();
@@ -47,11 +53,13 @@ export function DeltaDialog({ card, params, onClose, onAction }: DeltaDialogProp
   };
 
   const handleDeltaOnly = async () => {
+    // v10.19.3: Créer un nouveau job avec delta_mode=true
+    // Cela indique à l'agent de copier UNIQUEMENT les nouveaux fichiers
     setLoading('delta');
     try {
       await createJob({
         ...params,
-        delta_mode: true,
+        delta_mode: true,  // Copier uniquement les nouveaux fichiers
       } as Parameters<typeof createJob>[0]);
       showToast(`Copie de ${newFilesCount} nouveaux fichiers lancée !`, 'success', '🚀');
       onAction?.();

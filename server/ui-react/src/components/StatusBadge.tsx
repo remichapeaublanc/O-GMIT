@@ -1,6 +1,5 @@
 // Badge de statut pour les jobs
 import type { JobStatus } from '../types/api';
-import { isRunningStatus, isErrorStatus, isSuccessStatus, isPendingStatus } from '../types/api';
 
 interface StatusBadgeProps {
   status: JobStatus;
@@ -8,25 +7,42 @@ interface StatusBadgeProps {
 }
 
 const statusConfig: Record<string, { label: string; color: string; pulse?: boolean }> = {
+  // États actifs
   PENDING: { label: 'En attente', color: 'bg-blue-500' },
-  DELTA: { label: 'Delta', color: 'bg-purple-500' },
   RUNNING: { label: 'En cours', color: 'bg-green-500', pulse: true },
   PAUSED: { label: 'En pause', color: 'bg-yellow-500' },
+
+  // États transitoires
   PAUSING: { label: 'Mise en pause...', color: 'bg-yellow-400', pulse: true },
   RESUMING: { label: 'Reprise...', color: 'bg-green-400', pulse: true },
   CANCELLING: { label: 'Annulation...', color: 'bg-red-400', pulse: true },
-  CANCELLED: { label: 'Annulé', color: 'bg-gray-500' },
   VERIFYING_SERVER: { label: 'Vérification', color: 'bg-blue-400', pulse: true },
+
+  // États de succès
   VERIFIED_OK: { label: 'Vérifié OK', color: 'bg-emerald-600' },
   EJECTED: { label: 'Éjecté', color: 'bg-emerald-700' },
+
+  // États d'erreur
   FAILED: { label: 'Échec', color: 'bg-red-600' },
   CORRUPTED: { label: 'Corrompu', color: 'bg-red-700' },
   TRANSFER_ERROR: { label: 'Erreur transfert', color: 'bg-red-500' },
+  CANCELLED: { label: 'Annulé', color: 'bg-gray-500' },
   DISCONNECTED: { label: 'Déconnecté', color: 'bg-orange-500' },
-  RESUME_AVAILABLE: { label: 'Reprise dispo', color: 'bg-amber-500' },
-  REPAIR_AVAILABLE: { label: 'Réparation dispo', color: 'bg-orange-600' },
+
+  // États de réparation
   REVERIFY: { label: 'Re-vérification', color: 'bg-blue-500', pulse: true },
   REPAIR_NEEDED: { label: 'Réparation requise', color: 'bg-orange-700' },
+
+  // Statuts legacy (rétrocompatibilité - affichés comme leurs équivalents)
+  RESUME_AVAILABLE: { label: 'Échec (carte dispo)', color: 'bg-amber-500' },
+  REPAIR_AVAILABLE: { label: 'Corrompu (carte dispo)', color: 'bg-orange-600' },
+  DELTA: { label: 'En attente (delta)', color: 'bg-purple-500' },
+  DELTA_DETECTED: { label: '⚠️ État invalide', color: 'bg-gray-600' },
+  DUPLICATE_DETECTED: { label: '⚠️ État invalide', color: 'bg-gray-600' },
+  PRESCAN_NEW: { label: '⚠️ État invalide', color: 'bg-gray-600' },
+  RETRYING: { label: 'Reconnexion...', color: 'bg-yellow-400', pulse: true },
+  TRANSFER_COMPLETE: { label: 'Vérification', color: 'bg-blue-400', pulse: true },
+  BLOCKED: { label: '⚠️ Bloqué', color: 'bg-gray-600' },
 };
 
 export function StatusBadge({ status, className = '' }: StatusBadgeProps) {
@@ -49,19 +65,3 @@ export function StatusBadge({ status, className = '' }: StatusBadgeProps) {
   );
 }
 
-// Icône de statut (pour la sidebar)
-export function StatusIcon({ status }: { status: JobStatus }) {
-  if (isRunningStatus(status)) {
-    return <span className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />;
-  }
-  if (isErrorStatus(status)) {
-    return <span className="w-2 h-2 bg-red-500 rounded-full" />;
-  }
-  if (isSuccessStatus(status)) {
-    return <span className="w-2 h-2 bg-emerald-500 rounded-full" />;
-  }
-  if (isPendingStatus(status)) {
-    return <span className="w-2 h-2 bg-blue-500 rounded-full" />;
-  }
-  return <span className="w-2 h-2 bg-gray-500 rounded-full" />;
-}

@@ -1,4 +1,5 @@
 // Dialog de confirmation pour carte DUPLICATE
+// v10.19.3: Crée un nouveau job avec prescan_validated=true pour éviter re-vérification par l'agent
 import { useState } from 'react';
 import type { AvailableCard } from '../../types/api';
 import { createJob } from '../../services/api';
@@ -30,9 +31,14 @@ export function DuplicateDialog({ card, params, onClose, onAction }: DuplicateDi
   };
 
   const handleNewCopy = async () => {
+    // v10.19.3: Créer un nouveau job avec prescan_validated=true
+    // Cela indique à l'agent de NE PAS refaire l'identification (skip DUPLICATE_DETECTED)
     setLoading(true);
     try {
-      await createJob(params as Parameters<typeof createJob>[0]);
+      await createJob({
+        ...params,
+        prescan_validated: true,  // Skip re-identification par l'agent
+      } as Parameters<typeof createJob>[0]);
       showToast('Nouvelle copie lancée !', 'success', '🚀');
       onAction?.();
       onClose();

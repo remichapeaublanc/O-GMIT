@@ -1,5 +1,5 @@
 // Service API pour O-GMIT
-import type { ApiState, SystemStats, ConfigLists, AvailableCard, BlockedDevice, MetadataPreview } from '../types/api';
+import type { ApiState, SystemStats, ConfigLists, AvailableCard, MetadataPreview } from '../types/api';
 
 // Configuration API
 const API_BASE = '/api';
@@ -116,16 +116,18 @@ export const cancelJob = (jobId: string): Promise<{ status: string }> =>
     body: JSON.stringify({ status: 'CANCELLING', command: 'cancel' }),
   });
 
-export const retryJob = (jobId: string): Promise<{ status: string }> =>
-  apiFetch(`/jobs/update/${jobId}`, {
-    method: 'POST',
-    body: JSON.stringify({ status: 'PENDING', command: 'retry' }),
-  });
 
 export const archiveJob = (jobId: string): Promise<{ status: string }> =>
   apiFetch(`/admin/archive/${jobId}`, { method: 'POST' });
 
-// Envoyer une action sur un job
+/**
+ * ⚠️ ATTENTION: Cette fonction modifie directement le statut d'un job.
+ * À utiliser avec précaution uniquement pour :
+ * - Transitions légitimes (PAUSING → PAUSED, etc.)
+ * - Corrections administratives
+ * - Workflow REVERIFY (CORRUPTED → REVERIFY)
+ * NE PAS utiliser pour retry/resume depuis JobCard - ces actions doivent venir de la zone d'import.
+ */
 export const updateJobStatus = (jobId: string, status: string, errorMessage?: string): Promise<{ status: string }> =>
   apiFetch(`/jobs/update/${jobId}`, {
     method: 'POST',
@@ -136,24 +138,7 @@ export const updateJobStatus = (jobId: string, status: string, errorMessage?: st
 export const fetchAvailableCards = (): Promise<{ cards: AvailableCard[] }> =>
   apiFetch('/cards/available');
 
-// Devices bloqués
-export const fetchBlockedDevices = (): Promise<{ blocked: BlockedDevice[] }> =>
-  apiFetch('/admin/blocked-devices');
-
-export const blockDevice = (deviceId: string, localIp: string, tokenName: string, jobId?: string): Promise<{ status: string }> =>
-  apiFetch('/admin/block-device', {
-    method: 'POST',
-    body: JSON.stringify({ device_id: deviceId, local_ip: localIp, token_name: tokenName, job_id: jobId }),
-  });
-
-export const unblockDevice = (deviceId?: string, localIp?: string): Promise<{ status: string }> =>
-  apiFetch('/admin/unblock-device', {
-    method: 'POST',
-    body: JSON.stringify({ device_id: deviceId, local_ip: localIp }),
-  });
-
-export const clearAllBlocks = (): Promise<{ status: string }> =>
-  apiFetch('/admin/clear-all-blocks', { method: 'POST' });
+// Note: Fonctions blocked devices supprimées (fonctionnalité reportée)
 
 // Admin actions
 export const cleanSuccess = (): Promise<{ status: string }> =>
@@ -206,6 +191,9 @@ export interface CreateJobRequest {
   cadreur: string;
   camera: string;
   shoot_date: string;
+  // v10.19.3: Options pour skip l'identification par l'agent
+  prescan_validated?: boolean;  // Si true, l'agent ne refait pas l'identification
+  delta_mode?: boolean;         // Si true, l'agent copie uniquement les nouveaux fichiers
 }
 
 export const createJob = (data: CreateJobRequest): Promise<{ job_id: string }> =>

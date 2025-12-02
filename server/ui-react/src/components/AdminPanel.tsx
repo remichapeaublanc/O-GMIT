@@ -1,10 +1,7 @@
 // Panneau d'administration (mode debug)
-import { useState, useEffect } from 'react';
-import type { BlockedDevice } from '../types/api';
+// Note v10.19.4: Section "Devices Bloqués" supprimée (fonctionnalité reportée)
+import { useState } from 'react';
 import {
-  fetchBlockedDevices,
-  unblockDevice,
-  clearAllBlocks,
   cleanSuccess,
   backupJson,
   cleanAgents,
@@ -13,8 +10,6 @@ import {
 import { useToast } from '../contexts/ToastContext';
 import {
   Shield,
-  Ban,
-  Check,
   Trash2,
   Save,
   Users,
@@ -37,45 +32,7 @@ function cleanAgentName(raw: string): string {
 export function AdminPanel({ heartbeats }: AdminPanelProps) {
   const { showToast } = useToast();
   const [expanded, setExpanded] = useState(false);
-  const [blockedDevices, setBlockedDevices] = useState<BlockedDevice[]>([]);
   const [loading, setLoading] = useState<string | null>(null);
-
-  // Charger les devices bloqués
-  useEffect(() => {
-    if (expanded) {
-      fetchBlockedDevices()
-        .then((data) => setBlockedDevices(data.blocked || []))
-        .catch(console.error);
-    }
-  }, [expanded]);
-
-  const handleUnblock = async (deviceId: string) => {
-    setLoading(`unblock_${deviceId}`);
-    try {
-      await unblockDevice(deviceId);
-      setBlockedDevices((prev) => prev.filter((d) => d.device_id !== deviceId));
-      showToast(`Device ${deviceId} débloqué`, 'success', '✅');
-    } catch (error) {
-      console.error(error);
-      showToast('Erreur lors du déblocage', 'error');
-    } finally {
-      setLoading(null);
-    }
-  };
-
-  const handleClearAllBlocks = async () => {
-    setLoading('clear_all');
-    try {
-      await clearAllBlocks();
-      setBlockedDevices([]);
-      showToast('Tous les devices ont été débloqués', 'success', '🔓');
-    } catch (error) {
-      console.error(error);
-      showToast('Erreur lors du déblocage', 'error');
-    } finally {
-      setLoading(null);
-    }
-  };
 
   const handleCleanSuccess = async () => {
     setLoading('clean');
@@ -147,52 +104,6 @@ export function AdminPanel({ heartbeats }: AdminPanelProps) {
 
       {expanded && (
         <div className="px-4 pb-4 space-y-4">
-          {/* Devices bloqués */}
-          <div>
-            <h3 className="text-xs font-semibold text-ogmit-text-muted uppercase tracking-wide mb-2 flex items-center gap-1">
-              <Ban className="w-3.5 h-3.5" />
-              Devices Bloqués
-            </h3>
-
-            {blockedDevices.length === 0 ? (
-              <p className="text-xs text-ogmit-text-muted">Aucun device bloqué.</p>
-            ) : (
-              <div className="space-y-2">
-                {blockedDevices.map((device) => (
-                  <div
-                    key={device.device_id}
-                    className="bg-ogmit-bg rounded-lg p-2 flex items-center justify-between gap-2"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs text-ogmit-text font-medium truncate">
-                        {device.token_name}
-                      </div>
-                      <div className="text-xs text-ogmit-text-muted truncate">
-                        {device.device_id}
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => handleUnblock(device.device_id)}
-                      disabled={loading === `unblock_${device.device_id}`}
-                      className="p-1.5 bg-emerald-500/20 text-emerald-400 rounded hover:bg-emerald-500/30 transition-colors disabled:opacity-50"
-                      title="Débloquer"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
-
-                <button
-                  onClick={handleClearAllBlocks}
-                  disabled={loading === 'clear_all'}
-                  className="w-full text-xs py-1.5 bg-ogmit-border text-ogmit-text rounded hover:bg-ogmit-border/80 transition-colors disabled:opacity-50"
-                >
-                  🔓 Débloquer tous
-                </button>
-              </div>
-            )}
-          </div>
-
           {/* Heartbeats */}
           <div>
             <h3 className="text-xs font-semibold text-ogmit-text-muted uppercase tracking-wide mb-2 flex items-center gap-1">

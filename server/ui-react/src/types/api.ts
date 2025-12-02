@@ -1,31 +1,53 @@
 // Types pour l'API O-GMIT
 
+// =============================================================================
+// STATUTS DES JOBS (v10.19.4 - Nettoyé)
+// =============================================================================
+// Statuts supprimés:
+// - RESUME_AVAILABLE, REPAIR_AVAILABLE → remplacés par flags (source_card_available)
+// - DELTA_DETECTED, DUPLICATE_DETECTED, PRESCAN_NEW → l'agent ne crée pas de statuts
+// - RETRYING → couvert par DISCONNECTED + auto-reprise
+// - TRANSFER_COMPLETE → transition directe RUNNING → VERIFYING_SERVER
+// - BLOCKED → fonctionnalité reportée
+// - DELTA → remplacé par PENDING + delta_mode flag
+
 export type JobStatus =
-  | 'PENDING'
-  | 'RUNNING'
-  | 'PAUSED'
-  | 'PAUSING'
-  | 'RESUMING'
-  | 'CANCELLING'
-  | 'CANCELLED'
-  | 'VERIFYING_SERVER'
-  | 'VERIFIED_OK'
-  | 'EJECTED'
-  | 'FAILED'
-  | 'CORRUPTED'
-  | 'TRANSFER_ERROR'
-  | 'DISCONNECTED'
-  | 'RESUME_AVAILABLE'
-  | 'REPAIR_AVAILABLE'
-  | 'REVERIFY'
-  | 'REPAIR_NEEDED'
-  | 'DELTA'
-  | 'DELTA_DETECTED'
-  | 'DUPLICATE_DETECTED'
-  | 'PRESCAN_NEW'
-  | 'RETRYING'
-  | 'TRANSFER_COMPLETE'
-  | 'BLOCKED';
+  // États actifs
+  | 'PENDING'           // Job créé, en attente de démarrage
+  | 'RUNNING'           // Transfert en cours
+  | 'PAUSED'            // Transfert en pause
+
+  // États transitoires (attente confirmation agent)
+  | 'PAUSING'           // Pause demandée, attente confirmation
+  | 'RESUMING'          // Reprise demandée, attente confirmation
+  | 'CANCELLING'        // Annulation demandée, attente confirmation
+  | 'VERIFYING_SERVER'  // Vérification en cours sur serveur
+
+  // États de succès
+  | 'VERIFIED_OK'       // Transfert réussi et vérifié
+  | 'EJECTED'           // Carte éjectée après succès
+
+  // États d'erreur
+  | 'FAILED'            // Échec du transfert
+  | 'CORRUPTED'         // Vérification échouée (fichiers corrompus)
+  | 'TRANSFER_ERROR'    // Erreur réseau pendant transfert
+  | 'CANCELLED'         // Annulé par l'utilisateur
+  | 'DISCONNECTED'      // Agent déconnecté (perte heartbeat)
+
+  // États de réparation (workflow REVERIFY)
+  | 'REVERIFY'          // Re-vérification en cours avec manifest frais
+  | 'REPAIR_NEEDED'     // Fichiers spécifiques à recopier identifiés
+
+  // Statuts legacy (rétrocompatibilité API - seront supprimés côté serveur)
+  | 'RESUME_AVAILABLE'  // @deprecated - utiliser FAILED + source_card_available
+  | 'REPAIR_AVAILABLE'  // @deprecated - utiliser CORRUPTED + source_card_available
+  | 'DELTA'             // @deprecated - utiliser PENDING + delta_mode
+  | 'DELTA_DETECTED'    // @deprecated - ne devrait plus exister
+  | 'DUPLICATE_DETECTED'// @deprecated - ne devrait plus exister
+  | 'PRESCAN_NEW'       // @deprecated - ne devrait plus exister
+  | 'RETRYING'          // @deprecated - utiliser DISCONNECTED
+  | 'TRANSFER_COMPLETE' // @deprecated - transition directe
+  | 'BLOCKED';          // @deprecated - fonctionnalité supprimée
 
 export interface Job {
   id: string;
@@ -138,18 +160,41 @@ export interface MetadataPreview {
   error_code?: string;
 }
 
-// Helpers
+// =============================================================================
+// HELPERS DE CATÉGORISATION DES STATUTS
+// =============================================================================
+
+/**
+ * États où un transfert/vérification est en cours (animation spinner)
+ * Inclut CANCELLING car on attend la confirmation de l'agent
+ */
 export const isRunningStatus = (status: JobStatus): boolean =>
-  ['RUNNING', 'PAUSING', 'RESUMING', 'VERIFYING_SERVER'].includes(status);
+  ['RUNNING', 'PAUSING', 'RESUMING', 'CANCELLING', 'VERIFYING_SERVER'].includes(status);
 
+/**
+ * États d'erreur nécessitant une intervention utilisateur
+ * DISCONNECTED inclus car nécessite attention (relancer agent ou archiver)
+ */
 export const isErrorStatus = (status: JobStatus): boolean =>
-  ['FAILED', 'CORRUPTED', 'TRANSFER_ERROR', 'CANCELLED'].includes(status);
+  ['FAILED', 'CORRUPTED', 'TRANSFER_ERROR', 'CANCELLED', 'DISCONNECTED'].includes(status);
 
+/**
+ * États de succès (job terminé correctement)
+ */
 export const isSuccessStatus = (status: JobStatus): boolean =>
   ['VERIFIED_OK', 'EJECTED'].includes(status);
 
+/**
+ * État en attente de démarrage
+ */
 export const isPendingStatus = (status: JobStatus): boolean =>
-  ['PENDING', 'DELTA', 'RESUME_AVAILABLE', 'REPAIR_AVAILABLE'].includes(status);
+  status === 'PENDING';
+
+/**
+ * État de pause (job suspendu manuellement)
+ */
+export const isPausedStatus = (status: JobStatus): boolean =>
+  status === 'PAUSED';
 
 export const formatBytes = (bytes: number): string => {
   if (bytes >= 1e12) return `${(bytes / 1e12).toFixed(1)} To`;

@@ -23,11 +23,13 @@ interface SectionStats {
 
 function computeStats(jobs: Job[]): SectionStats {
   return {
-    running: jobs.filter((j) => isRunningStatus(j.status) || j.status === 'DISCONNECTED').length,
+    // isRunningStatus inclut maintenant DISCONNECTED via isErrorStatus, mais on veut le compter séparément
+    running: jobs.filter((j) => isRunningStatus(j.status)).length,
     success: jobs.filter((j) => isSuccessStatus(j.status)).length,
     error: jobs.filter((j) => isErrorStatus(j.status)).length,
+    // PAUSED séparé, DELTA et RESUME_AVAILABLE/REPAIR_AVAILABLE sont legacy mais comptés en pending
     pending: jobs.filter(
-      (j) => ['PENDING', 'DELTA', 'PAUSED', 'RESUME_AVAILABLE', 'REPAIR_AVAILABLE'].includes(j.status)
+      (j) => ['PENDING', 'PAUSED', 'DELTA', 'RESUME_AVAILABLE', 'REPAIR_AVAILABLE'].includes(j.status)
     ).length,
     archived: jobs.filter((j) => j.archived).length,
   };
@@ -53,8 +55,7 @@ export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, 
   // Séparer les jobs: Aujourd'hui (non-archivés) et Historique (archivés + anciens)
   const { todayJobs, historyJobs } = useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
-    const visibleJobs = jobs.filter((j) => (j as Job & { visible?: boolean }).visible !== false);
-    const sortedJobs = [...visibleJobs].sort((a, b) => b.created_at - a.created_at);
+    const sortedJobs = [...jobs].sort((a, b) => b.created_at - a.created_at);
 
     const todayAll = sortedJobs.filter((j) => {
       const jobDate = new Date(j.created_at * 1000).toISOString().split('T')[0];

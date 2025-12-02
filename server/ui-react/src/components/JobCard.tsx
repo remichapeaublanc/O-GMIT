@@ -1,16 +1,15 @@
 // Carte d'affichage d'un job - Version compacte
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import type { Job } from '../types/api';
 import { formatBytes, formatDate, isRunningStatus, isErrorStatus, isSuccessStatus } from '../types/api';
 import { StatusBadge } from './StatusBadge';
 import { ProgressBar } from './ProgressBar';
-import { pauseJob, resumeJob, cancelJob, retryJob, archiveJob, updateJobStatus, deleteJob } from '../services/api';
+import { pauseJob, resumeJob, cancelJob, archiveJob, updateJobStatus } from '../services/api';
 import { useToast } from '../contexts/ToastContext';
 import {
   Pause,
   Play,
   X,
-  RotateCcw,
   ChevronDown,
   ChevronUp,
   HardDrive,
@@ -21,7 +20,6 @@ import {
   Archive,
   Trash2,
   Edit3,
-  Ban,
   RefreshCw,
   Globe,
   Monitor,
@@ -32,7 +30,6 @@ interface JobCardProps {
   onAction?: () => void;
   inHistory?: boolean;
   onEditMetadata?: (job: Job) => void;
-  onBlockDevice?: (job: Job) => void;
   onArchiveConfirm?: (job: Job, action: 'archive' | 'delete') => void;
   onDeleteConfirm?: (job: Job) => void;
 }
@@ -43,44 +40,76 @@ function cleanAgentName(raw: string): string {
   return raw.replace(/-[a-fA-F0-9]{4,6}$/, '').trim() || 'Inconnu';
 }
 
-// Statuts d'erreur
-const ERROR_STATUSES = new Set(['FAILED', 'CORRUPTED', 'TRANSFER_ERROR', 'CANCELLED', 'FAILED_EJECT']);
+// Statuts d'erreur (pour confirmation archivage)
+const ERROR_STATUSES = new Set(['FAILED', 'CORRUPTED', 'TRANSFER_ERROR', 'CANCELLED', 'DISCONNECTED']);
 
 // Statuts bloqués qui nécessitent suppression (appel à action)
 const BLOCKED_STATUSES = new Set(['DELTA_DETECTED', 'DUPLICATE_DETECTED', 'PRESCAN_NEW']);
 
-// Statuts transitoires qui peuvent se retrouver bloqués (affichage bouton supprimer après 10s)
-const TRANSIENT_STATUSES = new Set(['PAUSING', 'RESUMING', 'CANCELLING', 'RETRYING', 'TRANSFER_COMPLETE']);
-const TRANSIENT_DELETE_DELAY_MS = 10000; // 10 secondes avant d'afficher le bouton supprimer
+// Statuts transitoires qui peuvent se retrouver bloqués
+// Timeouts différents selon le statut (spécifications v10.19.4)
+const TRANSIENT_STATUSES = new Set(['PAUSING', 'RESUMING', 'CANCELLING', 'VERIFYING_SERVER', 'RETRYING', 'TRANSFER_COMPLETE']);
+const TRANSIENT_DELETE_DELAY_MS = 30000; // 30 secondes par défaut pour PAUSING/RESUMING/CANCELLING
+const VERIFYING_DELETE_DELAY_MS = 300000; // 5 minutes pour VERIFYING_SERVER
 
-export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBlockDevice, onArchiveConfirm, onDeleteConfirm }: JobCardProps) {
+export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onArchiveConfirm, onDeleteConfirm }: JobCardProps) {
   const { showToast } = useToast();
   const [expanded, setExpanded] = useState(!inHistory && !isSuccessStatus(job.status) && job.status !== 'EJECTED');
   const [loading, setLoading] = useState<string | null>(null);
   const [showTransientDelete, setShowTransientDelete] = useState(false);
 
+  // Ref pour tracker quand le job est entré dans un état transitoire
+  const transientStartTimeRef = useRef<number | null>(null);
+
   // Timer pour afficher le bouton supprimer sur les états transitoires bloqués
   const isTransient = TRANSIENT_STATUSES.has(job.status);
+  // Timeout variable selon le statut
+  const transientDelay = job.status === 'VERIFYING_SERVER' ? VERIFYING_DELETE_DELAY_MS : TRANSIENT_DELETE_DELAY_MS;
+
   useEffect(() => {
     if (!isTransient) {
+      // Reset quand on sort d'un état transitoire
       setShowTransientDelete(false);
+      transientStartTimeRef.current = null;
       return;
     }
-    // Afficher le bouton après 10 secondes
+
+    // Enregistrer le moment d'entrée dans l'état transitoire (une seule fois)
+    if (transientStartTimeRef.current === null) {
+      transientStartTimeRef.current = Date.now();
+    }
+
+    // Vérifier si on a dépassé le délai
+    const elapsed = Date.now() - transientStartTimeRef.current;
+    if (elapsed >= transientDelay) {
+      setShowTransientDelete(true);
+      return;
+    }
+
+    // Sinon, programmer un timer pour le temps restant
+    const remaining = transientDelay - elapsed;
     const timer = setTimeout(() => {
       setShowTransientDelete(true);
-    }, TRANSIENT_DELETE_DELAY_MS);
+    }, remaining);
+
     return () => clearTimeout(timer);
-  }, [job.status, isTransient]);
+  }, [isTransient, job.status, transientDelay]);
 
   const isRunning = isRunningStatus(job.status);
   const isError = isErrorStatus(job.status);
   const isSuccess = isSuccessStatus(job.status);
   const isPaused = job.status === 'PAUSED';
   const isDisconnected = job.status === 'DISCONNECTED';
-  const isRetrying = job.status === 'RETRYING';
-  const isResumeAvailable = job.status === 'RESUME_AVAILABLE';
-  const isRepairAvailable = job.status === 'REPAIR_AVAILABLE';
+
+  // Statuts legacy (rétrocompatibilité) - traités comme leurs équivalents modernes
+  const isRetrying = job.status === 'RETRYING'; // @deprecated - traité comme DISCONNECTED
+  const isResumeAvailable = job.status === 'RESUME_AVAILABLE'; // @deprecated - traité comme FAILED + carte dispo
+  const isRepairAvailable = job.status === 'REPAIR_AVAILABLE'; // @deprecated - traité comme CORRUPTED + carte dispo
+  const isDelta = job.status === 'DELTA'; // @deprecated - traité comme PENDING + delta_mode
+
+  // Carte source disponible : soit via le flag moderne, soit via statuts legacy
+  const hasSourceCardAvailable = job.source_card_available || isResumeAvailable || isRepairAvailable;
+
   const isBlocked = BLOCKED_STATUSES.has(job.status);
   // Détection agent web: soit source === 'Agent Web', soit drive_mountpoint === 'Agent Web'
   const isWebAgent = job.source === 'Agent Web' || job.drive_mountpoint === 'Agent Web';
@@ -178,11 +207,9 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBl
     if (job.transferred_size !== undefined && job.transferred_size > 0) {
       return job.transferred_size;
     }
-    // Pour jobs terminés, on suppose tout transféré
-    if (isSuccess) {
-      const total = getTotalSize();
-      if (total > 0) return total;
-    }
+    // v10.19.3: Ne plus supposer "tout transféré" pour les jobs terminés
+    // Le serveur doit maintenant fournir transferred_size après vérification
+    // Fallback: retourner null si pas de données (ancien job sans cette info)
     return null;
   };
 
@@ -354,20 +381,7 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBl
               </button>
             )}
 
-            {isError && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleAction(() => retryJob(job.id), 'retry', 'Relance envoyée');
-                }}
-                disabled={loading === 'retry'}
-                className="p-1.5 rounded-lg hover:bg-emerald-500/20 text-emerald-400 transition-colors disabled:opacity-50"
-                title="Réessayer"
-              >
-                <RotateCcw className="w-4 h-4" />
-              </button>
-            )}
-
+            {/* Bouton Réparer pour CORRUPTED uniquement (seul état d'erreur avec action directe) */}
             {job.status === 'CORRUPTED' && (
               <button
                 onClick={(e) => {
@@ -392,19 +406,6 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBl
                 title="Modifier métadonnées"
               >
                 <Edit3 className="w-4 h-4" />
-              </button>
-            )}
-
-            {isWebAgent && isError && onBlockDevice && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onBlockDevice(job);
-                }}
-                className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors"
-                title="Bloquer ce device"
-              >
-                <Ban className="w-4 h-4" />
               </button>
             )}
 
@@ -438,8 +439,8 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBl
               </button>
             )}
 
-            {/* Bouton archive/delete */}
-            {(isSuccess || isError || isResumeAvailable || isRepairAvailable) && (
+            {/* Bouton archive/delete - inclut les statuts legacy */}
+            {(isSuccess || isError || isResumeAvailable || isRepairAvailable || isDelta) && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -559,28 +560,23 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onBl
             </div>
           )}
 
-          {/* v10.19.2: Message carte disponible pour jobs en erreur (sans changer le statut) */}
-          {isError && job.source_card_available && (
+          {/* Message carte disponible pour jobs en erreur */}
+          {isError && hasSourceCardAvailable && (
             <div className="mt-2 bg-blue-500/10 border border-blue-500/30 rounded-lg p-2">
               <span className="text-blue-400 text-sm">
-                📎 Carte source détectée — Reprise possible depuis la zone d'import
+                {job.status === 'CORRUPTED' || isRepairAvailable
+                  ? '🔧 Carte détectée — Réparation possible depuis la zone d\'import'
+                  : `💡 Carte détectée — Reprise possible depuis la zone d'import${job.progress > 0 ? ` (${job.progress}%)` : ''}`
+                }
               </span>
             </div>
           )}
 
-          {/* Anciens statuts RESUME_AVAILABLE/REPAIR_AVAILABLE (rétrocompatibilité) */}
-          {isResumeAvailable && (
-            <div className="mt-2 bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-2">
-              <span className="text-yellow-400 text-sm">
-                🔄 Carte détectée — Utilisez la zone d'import pour reprendre ({job.progress}%)
-              </span>
-            </div>
-          )}
-
-          {isRepairAvailable && (
-            <div className="mt-2 bg-orange-500/10 border border-orange-500/30 rounded-lg p-2">
-              <span className="text-orange-400 text-sm">
-                🔧 Corruption possible — Utilisez la zone d'import pour réparer
+          {/* Message pour statut CANCELLED avec carte disponible */}
+          {job.status === 'CANCELLED' && hasSourceCardAvailable && (
+            <div className="mt-2 bg-blue-500/10 border border-blue-500/30 rounded-lg p-2">
+              <span className="text-blue-400 text-sm">
+                💡 Carte détectée — Nouvelle copie possible depuis la zone d'import
               </span>
             </div>
           )}

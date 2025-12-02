@@ -127,26 +127,3 @@ export function useApi(): UseApiReturn {
   };
 }
 
-// Hook pour les actions sur un job
-export function useJobActions() {
-  const [loading, setLoading] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const executeAction = useCallback(async (
-    jobId: string,
-    action: () => Promise<unknown>,
-    actionName: string
-  ) => {
-    setLoading(jobId);
-    setError(null);
-    try {
-      await action();
-    } catch (err) {
-      setError(`Erreur ${actionName}: ${err instanceof Error ? err.message : 'Erreur inconnue'}`);
-    } finally {
-      setLoading(null);
-    }
-  }, []);
-
-  return { loading, error, executeAction, clearError: () => setError(null) };
-}
