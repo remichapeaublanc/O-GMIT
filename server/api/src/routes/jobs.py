@@ -141,16 +141,14 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
     new_job["id"] = job_id
     # v10.18.1: Stocker le nom de l'utilisateur du token pour traçabilité
     new_job["token_name"] = token_info.get("name", "Inconnu")
-    # v10.17.10: Statut initial selon le mode et la validation pré-scan
-    # - DELTA: mode delta explicite (nouveaux fichiers uniquement)
-    # - PRESCAN_NEW: pré-scan a validé NEW, skip re-identification dans le worker
-    # - PENDING: pas de pré-scan, le worker fera l'identification
-    if req.delta_mode:
-        new_job["status"] = "DELTA"
-    elif req.prescan_validated:
-        new_job["status"] = "PRESCAN_NEW"
-    else:
-        new_job["status"] = "PENDING"
+    # v10.19.6: Statut initial toujours PENDING
+    # Selon ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md:
+    # - PRESCAN_NEW n'existe pas comme statut
+    # - Le flag prescan_validated indique que l'agent ne doit pas re-identifier
+    # - delta_mode indique de copier uniquement les nouveaux fichiers
+    new_job["status"] = "PENDING"
+    # Le flag prescan_validated est déjà dans new_job via req.dict()
+    # delta_mode est déjà dans new_job via req.dict()
     new_job["progress"] = 0
     new_job["speed"] = "N/A"
     new_job["eta"] = "N/A"

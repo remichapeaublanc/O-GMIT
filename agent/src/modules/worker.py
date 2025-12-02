@@ -710,15 +710,18 @@ class AsyncRsyncWorker:
                 logger.warning("⚠️ Pas de pré-scan avec new_files, refaire l'identification")
                 initial_status = "PENDING"  # Force l'identification normale
 
-        elif initial_status == "PRESCAN_NEW":
-            # v10.19.5: Le dashboard a validé la création (prescan_validated=true)
-            # Pas besoin de re-identifier, on procède directement au transfert
-            # IMPORTANT: Ne JAMAIS refaire d'identification pour un job PRESCAN_NEW
-            # même si le pré-scan local n'est pas disponible (agent redémarré)
-            logger.info("🆕 Démarrage direct en mode STANDARD (prescan_validated)")
+        # v10.19.6: Vérifier si prescan_validated=true
+        # Selon ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md (Règle N°1):
+        # - L'agent ne prend JAMAIS de décision
+        # - Si prescan_validated=true, le Dashboard a déjà validé → transfert direct
+        # - L'agent exécute, il ne décide pas
+        prescan_validated = self.job.get("prescan_validated", False)
+
+        if prescan_validated:
+            # Le Dashboard a validé la création, pas de re-identification
+            logger.info("🆕 Démarrage direct (prescan_validated=true)")
             mode = "STANDARD"
             self.files_to_transfer = self.manifest
-            # Marquer que ce job ne doit pas être re-identifié
             self._skip_identification = True
 
         elif initial_status == "REVERIFY":
@@ -740,118 +743,60 @@ class AsyncRsyncWorker:
             await self._handle_repair_mode(corrupted_files)
             return  # Le worker a fini son travail
 
-        # Si pas de statut d'action, faire l'identification normale
-        # v10.19.5: Ajout de _skip_identification pour jobs prescan_validated
+        # v10.19.6: Refactoring selon ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md
+        # Règle N°1: "Le Serveur décide, l'Agent obéit"
+        # Règle N°3: "Toutes les décisions sont prises AVANT la création du job"
+        #
+        # Si on arrive ici sans prescan_validated ou delta_mode, c'est un job legacy
+        # ou une anomalie. L'agent doit procéder avec un transfert STANDARD.
         skip_ident = getattr(self, '_skip_identification', False)
-        if not skip_ident and (initial_status not in ["RESUME", "FORCE_NEW", "DELTA", "PRESCAN_NEW", "REVERIFY", "REPAIR_NEEDED"] or (mode == "DELTA" and not self.files_to_transfer)):
-            # Étape 3: Identifier la carte via le nouveau système v10.15
-            await self._report_status("RUNNING",
-                                      progress=0,
-                                      speed="Identification...",
-                                      eta="Calcul...",
-                                      signature=self.card_signature)
 
-            # v10.15.2: Passer la signature pour détecter les jobs FAILED existants
-            identify_result = await asyncio.get_running_loop().run_in_executor(
-                None, lambda: identify_card_request(self.manifest, project_name, self.card_signature)
-            )
+        if not skip_ident and initial_status not in ["RESUME", "FORCE_NEW", "DELTA", "REVERIFY", "REPAIR_NEEDED"]:
+            # v10.19.6: Vérifier delta_mode (le Dashboard a décidé de faire un DELTA)
+            if self.job.get("delta_mode", False) and not self.files_to_transfer:
+                # Le Dashboard a créé un job DELTA mais on n'a pas encore la liste des fichiers
+                # Faire l'identification pour obtenir la liste des nouveaux fichiers
+                logger.info("📋 Mode DELTA demandé, identification pour obtenir les nouveaux fichiers...")
 
-            card_status = identify_result.get("status", "NEW")
-
-            # v10.15.2: Log complet du résultat d'identification pour debug
-            logger.info(f"🔍 Résultat identification: {card_status}")
-            logger.debug(f"🔍 Détails identification: {identify_result}")
-
-            # Étape 4: Gérer les différents cas selon l'identification
-            if card_status == "EXACT_MATCH":
-                # Scénario D/H: Doublon exact détecté
-                user_message = identify_result.get("user_message", "Cette carte a déjà été importée.")
-                logger.warning(f"⚠️ Doublon exact détecté: {user_message}")
-
-                await self._report_status("DUPLICATE_DETECTED",
-                                          error_message=user_message,
-                                          progress=0)
-
-                # Attendre décision utilisateur (FORCE_NEW, RESUME ou CANCELLING)
-                # RESUME = "Réparer" dans le Dashboard (même effet que FORCE_NEW pour un doublon)
-                decision = await self._wait_for_user_decision(accept_resume=True)
-                if decision is None or decision == "CANCELLING":
-                    return
-                elif decision in ["FORCE_NEW", "RESUME"]:
-                    mode = "STANDARD"
-                    logger.info("🆕 Mode NOUVELLE COPIE forcé par l'utilisateur.")
-
-            elif card_status == "PARTIAL_MATCH":
-                # Scénario E/F: Nouveaux fichiers détectés → Mode DELTA
-                new_files = identify_result.get("new_files", [])
-                new_count = identify_result.get("new_files_count", len(new_files))
-                existing_count = identify_result.get("existing_files_count", 0)
-                user_message = identify_result.get("user_message", f"{new_count} nouveaux fichiers, {existing_count} déjà importés")
-
-                logger.info(f"🆕 PARTIAL_MATCH: {new_count} nouveaux fichiers, {existing_count} déjà importés")
-
-                # v10.15.1: TOUJOURS demander confirmation pour DELTA
-                # L'utilisateur doit choisir entre copier uniquement les nouveaux ou tout recopier
-                await self._report_status("DELTA_DETECTED",
-                                          error_message=user_message,
-                                          progress=0,
-                                          new_files_count=new_count,
-                                          existing_files_count=existing_count)
-
-                decision = await self._wait_for_user_decision(accept_delta=True)
-                if decision is None or decision == "CANCELLING":
-                    return
-                elif decision == "FORCE_NEW":
-                    mode = "STANDARD"
-                    self.files_to_transfer = self.manifest
-                    logger.info("🆕 Mode STANDARD forcé par l'utilisateur (tout recopier)")
-                elif decision in ["DELTA", "RESUME"]:
-                    mode = "DELTA"
-                    self.files_to_transfer = new_files
-                    self.delta_mode = True
-                    logger.info(f"🆕 Mode DELTA confirmé: {new_count} fichiers à transférer")
-
-            elif card_status == "RESUMABLE":
-                # v10.19.5: REFACTORING selon SPECIFICATIONS_NETTOYAGE_REACT.md
-                # Règle N°1: "L'agent informe, le serveur décide"
-                # L'agent NE PREND PAS DE DÉCISION - il informe seulement
-                #
-                # Ce cas ne devrait pas arriver si le flux dashboard est correct :
-                # - Le dashboard détecte la carte avec job FAILED existant
-                # - Le dashboard propose "Reprendre" ou "Nouvelle copie" à l'utilisateur
-                # - Le job est créé avec les bons paramètres (resume_job_id ou prescan_validated)
-                #
-                # Si on arrive ici, c'est un cas anormal. L'agent INFORME et ATTEND.
-                prev_card = identify_result.get("previous_card", {})
-                prev_job_id = prev_card.get("job_id")
-                prev_path = identify_result.get("previous_path") or prev_card.get("final_path")
-
-                logger.warning(f"⚠️ RESUMABLE détecté - job FAILED existant: {prev_job_id}")
-                logger.warning(f"⚠️ Ce cas ne devrait pas arriver si le flux dashboard est correct")
-                logger.info(f"📋 L'agent INFORME le serveur et ATTEND une décision")
-
-                # Informer le serveur de la situation (sans prendre de décision)
-                # Le serveur décidera quoi faire (via la commande du job)
-                await self._report_progress(
-                    status="PENDING",
-                    error_message=f"Job FAILED existant détecté ({prev_job_id}). En attente de décision serveur.",
-                    extra_data={
-                        "waiting_for_decision": True,
-                        "previous_job_id": prev_job_id,
-                        "previous_path": prev_path
-                    }
+                identify_result = await asyncio.get_running_loop().run_in_executor(
+                    None, lambda: identify_card_request(self.manifest, project_name, self.card_signature)
                 )
 
-                # Attendre que le serveur envoie une commande (RESUME, CANCEL, ou autre)
-                # Le poller vérifiera périodiquement les commandes
-                logger.info(f"⏳ En attente de commande du serveur pour job {self.job_id}...")
-                return
+                card_status = identify_result.get("status", "NEW")
+                logger.info(f"🔍 Identification DELTA: {card_status}")
 
+                if card_status == "PARTIAL_MATCH":
+                    new_files = identify_result.get("new_files", [])
+                    if new_files:
+                        mode = "DELTA"
+                        self.files_to_transfer = new_files
+                        self.delta_mode = True
+                        logger.info(f"🆕 Mode DELTA: {len(new_files)} fichiers à transférer")
+                    else:
+                        # Pas de nouveaux fichiers, tout est déjà copié
+                        logger.info("✅ Aucun nouveau fichier à transférer (tout existe déjà)")
+                        await self._report_status("VERIFIED_OK",
+                                                  progress=100,
+                                                  error_message="Aucun nouveau fichier à transférer")
+                        return
+                elif card_status == "NEW":
+                    # Carte nouvelle alors qu'on attendait DELTA - copier tout
+                    logger.warning("⚠️ delta_mode mais carte NEW, bascule en STANDARD")
+                    mode = "STANDARD"
+                    self.files_to_transfer = self.manifest
+                else:
+                    # EXACT_MATCH ou autre - tout existe déjà
+                    logger.info(f"✅ Carte {card_status}, rien à transférer")
+                    await self._report_status("VERIFIED_OK",
+                                              progress=100,
+                                              error_message=f"Carte déjà sauvegardée ({card_status})")
+                    return
             else:
-                # Scénario A/C: Nouvelle carte
+                # Job sans prescan_validated ni delta_mode - transfert STANDARD
+                # C'est probablement un job legacy ou créé par API directe
                 mode = "STANDARD"
                 self.files_to_transfer = self.manifest
-                logger.info("✨ Nouvelle carte détectée - transfert complet")
+                logger.info("✨ Transfert complet (mode STANDARD)")
 
         # Étape 5: Préparer la destination
         if mode != "RESUME":
@@ -1019,35 +964,14 @@ class AsyncRsyncWorker:
             except asyncio.TimeoutError:
                 pass
 
-    async def _wait_for_user_decision(self, accept_delta: bool = False, accept_resume: bool = False) -> Optional[str]:
-        """
-        v10.15: Attend une décision utilisateur via polling de l'API.
-
-        Args:
-            accept_delta: Si True, accepte aussi DELTA comme décision
-            accept_resume: Si True, accepte aussi RESUME comme décision
-
-        Returns:
-            La décision ("FORCE_NEW", "DELTA", "RESUME", "CANCELLING") ou None si timeout/arrêt
-        """
-        valid_decisions = {"FORCE_NEW", "CANCELLING"}
-        if accept_delta:
-            valid_decisions.add("DELTA")
-            valid_decisions.add("RESUME")  # RESUME = accepter DELTA
-        if accept_resume:
-            valid_decisions.add("RESUME")
-
-        while not self.stop_waiting_event.is_set():
-            state = await asyncio.get_running_loop().run_in_executor(None, get_state_from_api)
-            if state:
-                for j in state.get("jobs", []):
-                    if j["id"] == self.job_id:
-                        status = j.get("status", "")
-                        if status in valid_decisions:
-                            return status
-            await asyncio.sleep(2)
-
-        return None
+    # v10.19.6: DEPRECATED - Cette méthode n'est plus utilisée
+    # Selon ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md (Règle N°1):
+    # L'agent ne doit JAMAIS attendre de décision utilisateur
+    # Les décisions sont prises AVANT la création du job dans le Dashboard
+    #
+    # async def _wait_for_user_decision(self, accept_delta: bool = False, accept_resume: bool = False) -> Optional[str]:
+    #     """DEPRECATED v10.19.6 - Violation de la Règle N°1"""
+    #     pass
 
     async def _execute_rsync(self, cmd: List[str]) -> tuple:
         """

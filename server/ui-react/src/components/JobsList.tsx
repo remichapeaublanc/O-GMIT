@@ -27,9 +27,10 @@ function computeStats(jobs: Job[]): SectionStats {
     running: jobs.filter((j) => isRunningStatus(j.status)).length,
     success: jobs.filter((j) => isSuccessStatus(j.status)).length,
     error: jobs.filter((j) => isErrorStatus(j.status)).length,
-    // PAUSED séparé, DELTA et RESUME_AVAILABLE/REPAIR_AVAILABLE sont legacy mais comptés en pending
+    // v10.19.6: DELTA et PRESCAN_NEW n'existent plus comme statuts
+    // PAUSED est compté séparément (en attente de reprise)
     pending: jobs.filter(
-      (j) => ['PENDING', 'PAUSED', 'DELTA', 'RESUME_AVAILABLE', 'REPAIR_AVAILABLE'].includes(j.status)
+      (j) => ['PENDING', 'PAUSED'].includes(j.status)
     ).length,
     archived: jobs.filter((j) => j.archived).length,
   };

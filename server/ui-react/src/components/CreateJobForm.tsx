@@ -135,10 +135,11 @@ export function CreateJobForm({
   }, [configLists, cadreur, camera, project]);
 
   // Trouver un job FAILED pour un drive
+  // v10.19.6: RESUME_AVAILABLE/REPAIR_AVAILABLE n'existent plus
+  // Les jobs restent FAILED/CORRUPTED avec source_card_available=true
   const findFailedJob = (agentId: string, mountpoint: string): Job | undefined => {
     const RESUMABLE_STATUSES = new Set([
-      'FAILED', 'TRANSFER_ERROR', 'CORRUPTED', 'CANCELLED',
-      'RESUME_AVAILABLE', 'REPAIR_AVAILABLE'
+      'FAILED', 'TRANSFER_ERROR', 'CORRUPTED', 'CANCELLED'
     ]);
     return [...jobs].reverse().find(
       (j) =>

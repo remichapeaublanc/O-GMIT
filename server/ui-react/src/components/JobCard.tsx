@@ -43,12 +43,13 @@ function cleanAgentName(raw: string): string {
 // Statuts d'erreur (pour confirmation archivage)
 const ERROR_STATUSES = new Set(['FAILED', 'CORRUPTED', 'TRANSFER_ERROR', 'CANCELLED', 'DISCONNECTED']);
 
-// Statuts bloqués qui nécessitent suppression (appel à action)
-const BLOCKED_STATUSES = new Set(['DELTA_DETECTED', 'DUPLICATE_DETECTED', 'PRESCAN_NEW']);
+// v10.19.6: Ces statuts n'existent plus, mais on garde pour rétrocompat jobs legacy
+// Normalement aucun job ne devrait avoir ces statuts après migration
+const BLOCKED_STATUSES = new Set(['DELTA_DETECTED', 'DUPLICATE_DETECTED']);
 
 // Statuts transitoires qui peuvent se retrouver bloqués
-// Timeouts différents selon le statut (spécifications v10.19.4)
-const TRANSIENT_STATUSES = new Set(['PAUSING', 'RESUMING', 'CANCELLING', 'VERIFYING_SERVER', 'RETRYING', 'TRANSFER_COMPLETE']);
+// v10.19.6: RETRYING et TRANSFER_COMPLETE n'existent plus
+const TRANSIENT_STATUSES = new Set(['PAUSING', 'RESUMING', 'CANCELLING', 'VERIFYING_SERVER']);
 const TRANSIENT_DELETE_DELAY_MS = 30000; // 30 secondes par défaut pour PAUSING/RESUMING/CANCELLING
 const VERIFYING_DELETE_DELAY_MS = 300000; // 5 minutes pour VERIFYING_SERVER
 
@@ -101,13 +102,15 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
   const isPaused = job.status === 'PAUSED';
   const isDisconnected = job.status === 'DISCONNECTED';
 
-  // Statuts legacy (rétrocompatibilité) - traités comme leurs équivalents modernes
-  const isRetrying = job.status === 'RETRYING'; // @deprecated - traité comme DISCONNECTED
-  const isResumeAvailable = job.status === 'RESUME_AVAILABLE'; // @deprecated - traité comme FAILED + carte dispo
-  const isRepairAvailable = job.status === 'REPAIR_AVAILABLE'; // @deprecated - traité comme CORRUPTED + carte dispo
-  const isDelta = job.status === 'DELTA'; // @deprecated - traité comme PENDING + delta_mode
+  // v10.19.6: Statuts legacy pour rétrocompatibilité temporaire (jobs existants avant migration)
+  // Ces statuts n'existent plus - ces variables seront toujours false après migration complète
+  const isRetrying = false; // RETRYING supprimé
+  const isResumeAvailable = job.status === 'RESUME_AVAILABLE'; // @deprecated - à supprimer après migration
+  const isRepairAvailable = job.status === 'REPAIR_AVAILABLE'; // @deprecated - à supprimer après migration
+  const isDelta = job.status === 'DELTA'; // @deprecated - à supprimer après migration
 
-  // Carte source disponible : soit via le flag moderne, soit via statuts legacy
+  // v10.19.5: Carte source disponible via le flag moderne (source_card_available)
+  // Les statuts legacy RESUME_AVAILABLE/REPAIR_AVAILABLE sont aussi traités pour rétrocompat
   const hasSourceCardAvailable = job.source_card_available || isResumeAvailable || isRepairAvailable;
 
   const isBlocked = BLOCKED_STATUSES.has(job.status);

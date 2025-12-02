@@ -495,9 +495,10 @@ def find_failed_job_for_card(signature: str = None, anchor_hash: str = None) -> 
     if not signature and not anchor_hash:
         return None
 
-    # v10.17.1: Ajout de CANCELLED et RESUME_AVAILABLE pour permettre la reprise après annulation
-    # v10.18.2: Ajout de REPAIR_AVAILABLE pour les jobs CORRUPTED avec carte réinsérée
-    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE", "REPAIR_AVAILABLE"}
+    # v10.19.6: Statuts d'erreur uniquement (RESUME_AVAILABLE/REPAIR_AVAILABLE n'existent plus)
+    # Les jobs FAILED restent FAILED, les jobs CORRUPTED restent CORRUPTED
+    # Le flag source_card_available indique si la carte est disponible pour reprise/réparation
+    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED"}
 
     logger.info(f"🔍 find_failed_job_for_card: signature={signature}, anchor_hash={anchor_hash}")
 
@@ -752,17 +753,21 @@ def handle_agent_disconnect(agent_id: str) -> dict:
     with STATE_LOCK:
         state = _read_state()
 
-        # 1. Remettre les jobs RESUME_AVAILABLE en FAILED
+        # v10.19.6: Retirer source_card_available des jobs de cet agent
+        # Les statuts RESUME_AVAILABLE/REPAIR_AVAILABLE n'existent plus
+        # On retire juste le flag source_card_available car la carte n'est plus accessible
         for job in state.get("jobs", []):
             if job.get("agent_id") != agent_id:
                 continue
 
-            if job.get("status") == "RESUME_AVAILABLE":
-                job["status"] = "FAILED"
-                job["error_message"] = "Agent déconnecté"
+            # Si le job avait source_card_available, le retirer
+            if job.get("source_card_available"):
+                job["source_card_available"] = False
+                job["source_card_agent_id"] = None
+                job["source_card_mountpoint"] = None
                 job["updated_at"] = time.time()
                 jobs_reset += 1
-                logger.info(f"🔄 Job {job.get('id')} remis en FAILED (agent déconnecté)")
+                logger.info(f"📎 Job {job.get('id')}: source_card_available=False (agent déconnecté)")
 
         # 2. Supprimer les heartbeats et drives de l'agent
         if agent_id in state.get("heartbeats", {}):
@@ -778,7 +783,7 @@ def handle_agent_disconnect(agent_id: str) -> dict:
         if jobs_reset > 0 or agent_cleaned:
             _save_state(state)
 
-    logger.info(f"🔌 Agent {agent_id} déconnecté: {jobs_reset} job(s) remis en FAILED")
+    logger.info(f"🔌 Agent {agent_id} déconnecté: {jobs_reset} job(s) mis à jour (source_card_available=false)")
 
     return {
         "jobs_reset": jobs_reset,

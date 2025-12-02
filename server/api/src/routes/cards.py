@@ -323,9 +323,9 @@ def api_identify_card(
         # Fallback sur l'ancien système en cas d'erreur
         logger.warning(f"⚠️ Erreur card_identity, fallback sur card_registry: {e}")
 
-        # Vérification RESUMABLE via l'ancien système
-        # v10.18.2: Ajout de REPAIR_AVAILABLE
-        RESUMABLE_STATUSES = ["FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE", "REPAIR_AVAILABLE"]
+        # v10.19.6: Vérification RESUMABLE via l'ancien système
+        # RESUME_AVAILABLE/REPAIR_AVAILABLE n'existent plus - utiliser les statuts réels
+        RESUMABLE_STATUSES = ["FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED"]
         if signature:
             existing_job = check_duplicate_signature(signature, exclude_job_id=None)
             if existing_job and existing_job.get("status") in RESUMABLE_STATUSES:
@@ -553,9 +553,11 @@ def api_notify_card_available(
     _save_available_cards()  # v10.17.8: Persistance
     logger.debug(f"Carte stockée: {key} -> {card_status} (total: {len(_available_cards)})")
 
-    # v10.19.2: Pour RESUME_AVAILABLE et REPAIR_AVAILABLE, ajouter source_card_available au job
-    # sans changer son statut (le job reste FAILED/CORRUPTED jusqu'à correction effective)
-    if card_status in ("RESUME_AVAILABLE", "REPAIR_AVAILABLE") and failed_job_id:
+    # v10.19.6: Pour FAILED_JOB_FOUND (carte avec job FAILED/CORRUPTED associé),
+    # ajouter source_card_available au job sans changer son statut
+    # Le job reste FAILED/CORRUPTED jusqu'à correction effective (Règle N°2)
+    # Note: RESUME_AVAILABLE/REPAIR_AVAILABLE sont legacy, on accepte aussi pour rétrocompat
+    if card_status in ("FAILED_JOB_FOUND", "RESUME_AVAILABLE", "REPAIR_AVAILABLE") and failed_job_id:
         from state import update_job_status, get_job
         job = get_job(failed_job_id)
         if job:
@@ -576,8 +578,7 @@ def api_notify_card_removed(
 ):
     """
     v10.15.4: Notification qu'une carte a été retirée.
-    v10.17.2: Remet les jobs RESUME_AVAILABLE en FAILED quand la carte est retirée.
-    v10.17.3: Ne remet PAS en FAILED si le job est déjà terminé (VERIFIED_OK, EJECTED, COMPLETED).
+    v10.19.6: Retire le flag source_card_available du job associé (le statut ne change pas).
     """
     agent_id = req.agent_id
     mountpoint = req.mountpoint

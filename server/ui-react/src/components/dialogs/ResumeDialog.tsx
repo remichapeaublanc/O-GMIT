@@ -1,4 +1,8 @@
 // Dialog de confirmation pour reprendre un transfert échoué
+// v10.19.6: Refactorisé selon ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md
+// - Les jobs restent FAILED/CORRUPTED jusqu'à correction effective (Règle N°2)
+// - Le flag source_card_available indique si la carte est disponible
+// - Envoie RESUME ou REVERIFY comme action, pas comme statut permanent
 import { useState } from 'react';
 import type { Job } from '../../types/api';
 import { updateJobStatus, createJob } from '../../services/api';
@@ -23,15 +27,15 @@ export function ResumeDialog({ job, params, onClose, onAction }: ResumeDialogPro
   const { showToast } = useToast();
   const [loading, setLoading] = useState<string | null>(null);
 
-  const isCorrupted = job.status === 'CORRUPTED' || job.status === 'REPAIR_AVAILABLE';
+  // v10.19.5: Détection basée sur le statut réel (plus de REPAIR_AVAILABLE)
+  const isCorrupted = job.status === 'CORRUPTED';
 
+  // Labels pour l'affichage (statuts réels uniquement)
   const statusLabels: Record<string, string> = {
     FAILED: 'échoué',
     TRANSFER_ERROR: 'interrompu (erreur réseau)',
     CANCELLED: 'annulé',
-    RESUME_AVAILABLE: 'en attente de reprise',
-    CORRUPTED: 'corruption possible',
-    REPAIR_AVAILABLE: 'en attente de réparation',
+    CORRUPTED: 'corruption détectée',
   };
 
   const handleCancel = () => {
@@ -41,7 +45,12 @@ export function ResumeDialog({ job, params, onClose, onAction }: ResumeDialogPro
   const handleNewCopy = async () => {
     setLoading('new');
     try {
-      await createJob(params as Parameters<typeof createJob>[0]);
+      // v10.19.5: Ajouter prescan_validated pour éviter que l'agent ne re-identifie
+      // et ne change le statut en RESUME_AVAILABLE (BUG-007)
+      await createJob({
+        ...params,
+        prescan_validated: true,
+      });
       showToast('Nouvelle copie lancée !', 'success', '🚀');
       onAction?.();
       onClose();
