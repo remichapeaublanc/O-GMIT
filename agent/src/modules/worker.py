@@ -16,6 +16,7 @@ from typing import Optional, List, Dict
 from api_client import (
     update_job_status,
     send_verification_request,
+    send_reverify_request,
     check_duplicate_request,
     get_state_from_api,
     identify_card_request,
@@ -186,6 +187,9 @@ class AsyncRsyncWorker:
         # v10.17.2: Tracker la dernière progression connue pour l'envoyer en cas d'erreur
         self.last_known_progress = 0
 
+        # v10.18: Offset pour reprise - taille des fichiers déjà copiés
+        self.bytes_already_copied = 0
+
         server_path_raw = job["destination_path"]
         if server_path_raw.startswith("/nas"):
             self.rel_root_path = server_path_raw[4:].lstrip("/")
@@ -229,6 +233,45 @@ class AsyncRsyncWorker:
                 raise ValueError(f"Path traversal attempt detected: {ui_path}")
             return full_path
         return ui_path
+
+    def _calculate_already_copied_size(self, dest_path: str) -> int:
+        """
+        v10.18: Calcule la taille totale des fichiers déjà copiés sur la destination.
+        Utilisé en mode RESUME pour ajuster la barre de progression.
+
+        Returns:
+            Taille en octets des fichiers existants sur la destination
+        """
+        if not dest_path or not os.path.exists(dest_path):
+            return 0
+
+        total_copied = 0
+        try:
+            for root, dirs, files in os.walk(dest_path):
+                # Filtrer les dossiers ignorés
+                dirs[:] = [d for d in dirs if d not in IGNORED_DIRS and not d.startswith('.')]
+
+                for filename in files:
+                    # Ignorer fichiers système et cachés
+                    if filename in IGNORED_FILES:
+                        continue
+                    if any(filename.startswith(p) for p in IGNORED_PREFIXES):
+                        continue
+                    if filename.endswith('.mhl.json'):
+                        continue
+
+                    filepath = os.path.join(root, filename)
+                    try:
+                        total_copied += os.path.getsize(filepath)
+                    except OSError:
+                        pass
+
+            logger.info(f"📊 Fichiers déjà copiés: {total_copied / (1024*1024*1024):.2f} Go")
+            return total_copied
+
+        except Exception as e:
+            logger.warning(f"Erreur calcul taille existante: {e}")
+            return 0
 
     def _compute_card_signature(self) -> str:
         logger.info("Calcul de la signature et Taille Totale...")
@@ -604,8 +647,16 @@ class AsyncRsyncWorker:
         mode = "STANDARD"
         project_name = self.job.get("project_name", "Unknown")
 
+        # v10.18: Traiter RUNNING avec final_path comme une reprise automatique
+        # Cas: agent reconnecté après déconnexion avec un job qui était en cours
+        # Le job a déjà un final_path et une progression, on reprend comme pour RESUME
+        if initial_status == "RUNNING" and self.job.get("final_path"):
+            logger.info(f"🔄 Job RUNNING détecté avec final_path existant - traitement comme reprise automatique")
+            initial_status = "RESUME"  # Traiter comme un RESUME
+
         if initial_status == "RESUME":
             # L'utilisateur a cliqué "Réparer" sur un job RESUME_AVAILABLE
+            # OU reprise automatique après reconnexion agent (v10.18)
             # On passe directement en mode RESUME sans refaire l'identification
             prev_path = self.job.get("final_path") or self.job.get("destination_path")
             prev_progress = self.job.get("progress", 0)
@@ -620,6 +671,16 @@ class AsyncRsyncWorker:
                 else:
                     self.destination = prev_path
                     self.final_path_for_ui = self._local_to_ui_path(prev_path)
+
+                # v10.18: Calculer la taille totale de la source pour avoir une progression correcte
+                self._compute_card_signature()  # Calcule total_source_size
+                logger.info(f"📊 Taille totale source: {self.total_source_size / (1024*1024*1024):.2f} Go")
+
+                # v10.18: Calculer la taille des fichiers déjà copiés pour ajuster la progression
+                self.bytes_already_copied = self._calculate_already_copied_size(self.destination)
+                if self.bytes_already_copied > 0:
+                    pct_done = (self.bytes_already_copied / self.total_source_size * 100) if self.total_source_size > 0 else 0
+                    logger.info(f"📊 Reprise avec offset: {self.bytes_already_copied / (1024*1024*1024):.2f} Go déjà copiés ({pct_done:.0f}%)")
 
                 await self._report_status("RUNNING",
                                           progress=prev_progress,
@@ -656,8 +717,27 @@ class AsyncRsyncWorker:
             mode = "STANDARD"
             self.files_to_transfer = self.manifest
 
+        elif initial_status == "REVERIFY":
+            # v10.18.2: Re-vérification après CORRUPTED
+            # On recalcule le manifest et on l'envoie au serveur
+            logger.info("🔄 Mode REVERIFY: recalcul du manifest et envoi au serveur")
+            await self._handle_reverify_mode()
+            return  # Le worker a fini son travail (le serveur fera la suite)
+
+        elif initial_status == "REPAIR_NEEDED":
+            # v10.18.2: Réparation de fichiers corrompus confirmés
+            # Le serveur a identifié les fichiers à recopier
+            corrupted_files = self.job.get("corrupted_files", [])
+            if not corrupted_files:
+                logger.error("❌ REPAIR_NEEDED mais pas de liste de fichiers corrompus")
+                await self._report_status("FAILED", error="Pas de fichiers à réparer")
+                return
+            logger.info(f"🔧 Mode REPAIR: {len(corrupted_files)} fichiers à recopier")
+            await self._handle_repair_mode(corrupted_files)
+            return  # Le worker a fini son travail
+
         # Si pas de statut d'action, faire l'identification normale
-        if initial_status not in ["RESUME", "FORCE_NEW", "DELTA", "PRESCAN_NEW"] or (mode == "DELTA" and not self.files_to_transfer):
+        if initial_status not in ["RESUME", "FORCE_NEW", "DELTA", "PRESCAN_NEW", "REVERIFY", "REPAIR_NEEDED"] or (mode == "DELTA" and not self.files_to_transfer):
             # Étape 3: Identifier la carte via le nouveau système v10.15
             await self._report_status("RUNNING",
                                       progress=0,
@@ -835,8 +915,13 @@ class AsyncRsyncWorker:
                     break
 
                 elif return_code in [20, -15, -2, -9]:
-                    # Arrêt utilisateur
-                    await self._report_status("FAILED", error="Arrêt utilisateur.")
+                    # v10.18: Distinguer arrêt utilisateur vs carte arrachée
+                    # Si la source n'existe plus, c'est que la carte a été retirée
+                    if not os.path.exists(self.source):
+                        logger.warning(f"⚠️ Source disparue: {self.source} - carte retirée?")
+                        await self._report_status("FAILED", error="Carte retirée pendant le transfert")
+                    else:
+                        await self._report_status("FAILED", error="Arrêt utilisateur")
                     return
 
                 else:
@@ -981,6 +1066,7 @@ class AsyncRsyncWorker:
     async def _execute_rsync(self, cmd: List[str]) -> tuple:
         """
         v10.15: Exécute rsync et retourne (return_code, stderr).
+        v10.18: Ajuste la progression en mode RESUME pour tenir compte des fichiers déjà copiés.
         """
         self.proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True
@@ -997,10 +1083,26 @@ class AsyncRsyncWorker:
             if transferred_bytes is not None:
                 now = asyncio.get_running_loop().time()
                 if not self.is_paused and ((now - last_update > 1.0) or (progress == 100)):
-                    eta_str = self.eta_estimator.update(transferred_bytes, self.total_source_size)
+                    # v10.18: Ajuster la progression en mode RESUME
+                    # La progression rsync est relative aux fichiers restants à copier
+                    # On doit la recalculer par rapport au total incluant ce qui est déjà copié
+                    if self.bytes_already_copied > 0 and self.total_source_size > 0:
+                        # Calculer les bytes restants à transférer
+                        bytes_remaining = self.total_source_size - self.bytes_already_copied
+                        # transferred_bytes est relatif aux fichiers restants
+                        # Calculer la progression globale
+                        total_done = self.bytes_already_copied + transferred_bytes
+                        adjusted_progress = int((total_done / self.total_source_size) * 100)
+                        adjusted_progress = min(100, max(0, adjusted_progress))
+
+                        # ETA doit aussi être ajusté - on utilise les bytes restants
+                        eta_str = self.eta_estimator.update(transferred_bytes, bytes_remaining)
+                    else:
+                        adjusted_progress = progress
+                        eta_str = self.eta_estimator.update(transferred_bytes, self.total_source_size)
 
                     await self._report_status("RUNNING",
-                                              progress=progress,
+                                              progress=adjusted_progress,
                                               speed=speed,
                                               eta=eta_str)
                     last_update = now
@@ -1093,3 +1195,167 @@ class AsyncRsyncWorker:
                     os.killpg(self.pgid, signal.SIGKILL)
                 except (ProcessLookupError, OSError) as e:
                     logger.debug(f"Erreur SIGKILL dans stop: {e}")
+
+    # ============================================================
+    # v10.18.2: Mode REVERIFY et REPAIR
+    # ============================================================
+
+    async def _handle_reverify_mode(self):
+        """
+        v10.18.2: Gère le mode REVERIFY pour re-vérifier un job CORRUPTED.
+
+        1. Recalcule le manifest de la carte source
+        2. Envoie ce manifest au serveur via /api/jobs/reverify/{job_id}
+        3. Le serveur compare et retourne:
+           - VERIFIED_OK si tout est OK (faux négatif corrigé)
+           - REPAIR_NEEDED si des fichiers sont vraiment corrompus
+        """
+        await self._report_status("RUNNING",
+                                  progress=0,
+                                  speed="Re-vérification...",
+                                  eta="Calcul manifest...",
+                                  error_message="")
+
+        # Calculer le manifest complet de la carte
+        logger.info(f"🔄 [REVERIFY] Calcul du manifest de {self.source}...")
+        mhl_path = self._generate_quick_manifest()
+        if not mhl_path:
+            logger.error("❌ [REVERIFY] Échec génération manifest")
+            await self._report_status("FAILED", error="Échec génération manifest source")
+            return
+
+        # Charger le manifest
+        try:
+            with open(self.temp_mhl_path, 'r') as f:
+                manifest_data = json.load(f)
+        except Exception as e:
+            logger.error(f"❌ [REVERIFY] Erreur lecture manifest: {e}")
+            await self._report_status("FAILED", error=f"Erreur lecture manifest: {e}")
+            return
+
+        logger.info(f"🔄 [REVERIFY] Envoi de {len(manifest_data.get('files', []))} fichiers au serveur...")
+
+        await self._report_status("RUNNING",
+                                  progress=50,
+                                  speed="Envoi au serveur...",
+                                  eta="En attente...")
+
+        # Envoyer au serveur pour re-vérification
+        loop = asyncio.get_running_loop()
+        success = await loop.run_in_executor(
+            None, lambda: send_reverify_request(self.job_id, manifest_data)
+        )
+
+        if success:
+            logger.info(f"✅ [REVERIFY] Manifest envoyé, serveur en cours de vérification...")
+            # Le serveur fera passer le job en VERIFIED_OK ou REPAIR_NEEDED
+            # On ne change pas le status ici, on laisse le serveur le faire
+        else:
+            logger.error(f"❌ [REVERIFY] Échec envoi manifest au serveur")
+            await self._report_status("FAILED", error="Échec envoi manifest au serveur")
+
+    async def _handle_repair_mode(self, corrupted_files: List[Dict]):
+        """
+        v10.18.2: Gère le mode REPAIR pour recopier les fichiers corrompus.
+
+        1. Reçoit la liste des fichiers corrompus du job
+        2. Copie uniquement ces fichiers depuis la carte vers le NAS
+        3. Relance la vérification
+        """
+        await self._report_status("RUNNING",
+                                  progress=0,
+                                  speed="Réparation...",
+                                  eta=f"{len(corrupted_files)} fichiers à recopier",
+                                  error_message="")
+
+        # Récupérer le chemin destination
+        prev_path = self.job.get("final_path") or self.job.get("destination_path")
+        if not prev_path:
+            logger.error("❌ [REPAIR] Pas de chemin destination")
+            await self._report_status("FAILED", error="Pas de chemin destination")
+            return
+
+        # Convertir le path UI en path local
+        if prev_path.startswith("/nas/"):
+            destination = self._ui_to_local_path(prev_path)
+        else:
+            destination = prev_path
+
+        logger.info(f"🔧 [REPAIR] Réparation de {len(corrupted_files)} fichiers vers {destination}")
+
+        total_files = len(corrupted_files)
+        repaired_count = 0
+        errors = []
+
+        for cf in corrupted_files:
+            rel_path = cf.get("path")
+            if not rel_path:
+                continue
+
+            src_file = os.path.join(self.source, rel_path)
+            dst_file = os.path.join(destination, rel_path)
+
+            try:
+                # Vérifier que le fichier source existe
+                if not os.path.exists(src_file):
+                    errors.append(f"Source manquante: {rel_path}")
+                    continue
+
+                # Créer le dossier destination si nécessaire
+                os.makedirs(os.path.dirname(dst_file), exist_ok=True)
+
+                # Copier le fichier (rsync pour un seul fichier)
+                logger.info(f"🔧 [REPAIR] Copie {rel_path}...")
+                proc = await asyncio.create_subprocess_exec(
+                    RSYNC_BIN, "-av", "--inplace", src_file, dst_file,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+                await proc.wait()
+
+                if proc.returncode != 0:
+                    stderr = await proc.stderr.read()
+                    errors.append(f"Erreur rsync {rel_path}: {stderr.decode()[:100]}")
+                else:
+                    repaired_count += 1
+
+            except Exception as e:
+                errors.append(f"Erreur {rel_path}: {str(e)[:50]}")
+
+            # Mise à jour progression
+            progress = int((repaired_count / total_files) * 100)
+            await self._report_status("RUNNING",
+                                      progress=progress,
+                                      speed=f"Réparation {repaired_count}/{total_files}",
+                                      eta=f"{total_files - repaired_count} restants")
+
+        if errors:
+            logger.error(f"❌ [REPAIR] {len(errors)} erreurs: {errors}")
+            await self._report_status("FAILED",
+                                      error=f"Réparation échouée: {len(errors)} erreurs",
+                                      progress=progress)
+            return
+
+        logger.info(f"✅ [REPAIR] {repaired_count} fichiers réparés, lancement vérification...")
+
+        # Relancer la vérification avec le manifest complet
+        await self._report_status("RUNNING",
+                                  progress=100,
+                                  speed="Vérification finale...",
+                                  eta="En cours...")
+
+        # Recalculer le manifest et envoyer pour vérification finale
+        mhl_path = self._generate_quick_manifest()
+        if mhl_path:
+            try:
+                with open(self.temp_mhl_path, 'r') as f:
+                    manifest_data = json.load(f)
+
+                loop = asyncio.get_running_loop()
+                await loop.run_in_executor(
+                    None, lambda: send_verification_request(self.job_id, manifest_data)
+                )
+                logger.info("✅ [REPAIR] Vérification finale lancée")
+            except Exception as e:
+                logger.error(f"❌ [REPAIR] Erreur vérification finale: {e}")
+                await self._report_status("FAILED", error=f"Erreur vérification: {e}")

@@ -28,6 +28,8 @@ from models import (
     FileCompleteRequest,
     ChunkMissingRequest
 )
+# v10.18: Logs centralisés
+from unified_logs import log_upload, info, warning, error
 
 logger = logging.getLogger(__name__)
 
@@ -76,11 +78,21 @@ def pwa_upload_init(req: UploadInitRequest, token_info: Dict = Depends(verify_to
             files_manifest=[f.dict() for f in req.files_manifest],
             token_name=token_info.get('name', 'Anonyme')
         )
+
+        # v10.18: Log centralisé
+        log_upload("INFO", "pwa",
+                   f"Upload initialisé: {req.project_name}/{req.cadreur} ({req.total_files} fichiers, {req.total_size // (1024*1024):.1f} MB)",
+                   client_id=req.client_id,
+                   job_id=result.get("job_id"),
+                   details={"total_files": req.total_files, "total_size": req.total_size})
+
         return result
     except ValueError as e:
+        log_upload("WARNING", "pwa", f"Upload rejeté: {str(e)}", client_id=req.client_id)
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"❌ Erreur init upload: {e}")
+        log_upload("ERROR", "pwa", f"Erreur init upload: {str(e)}", client_id=req.client_id)
         raise HTTPException(status_code=500, detail="Erreur serveur lors de l'initialisation")
 
 
@@ -179,6 +191,10 @@ def pwa_complete_upload(
         if result["status"] == "success":
             job_data = result["job_data"]
             logger.info(f"✅ PWA Upload finalisé: {upload_id} -> Job {job_data['id']}")
+            # Log unifié - upload PWA complété (PAS de category= car log_upload l'ajoute déjà)
+            log_upload("INFO", "pwa", f"Upload complété: {job_data.get('project_name', '?')}/{job_data.get('cadreur', '?')}",
+                       client_id=None, job_id=job_data.get('id'),
+                       details={"final_path": job_data.get("final_path")})
 
         return result
     except ValueError as e:

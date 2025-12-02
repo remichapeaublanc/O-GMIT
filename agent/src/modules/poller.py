@@ -126,12 +126,23 @@ async def poll_server(agent_id: str, available_drives: list):
 
         drive_map = {d["mountpoint"]: d for d in available_drives}
 
+        # v10.18.1: Construire un set des mountpoints déjà utilisés par un worker actif
+        # Empêche de lancer deux workers sur la même carte (même si job_id différent)
+        active_mountpoints = {w.source for w in active_workers.values()}
+
         for job in state.get("jobs", []):
             job_id = job["id"]
             job_status = job.get("status")
+            job_mountpoint = job.get("drive_mountpoint")
 
             if job.get("agent_id") != agent_id: continue
             if job_id in active_workers: continue
+
+            # v10.18.1: CORRECTION CRITIQUE - Ne pas lancer un worker si un autre
+            # utilise déjà le même mountpoint (évite rsync en double)
+            if job_mountpoint in active_mountpoints:
+                logger.debug(f"⏳ Job {job_id} ignoré: mountpoint {job_mountpoint} déjà en cours de transfert")
+                continue
 
             # v10.15.4: Gérer les jobs PENDING normaux
             # v10.17.10: PRESCAN_NEW = pré-scan validé, skip re-identification
@@ -158,6 +169,30 @@ async def poll_server(agent_id: str, available_drives: list):
                     task = asyncio.create_task(worker.run())
                     active_tasks[job_id] = task
 
+            # v10.18.2: Gérer les jobs REVERIFY (re-vérification après CORRUPTED)
+            # L'utilisateur a cliqué "Réparer" sur un job CORRUPTED
+            # On recalcule le manifest et on l'envoie au serveur pour re-vérification
+            elif job_status == "REVERIFY":
+                mountpoint = job.get("drive_mountpoint")
+                if mountpoint in drive_map:
+                    logger.info(f"🔄 Re-vérification demandée: {job_id}")
+                    worker = AsyncRsyncWorker(job)
+                    active_workers[job_id] = worker
+                    task = asyncio.create_task(worker.run())
+                    active_tasks[job_id] = task
+
+            # v10.18.2: Gérer les jobs REPAIR_NEEDED (fichiers corrompus confirmés)
+            # Le serveur a confirmé que certains fichiers sont corrompus
+            # On doit recopier uniquement ces fichiers
+            elif job_status == "REPAIR_NEEDED":
+                mountpoint = job.get("drive_mountpoint")
+                if mountpoint in drive_map:
+                    logger.info(f"🔧 Réparation fichiers demandée: {job_id}")
+                    worker = AsyncRsyncWorker(job)
+                    active_workers[job_id] = worker
+                    task = asyncio.create_task(worker.run())
+                    active_tasks[job_id] = task
+
             # v10.15.4: Gérer les jobs FORCE_NEW ou DELTA (utilisateur a choisi une action)
             elif job_status in ["FORCE_NEW", "DELTA"]:
                 mountpoint = job.get("drive_mountpoint")
@@ -167,3 +202,30 @@ async def poll_server(agent_id: str, available_drives: list):
                     active_workers[job_id] = worker
                     task = asyncio.create_task(worker.run())
                     active_tasks[job_id] = task
+
+            # v10.18: Reprise automatique des jobs RUNNING orphelins
+            # Cas: agent redémarré alors qu'un transfert était en cours
+            # Le job est RUNNING sur le serveur mais il n'y a plus de worker local
+            elif job_status == "RUNNING":
+                mountpoint = job.get("drive_mountpoint")
+                if mountpoint in drive_map:
+                    # Carte présente → reprise automatique
+                    # rsync reprendra là où il s'était arrêté (--partial)
+                    logger.info(f"🔄 Reprise automatique: job {job_id} était RUNNING mais sans worker actif")
+                    worker = AsyncRsyncWorker(job)
+                    active_workers[job_id] = worker
+                    task = asyncio.create_task(worker.run())
+                    active_tasks[job_id] = task
+                else:
+                    # Carte absente → mettre en FAILED pour reprise manuelle ultérieure
+                    # (comme RESUME_AVAILABLE quand la carte sera réinsérée)
+                    logger.warning(f"⚠️ Job {job_id} était RUNNING mais la carte {mountpoint} n'est plus disponible")
+                    progress = job.get("progress", 0)
+                    await loop.run_in_executor(
+                        None,
+                        lambda jid=job_id, prog=progress: update_job_status(
+                            jid, "FAILED",
+                            error=f"Agent reconnecté mais carte absente (transfert interrompu à {prog}%)",
+                            progress=prog
+                        )
+                    )

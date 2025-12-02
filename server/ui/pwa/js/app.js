@@ -1418,7 +1418,7 @@
 
                 // Afficher boutons de reprise
                 const pauseBtn = document.getElementById('pauseBtn');
-                pauseBtn.textContent = '🔄 Reprendre';
+                pauseBtn.textContent = '▶️ Reprendre';
                 pauseBtn.onclick = () => retryUpload();
                 pauseBtn.disabled = false;
 
@@ -1561,7 +1561,7 @@
                 document.getElementById('progressBar').style.backgroundColor = '#dc3545';
 
                 // Afficher boutons de reprise
-                document.getElementById('pauseBtn').textContent = '🔄 Reprendre';
+                document.getElementById('pauseBtn').textContent = '▶️ Reprendre';
                 document.getElementById('pauseBtn').onclick = () => retryUpload();
                 document.getElementById('cancelBtn').textContent = '❌ Abandonner';
                 document.getElementById('cancelBtn').onclick = () => abandonUpload();

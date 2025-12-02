@@ -63,8 +63,10 @@ try:
         update_drives,
         notify_card_available,
         update_failed_job_to_resume_available,
+        update_corrupted_job_to_repair_available,  # v10.18.2
         notify_card_removed,
-        get_project_name_from_server
+        get_project_name_from_server,
+        notify_agent_disconnect
     )
 except ImportError as e:
     logging.critical(f"Erreur d'importation : {e}. L'installation semble corrompue.")
@@ -75,6 +77,9 @@ AGENT_ID = os.environ.get("AGENT_ID", "Unknown-Agent")
 # v10.17.6: Le project_name sera récupéré depuis le serveur au démarrage
 # La variable d'environnement PROJECT_NAME n'est plus utilisée
 DEFAULT_PROJECT_NAME = None  # Sera initialisé dans main_loop()
+
+# v10.18: Intervalle de polling configurable (défaut: 2 secondes)
+POLLING_INTERVAL = float(os.environ.get("POLLING_INTERVAL", "2"))
 
 
 async def handle_card_scan_result(scan_result):
@@ -92,7 +97,7 @@ async def handle_card_scan_result(scan_result):
     # Convertir en dict pour l'API
     result_dict = scan_result.to_dict()
 
-    # Cas 1: Carte correspond à un job FAILED → Mettre à jour le job
+    # Cas 1a: Carte correspond à un job FAILED → Mettre à jour le job
     if status == CardScanStatus.RESUME_AVAILABLE and scan_result.failed_job_id:
         logging.info(f"🔄 Reprise détectée! Job FAILED: {scan_result.failed_job_id}")
 
@@ -107,6 +112,24 @@ async def handle_card_scan_result(scan_result):
 
         if success:
             logging.info(f"✅ Job {scan_result.failed_job_id} mis à jour: RESUME_AVAILABLE")
+        else:
+            logging.warning(f"⚠️ Impossible de mettre à jour le job {scan_result.failed_job_id}")
+
+    # Cas 1b: v10.18.2: Carte correspond à un job CORRUPTED → REPAIR_AVAILABLE
+    elif status == CardScanStatus.REPAIR_AVAILABLE and scan_result.failed_job_id:
+        logging.info(f"🔧 Réparation détectée! Job CORRUPTED: {scan_result.failed_job_id}")
+
+        # Mettre à jour le job CORRUPTED → REPAIR_AVAILABLE
+        success = await asyncio.get_running_loop().run_in_executor(
+            None,
+            lambda: update_corrupted_job_to_repair_available(
+                scan_result.failed_job_id,
+                mountpoint
+            )
+        )
+
+        if success:
+            logging.info(f"✅ Job {scan_result.failed_job_id} mis à jour: REPAIR_AVAILABLE")
         else:
             logging.warning(f"⚠️ Impossible de mettre à jour le job {scan_result.failed_job_id}")
 
@@ -193,8 +216,28 @@ async def main_loop():
         except Exception as e:
             logging.error(f"Crash dans la boucle principale : {e}", exc_info=True)
 
-        # Rythme cardiaque (2 secondes)
-        await asyncio.sleep(2)
+        # v10.18: Rythme cardiaque configurable via POLLING_INTERVAL (défaut: 2s)
+        await asyncio.sleep(POLLING_INTERVAL)
+
+
+def shutdown_handler():
+    """
+    v10.18: Gère l'arrêt propre de l'agent.
+
+    Notifie le serveur que l'agent se déconnecte pour que:
+    - Les jobs RESUME_AVAILABLE soient remis en FAILED
+    - Les heartbeats/drives soient nettoyés
+    - Le cache des cartes disponibles soit nettoyé
+    """
+    logging.info("🔌 Notification de déconnexion au serveur...")
+    try:
+        success = notify_agent_disconnect()
+        if success:
+            logging.info("✅ Serveur notifié de la déconnexion")
+        else:
+            logging.warning("⚠️ Impossible de notifier le serveur de la déconnexion")
+    except Exception as e:
+        logging.warning(f"⚠️ Erreur lors de la notification de déconnexion: {e}")
 
 
 if __name__ == "__main__":
@@ -203,4 +246,6 @@ if __name__ == "__main__":
         asyncio.run(main_loop())
     except KeyboardInterrupt:
         logging.warning("Arrêt manuel de l'agent (Ctrl+C).")
+        # v10.18: Notifier le serveur avant de quitter
+        shutdown_handler()
         sys.exit(0)

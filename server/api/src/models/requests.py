@@ -230,3 +230,8 @@ class CardNotifyRemovedRequest(BaseModel):
     """Notification de carte retirée (v10.15.4)."""
     agent_id: str
     mountpoint: str
+
+
+class AgentDisconnectRequest(BaseModel):
+    """Notification de déconnexion d'agent (v10.18)."""
+    agent_id: str

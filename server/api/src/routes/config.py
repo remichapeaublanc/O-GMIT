@@ -18,6 +18,15 @@ from config_lists import (
     get_date_config,
     get_client_config
 )
+from constants import (
+    AGENT_MACOS_DISCONNECTION_TIMEOUT,
+    AGENT_PWA_DISCONNECTION_TIMEOUT,
+    CANCELLING_AUTO_TIMEOUT,
+    CLEANUP_INACTIVE_AGENTS_TIMEOUT,
+    AGENT_POLLING_INTERVAL,
+    PWA_POLLING_INTERVAL,
+    DASHBOARD_POLLING_INTERVAL
+)
 from models import AddEntryRequest
 
 logger = logging.getLogger(__name__)
@@ -126,4 +135,37 @@ def api_get_dashboard_settings():
     settings = get_settings()
     return {
         "cookie_hours": settings.get("dashboard_cookie_hours", 24)
+    }
+
+
+@router.get("/timeouts")
+def api_get_timeouts():
+    """
+    v10.18: Retourne tous les timeouts configurables (endpoint public).
+    Utilisé par le Dashboard, la PWA et les agents pour synchroniser les délais.
+    """
+    return {
+        "timeouts": {
+            "agent_macos": {
+                "disconnection": AGENT_MACOS_DISCONNECTION_TIMEOUT,
+                "description": "Délai avant de considérer un agent macOS déconnecté (secondes)"
+            },
+            "agent_pwa": {
+                "disconnection": AGENT_PWA_DISCONNECTION_TIMEOUT,
+                "description": "Délai avant de considérer un agent PWA déconnecté (secondes)"
+            },
+            "cancelling": {
+                "auto_cancel": CANCELLING_AUTO_TIMEOUT,
+                "description": "Délai avant auto-annulation d'un job CANCELLING (secondes)"
+            },
+            "cleanup": {
+                "inactive_agents": CLEANUP_INACTIVE_AGENTS_TIMEOUT,
+                "description": "Délai avant suppression d'un agent inactif (secondes)"
+            }
+        },
+        "polling": {
+            "agent_macos": AGENT_POLLING_INTERVAL,
+            "pwa": PWA_POLLING_INTERVAL,
+            "dashboard": DASHBOARD_POLLING_INTERVAL
+        }
     }

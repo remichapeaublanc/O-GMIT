@@ -1,6 +1,8 @@
 """
-Routes Cards - O-GMIT API v10.17.8
+Routes Cards - O-GMIT API v10.18
 Registre des cartes pour détection de doublons
+
+v10.18: Logs unifiés pour identification et enregistrement cartes
 
 v10.17.8: Cache _available_cards persistant
 - Sauvegarde/chargement automatique depuis available_cards.json
@@ -20,6 +22,7 @@ from typing import Dict, Optional, List, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from auth import verify_token, check_permission
+from unified_logs import log as unified_log
 
 # Ancien système JSON (conservé pour rétrocompatibilité)
 from card_registry import (
@@ -298,6 +301,22 @@ def api_identify_card(
 
         logger.info(f"✅ Identification: {result.status.value} ({result.check_time_ms:.1f}ms) - "
                    f"{response.get('existing_files_count')} existants, {response.get('new_files_count')} nouveaux")
+
+        # v10.18: Log unifié pour identification de carte
+        unified_log(
+            level="INFO",
+            source="api",
+            message=f"Carte identifiée: {result.status.value} ({len(files)} fichiers)",
+            actor=token_info.get("name"),
+            category="card",
+            details={
+                "status": result.status.value,
+                "total_files": len(files),
+                "existing_files": response.get('existing_files_count', 0),
+                "new_files": response.get('new_files_count', 0),
+                "project": project_name
+            }
+        )
         return response
 
     except Exception as e:
@@ -305,7 +324,8 @@ def api_identify_card(
         logger.warning(f"⚠️ Erreur card_identity, fallback sur card_registry: {e}")
 
         # Vérification RESUMABLE via l'ancien système
-        RESUMABLE_STATUSES = ["FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE"]
+        # v10.18.2: Ajout de REPAIR_AVAILABLE
+        RESUMABLE_STATUSES = ["FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE", "REPAIR_AVAILABLE"]
         if signature:
             existing_job = check_duplicate_signature(signature, exclude_job_id=None)
             if existing_job and existing_job.get("status") in RESUMABLE_STATUSES:
@@ -433,6 +453,20 @@ def api_register_card_v2(
         )
         if success_sqlite:
             logger.info(f"✅ Carte enregistrée dans SQLite: {signature[:16]}...")
+            # v10.18: Log unifié pour enregistrement carte
+            unified_log(
+                level="INFO",
+                source="api",
+                message=f"Carte enregistrée: {len(files)} fichiers indexés ({project_name}/{cadreur})",
+                actor=token_info.get("name"),
+                category="card",
+                details={
+                    "files_count": len(files),
+                    "project": project_name,
+                    "cadreur": cadreur,
+                    "camera": camera
+                }
+            )
     except Exception as e:
         logger.warning(f"⚠️ Erreur enregistrement SQLite (non bloquant): {e}")
 

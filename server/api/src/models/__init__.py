@@ -5,6 +5,7 @@ from .requests import (
     # Agent
     DriveInfo,
     AgentDrivesRequest,
+    AgentDisconnectRequest,
     CheckRequest,
     JobCreateRequest,
     JobUpdateRequest,
@@ -36,6 +37,7 @@ from .requests import (
 __all__ = [
     "DriveInfo",
     "AgentDrivesRequest",
+    "AgentDisconnectRequest",
     "CheckRequest",
     "JobCreateRequest",
     "JobUpdateRequest",

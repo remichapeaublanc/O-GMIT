@@ -1,6 +1,10 @@
 """
-Routes State - O-GMIT API v10.17
+Routes State - O-GMIT API v10.18
 Endpoint principal pour récupérer l'état complet du système
+
+v10.18: Ajout _sync_agent_jobs_status() pour détecter déconnexion agent macOS
+        (fonctionnalité qui manquait depuis le début - parité avec PWA)
+        Timeouts configurables via constants.yaml
 """
 import time
 import logging
@@ -12,6 +16,7 @@ from auth import verify_token
 from state import get_full_state
 from upload import get_active_pwa_clients, _load_uploads_state
 from progress_cache import get_heartbeat_info, enrich_jobs_with_cache
+from constants import AGENT_MACOS_DISCONNECTION_TIMEOUT, AGENT_PWA_DISCONNECTION_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +34,9 @@ def get_state(token_info: Dict = Depends(verify_token)):
     # Ajouter les clients PWA actifs
     state["pwa_clients"] = get_active_pwa_clients()
 
+    # v10.18: Synchroniser l'état des jobs Agent macOS (déconnexion)
+    _sync_agent_jobs_status(state)
+
     # Synchroniser l'état des jobs PWA
     _sync_pwa_jobs_status(state)
 
@@ -43,6 +51,79 @@ def get_state(token_info: Dict = Depends(verify_token)):
     }
 
     return state
+
+
+def _sync_agent_jobs_status(state: dict):
+    """
+    v10.18: Synchronise l'état des jobs Agent macOS en fonction des heartbeats.
+
+    Cette fonction détecte les agents déconnectés et met à jour le statut
+    des jobs RUNNING pour indiquer la déconnexion.
+
+    Statuts:
+    - RUNNING: Agent actif (heartbeat < 30s)
+    - DISCONNECTED: Agent déconnecté (heartbeat > 30s)
+
+    Note: Cette fonctionnalité manquait depuis le début.
+    Elle apporte la parité avec la gestion des jobs PWA.
+    """
+    now = time.time()
+    heartbeats = state.get("heartbeats", {})
+
+    # Statuts actifs qui doivent passer en DISCONNECTED si l'agent est absent
+    ACTIVE_STATUSES = {"RUNNING", "PAUSED", "PAUSING", "RESUMING"}
+
+    for job in state.get("jobs", []):
+        # Ignorer les jobs PWA (gérés par _sync_pwa_jobs_status)
+        if job.get("_pwa_upload"):
+            continue
+
+        # Ignorer les jobs qui ne sont pas actifs
+        if job.get("status") not in ACTIVE_STATUSES:
+            continue
+
+        # Ignorer les jobs archivés/masqués
+        if job.get("archived", False) or not job.get("visible", True):
+            continue
+
+        # Vérifier si l'agent est encore actif
+        agent_id = job.get("agent_id")
+        if not agent_id:
+            continue
+
+        last_heartbeat = heartbeats.get(agent_id, 0)
+
+        # Si heartbeat est 0, l'agent n'a jamais été vu ou a été nettoyé
+        if last_heartbeat == 0:
+            job["status"] = "DISCONNECTED"
+            job["speed"] = "⚠️ Agent déconnecté"
+            job["error_message"] = "Agent macOS déconnecté - relancez l'agent pour reprendre"
+            continue
+
+        age = now - last_heartbeat
+
+        # v10.18: Timeout configurable via constants.yaml
+        if age > AGENT_MACOS_DISCONNECTION_TIMEOUT:
+            job["status"] = "DISCONNECTED"
+
+            # Message d'erreur informatif avec temps lisible
+            if age < 60:
+                job["speed"] = f"⚠️ Déconnecté depuis {int(age)}s"
+            elif age < 3600:
+                minutes = int(age / 60)
+                job["speed"] = f"⚠️ Déconnecté depuis {minutes}min"
+            elif age < 86400:
+                hours = int(age / 3600)
+                job["speed"] = f"⚠️ Déconnecté depuis {hours}h"
+            else:
+                days = int(age / 86400)
+                job["speed"] = f"⚠️ Déconnecté depuis {days}j"
+
+            job["error_message"] = "Agent macOS déconnecté - relancez l'agent pour reprendre"
+
+            # Note: On ne logue pas ici car cette fonction est appelée à chaque requête
+            # et le statut DISCONNECTED n'est pas persisté (c'est voulu - si l'agent revient
+            # le job redeviendra RUNNING automatiquement)
 
 
 def _sync_pwa_jobs_status(state: dict):
@@ -87,16 +168,22 @@ def _sync_pwa_jobs_status(state: dict):
         last_activity = upload_info.get("updated_at", 0)
         age = now - last_activity
 
-        # Détection déconnexion (> 10s sans activité)
-        if job.get("status") == "RUNNING" and age > 10:
+        # v10.18: Détection déconnexion PWA - timeout configurable via constants.yaml
+        if job.get("status") == "RUNNING" and age > AGENT_PWA_DISCONNECTION_TIMEOUT:
             job["status"] = "DISCONNECTED"
+            # Message avec temps lisible
             if age < 60:
-                job["speed"] = f"⚠️ PWA déconnectée ({int(age)}s)"
+                job["speed"] = f"⚠️ Déconnecté depuis {int(age)}s"
             elif age < 3600:
-                job["speed"] = f"⚠️ PWA déconnectée ({int(age/60)}min)"
+                minutes = int(age / 60)
+                job["speed"] = f"⚠️ Déconnecté depuis {minutes}min"
+            elif age < 86400:
+                hours = int(age / 3600)
+                job["speed"] = f"⚠️ Déconnecté depuis {hours}h"
             else:
-                job["speed"] = f"⚠️ PWA déconnectée ({int(age/3600)}h)"
-            job["error_message"] = "La PWA doit être relancée pour reprendre le transfert"
+                days = int(age / 86400)
+                job["speed"] = f"⚠️ Déconnecté depuis {days}j"
+            job["error_message"] = "Agent web déconnecté - relancez l'agent pour reprendre"
 
         # Synchronisation des erreurs
         if upload_status == "error" and job.get("status") == "RUNNING":

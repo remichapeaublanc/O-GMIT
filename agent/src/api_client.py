@@ -100,6 +100,27 @@ def send_verification_request(job_id: str, manifest_data: dict) -> bool:
         return False
 
 
+def send_reverify_request(job_id: str, manifest_data: dict) -> bool:
+    """
+    v10.18.2: Envoie le manifest pour re-vérification d'un job CORRUPTED.
+
+    Le serveur comparera ce manifest avec les fichiers sur le NAS:
+    - Si tout OK → VERIFIED_OK (faux négatif corrigé)
+    - Si erreurs → REPAIR_NEEDED avec liste des fichiers à recopier
+    """
+    endpoint = f"/api/jobs/reverify/{job_id}"
+    logger.info(f"🔄 Envoi du manifeste pour REVERIFY job {job_id}...")
+
+    result = _post(endpoint, manifest_data)
+
+    if result and result.get("status") in ["reverify_started", "started"]:
+        logger.info(f"Serveur a accepté la re-vérification : {result.get('message', 'OK')}")
+        return True
+    else:
+        logger.error(f"Echec envoi manifest REVERIFY : {result}")
+        return False
+
+
 # --- MODIFICATION v8.5.2 : Ajout de job_id ---
 def check_duplicate_request(job_id: str, mountpoint: str, signature: str) -> dict:
     endpoint = "/api/jobs/check"
@@ -268,6 +289,38 @@ def update_failed_job_to_resume_available(job_id: str, mountpoint: str) -> bool:
         return False
 
 
+def update_corrupted_job_to_repair_available(job_id: str, mountpoint: str) -> bool:
+    """
+    v10.18.2: Met à jour un job CORRUPTED vers REPAIR_AVAILABLE.
+
+    Appelé quand le scan automatique détecte qu'une carte correspond
+    à un job CORRUPTED existant. Le Dashboard affichera alors le message
+    de corruption avec les boutons "Annuler", "Nouvelle copie", "Réparer".
+
+    Args:
+        job_id: ID du job CORRUPTED à mettre à jour
+        mountpoint: Point de montage de la carte (pour vérification)
+
+    Returns:
+        True si succès
+    """
+    endpoint = f"/api/jobs/update/{job_id}"
+    payload = {
+        "status": "REPAIR_AVAILABLE",
+        "error_message": "Carte réinsérée - réparation possible",
+        "drive_mountpoint": mountpoint
+    }
+
+    result = _post(endpoint, payload)
+
+    if result and result.get("status") in ["updated", "success"]:
+        logger.info(f"✅ Job {job_id} mis à jour: CORRUPTED → REPAIR_AVAILABLE")
+        return True
+    else:
+        logger.error(f"Échec mise à jour job {job_id}: {result}")
+        return False
+
+
 def notify_card_removed(mountpoint: str) -> bool:
     """
     v10.15.4: Notifie le serveur qu'une carte a été retirée.
@@ -354,3 +407,38 @@ def get_project_name_from_server(fallback: str = "Unknown") -> str:
 
     logger.warning(f"⚠️ Impossible de récupérer project_name du serveur, utilisation de '{fallback}'")
     return fallback
+
+
+# --- v10.18: Notification de déconnexion de l'agent ---
+
+def notify_agent_disconnect() -> bool:
+    """
+    v10.18: Notifie le serveur que l'agent se déconnecte proprement.
+
+    Appelé lors de l'arrêt de l'agent (Ctrl+C, SIGTERM, etc.).
+    Le serveur doit:
+    - Remettre tous les jobs RESUME_AVAILABLE de cet agent en FAILED
+    - Supprimer les cartes disponibles associées à cet agent
+    - Nettoyer les heartbeats
+
+    Returns:
+        True si la notification a réussi
+    """
+    endpoint = "/api/agent/disconnect"
+    payload = {
+        "agent_id": AGENT_ID
+    }
+
+    logger.info(f"🔌 Notification de déconnexion au serveur...")
+
+    try:
+        result = _post(endpoint, payload)
+        if result and result.get("status") == "ok":
+            logger.info(f"✅ Serveur notifié de la déconnexion")
+            return True
+        else:
+            logger.warning(f"⚠️ Réponse inattendue du serveur: {result}")
+            return False
+    except Exception as e:
+        logger.warning(f"⚠️ Impossible de notifier le serveur: {e}")
+        return False

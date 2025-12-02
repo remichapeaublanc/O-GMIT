@@ -8,7 +8,7 @@ import os
 import logging
 from typing import Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks
 
 from auth import verify_token, reload_tokens, check_permission
 from state import (
@@ -77,6 +77,46 @@ def admin_unarchive_all(token_info: Dict = Depends(verify_token)):
     logger.info(f"Admin unarchive all triggered by {token_info['name']} (DEV)")
     count = unarchive_all_jobs()
     return {"status": "success", "unarchived_count": count}
+
+
+@router.post("/reverify/{job_id}")
+def admin_reverify_job(
+    job_id: str,
+    background_tasks: BackgroundTasks,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    v10.18.2: Re-vérifie l'intégrité d'un job depuis le NAS.
+
+    Utile pour:
+    - Jobs marqués CORRUPTED à tort (après correction de bug)
+    - Vérification après réparation manuelle
+    - Validation sans le manifeste source
+
+    Scanne le dossier NAS et vérifie que tous les fichiers sont lisibles.
+    """
+    from routes.jobs_verify import reverify_from_nas
+    from state import get_job
+
+    logger.info(f"🔄 Admin reverify job {job_id} by {token_info['name']}")
+
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    # Vérifier que le job a un chemin final
+    final_path = job.get("final_path") or job.get("destination_path")
+    if not final_path:
+        raise HTTPException(status_code=400, detail="Job sans chemin de destination")
+
+    # Lancer la re-vérification en arrière-plan
+    background_tasks.add_task(reverify_from_nas, job_id)
+
+    return {
+        "status": "reverify_started",
+        "job_id": job_id,
+        "message": f"Re-vérification lancée pour {final_path}"
+    }
 
 
 @router.post("/reload-tokens")

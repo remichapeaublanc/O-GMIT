@@ -101,7 +101,11 @@ STATE_ENDPOINT = f"{API_URL}/api/state"
 CREATE_JOB_ENDPOINT = f"{API_URL}/api/jobs/create"
 CONFIG_LISTS_ENDPOINT = f"{API_URL}/api/config/lists"
 CLIENT_CONFIG_ENDPOINT = f"{API_URL}/api/config/client"
-AGENT_TIMEOUT_SECONDS = 30
+TIMEOUTS_ENDPOINT = f"{API_URL}/api/config/timeouts"
+
+# v10.18: Timeouts configurables - valeurs par défaut (seront mises à jour depuis l'API)
+AGENT_TIMEOUT_SECONDS = 20  # Agent macOS - sera mis à jour depuis l'API
+PWA_CLIENT_TIMEOUT_SECONDS = 300  # Clients PWA dans sidebar - 5 min par défaut
 COOKIE_NAME = "ogmit_auth_token"  # UI-M04: Nom du cookie pour authentification
 
 # Headers HTTP avec authentification (utilise session ou env)
@@ -114,6 +118,37 @@ def get_auth_headers():
     if API_TOKEN:
         return {"X-API-Token": API_TOKEN}
     return {}
+
+
+# --- v10.18: CHARGEMENT DES TIMEOUTS DEPUIS L'API ---
+def fetch_timeouts():
+    """Charge les timeouts configurables depuis l'API et met à jour les globales."""
+    global AGENT_TIMEOUT_SECONDS, PWA_CLIENT_TIMEOUT_SECONDS
+
+    cache_key = "timeouts_cache"
+    cache_time_key = "timeouts_time"
+
+    # Cache valide 5 minutes (les timeouts changent rarement)
+    if cache_key in st.session_state:
+        cache_age = time.time() - st.session_state.get(cache_time_key, 0)
+        if cache_age < 300:
+            data = st.session_state[cache_key]
+            AGENT_TIMEOUT_SECONDS = data.get("timeouts", {}).get("agent_macos", {}).get("disconnection", 20)
+            return data
+
+    try:
+        resp = requests.get(TIMEOUTS_ENDPOINT, timeout=2)
+        if resp.status_code == 200:
+            data = resp.json()
+            st.session_state[cache_key] = data
+            st.session_state[cache_time_key] = time.time()
+            # Mettre à jour les globales
+            AGENT_TIMEOUT_SECONDS = data.get("timeouts", {}).get("agent_macos", {}).get("disconnection", 20)
+            return data
+    except Exception:
+        pass
+
+    return None
 
 
 # --- CHARGEMENT DES LISTES DYNAMIQUES (v10.1) ---
@@ -209,6 +244,9 @@ def fetch_client_config():
 
 
 st.set_page_config(page_title="O-GMIT Orchestrator", layout="wide", page_icon="🚀")
+
+# v10.18: Charger les timeouts configurables depuis l'API
+fetch_timeouts()
 
 # Style CSS
 st.markdown("""
@@ -653,7 +691,8 @@ def find_failed_job_for_drive(jobs, agent_id, mountpoint):
     v10.17.2: Cherche un job FAILED/CANCELLED pour un drive spécifique.
     Utilisé pour proposer la reprise quand l'utilisateur clique "Lancer la sauvegarde".
     """
-    RESUMABLE_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE"}
+    # v10.18.2: Ajout de REPAIR_AVAILABLE pour les jobs CORRUPTED avec carte réinsérée
+    RESUMABLE_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE", "REPAIR_AVAILABLE"}
     for job in reversed(jobs):
         if (job.get("agent_id") == agent_id and
             job.get("drive_mountpoint") == mountpoint and
@@ -682,6 +721,19 @@ def send_force_new_job(job_id):
     try:
         requests.post(f"{API_URL}/api/jobs/update/{job_id}",
                       json={"status": "FORCE_NEW", "error_message": ""},
+                      headers=get_auth_headers(), timeout=1)
+    except:
+        pass
+
+
+def send_reverify_job(job_id):
+    """
+    v10.18.2: Envoie la commande REVERIFY pour re-vérifier un job CORRUPTED.
+    L'agent recalculera le manifest et le renverra au serveur pour vérification.
+    """
+    try:
+        requests.post(f"{API_URL}/api/jobs/update/{job_id}",
+                      json={"status": "REVERIFY", "error_message": ""},
                       headers=get_auth_headers(), timeout=1)
     except:
         pass
@@ -1095,7 +1147,7 @@ def execute_metadata_update(job_id: str, cadreur: str = None, camera: str = None
 
 
 def fetch_activity_log(limit: int = 50, days: int = 7):
-    """v10.17: Récupère le log d'activité formaté."""
+    """v10.17: Récupère le log d'activité formaté (legacy)."""
     try:
         resp = requests.get(
             f"{API_URL}/api/activity-log/formatted",
@@ -1108,6 +1160,41 @@ def fetch_activity_log(limit: int = 50, days: int = 7):
     except:
         pass
     return {"entries": [], "total": 0}
+
+
+def fetch_unified_logs(
+    limit: int = 100,
+    level: str = None,
+    source: str = None,
+    category: str = None,
+    search: str = None,
+    since_hours: int = None
+):
+    """v10.18: Récupère les logs centralisés avec filtres avancés."""
+    try:
+        params = {"limit": limit}
+        if level:
+            params["level"] = level
+        if source:
+            params["source"] = source
+        if category:
+            params["category"] = category
+        if search:
+            params["search"] = search
+        if since_hours:
+            params["since_hours"] = since_hours
+
+        resp = requests.get(
+            f"{API_URL}/api/logs",
+            params=params,
+            headers=get_auth_headers(),
+            timeout=5
+        )
+        if resp.status_code == 200:
+            return resp.json()
+    except:
+        pass
+    return {"entries": [], "total": 0, "filtered": 0, "levels_count": {}, "sources_count": {}}
 
 
 # ============================================================
@@ -1197,7 +1284,7 @@ def edit_metadata_dialog():
     col1, col2 = st.columns(2)
 
     with col1:
-        st.markdown(f"**🎬 Cadreur** — Actuel: `{current_cadreur}`")
+        st.markdown(f"**👤 Cadreur** — Actuel: `{current_cadreur}`")
         new_cadreur_select = st.selectbox(
             "Nouveau cadreur",
             options=cadreur_options,
@@ -1458,6 +1545,12 @@ def render_job_card(job, in_history=False):
     job_id = job['id']
     # v10.13.1: Plus de hidden_jobs, on utilise uniquement visible: false côté serveur
 
+    # v10.18.2: Construire la liste des mountpoints disponibles pour REVERIFY
+    available_mountpoints = set()
+    for agent_id, drives_list in st.session_state.get('drives', {}).items():
+        for d in drives_list:
+            available_mountpoints.add(d.get('mountpoint', ''))
+
     status = job.get('status', 'UNKNOWN')
     eta_compact, eta_verbose = format_eta(job.get('eta', ''))
     is_archived = job.get('archived', False)
@@ -1482,6 +1575,10 @@ def render_job_card(job, in_history=False):
         icon = "✅"
     elif status == "DUPLICATE_DETECTED":
         icon = "⚠️"
+    elif status == "RESUME_AVAILABLE":
+        icon = "🔄"  # Icône de reprise disponible
+    elif status == "REPAIR_AVAILABLE":
+        icon = "🔧"  # v10.18.2: Icône de réparation disponible
     elif status in ERROR_STATUSES:
         icon = "❌"
     elif status in ["EJECTED", "EJECT_REQUESTED"]:
@@ -1494,13 +1591,43 @@ def render_job_card(job, in_history=False):
         title_color = "#c6f6d5" if is_web_agent else "#68d391"  # Vert pâle / vert
     elif status in ERROR_STATUSES:
         title_color = "#fed7d7" if is_web_agent else "#fc8181"  # Rouge pâle / rouge
+    elif status == "RESUME_AVAILABLE":
+        # v10.18: RESUME_AVAILABLE garde la couleur jaune/orange (carte disponible pour reprise)
+        title_color = "#fef3c7" if is_web_agent else "#fbbf24"  # Jaune pâle / jaune
+    elif status == "REPAIR_AVAILABLE":
+        # v10.18.2: REPAIR_AVAILABLE couleur orange/rouge (corruption détectée)
+        title_color = "#fed7aa" if is_web_agent else "#f97316"  # Orange pâle / orange
 
     # Ajouter indicateur web/mac (icon status en premier, puis badge agent)
     agent_badge = "🌐" if is_web_agent else "🖥️"
-    # Format: {icon_status} {badge_agent} Projet — Cadreur/Camera — Date
-    title = f"{icon} {agent_badge} **{job.get('project_name')}** — {job.get('cadreur')}/{job.get('camera')}"
+    # v10.18.1: Format: {icon_status}  {badge_agent}  Agent — Token — Cadreur — Camera — Date
+    agent_name = clean_agent_name(job.get('agent_id', 'Inconnu'))
+    token_name = job.get('token_name', '')  # Nom de l'utilisateur du token
+    if token_name:
+        title = f"{icon}  {agent_badge}  {agent_name} — {token_name} — {job.get('cadreur')} — {job.get('camera')}"
+    else:
+        title = f"{icon}  {agent_badge}  {agent_name} — {job.get('cadreur')} — {job.get('camera')}"
     title += f" — *{t_str}*"
-    if eta_compact and status == "RUNNING": title += f" {eta_compact}"
+
+    # v10.18: Mini-barre de progression dans le titre pour tâches en cours
+    progress = job.get('progress', 0)
+    if status == "RUNNING" and progress > 0:
+        # Barre ASCII compacte: ████░░░░ 45%
+        filled = int(progress / 10)  # 0-10 blocs
+        bar = "█" * filled + "░" * (10 - filled)
+        title += f" `{bar}` {progress}%"
+        if eta_compact:
+            title += f" {eta_compact}"
+    elif eta_compact and status == "RUNNING":
+        title += f" {eta_compact}"
+
+    # v10.18: Badge carte détectée pour RESUME_AVAILABLE
+    if status == "RESUME_AVAILABLE":
+        title += " 🔄 *Carte détectée*"
+
+    # v10.18.2: Badge réparation disponible pour REPAIR_AVAILABLE
+    elif status == "REPAIR_AVAILABLE":
+        title += " 🔧 *Carte détectée - Réparation*"
 
     # Appliquer la couleur de fond via CSS inline si définie
     if title_color:
@@ -1553,17 +1680,31 @@ def render_job_card(job, in_history=False):
                 except:
                     pass
 
-                st.write(f"**Intégrité :** ✅ 100% Vérifié (MHL){duration_str}")
+                st.write(f"**Intégrité :** ✅ 100% Copié et Vérifié{duration_str}")
 
         with c2:
             sc1, sc2 = st.columns([3, 2])
 
+            # v10.18: Affichage COHÉRENT du statut pour TOUS les états
+            # Format: "Statut: XXX" + éventuellement message complémentaire sur la même ligne
+            err_msg = job.get('error_message', '')
+
             if status == "VERIFIED_OK":
-                err_msg = job.get('error_message')
                 if err_msg:
-                    sc1.markdown(f"**Statut:** `{status}` <span style='font-size: 0.75em; color: #888;'>📝 {err_msg}</span>", unsafe_allow_html=True)
+                    sc1.markdown(f"**Statut:** `{status}` — <span style='font-size: 0.85em; color: #888;'>📝 {err_msg}</span>", unsafe_allow_html=True)
                 else:
                     sc1.write(f"**Statut:** `{status}`")
+            elif status == "RESUME_AVAILABLE":
+                # Carte réinsérée - afficher le statut (reprise via zone d'import)
+                sc1.write(f"**Statut:** `{status}` — 🔄 Carte détectée")
+            elif status == "REPAIR_AVAILABLE":
+                # v10.18.2: Job CORRUPTED avec carte réinsérée
+                sc1.write(f"**Statut:** `{status}` — 🔧 Carte détectée - Réparation")
+            elif status == "CANCELLED":
+                cancelled_by = job.get('cancelled_by', 'utilisateur')
+                sc1.write(f"**Statut:** `{status}` — Annulé par {cancelled_by}")
+            elif status in ERROR_STATUSES:
+                sc1.write(f"**Statut:** `{status}`")
             else:
                 sc1.write(f"**Statut:** `{status}`")
 
@@ -1594,8 +1735,8 @@ def render_job_card(job, in_history=False):
                         b1.button("▶️ Reprendre", key=f"r_{job_id}", on_click=on_action_click, args=(job_id, "RESUMING"))
                         b2.button("🛑 Stop", key=f"s2_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
                 elif status == "DISCONNECTED":
-                    # v10.14.1: PWA déconnectée - boutons Annuler et Archiver disponibles
-                    st.caption("📴 Relancez la PWA pour reprendre")
+                    # v10.18: Agent déconnecté (macOS ou Web) - boutons Annuler et Archiver
+                    # Le message informatif est affiché dans la zone orange en bas (pas ici)
                     if can_block:
                         b1, b2, b3 = st.columns(3)
                         b1.button("🛑 Annuler", key=f"dc_{job_id}", on_click=on_action_click, args=(job_id, "CANCELLING"))
@@ -1619,11 +1760,11 @@ def render_job_card(job, in_history=False):
                     b2.button("🟠 Tout copier", key=f"delta_n_{job_id}", on_click=on_action_click, args=(job_id, "FORCE_NEW"))
                     b3.button("🟢 Delta", key=f"delta_d_{job_id}", on_click=on_action_click, args=(job_id, "DELTA"))
                 elif status == "RESUME_AVAILABLE":
-                    # v10.17.2: Plus de boutons ici - l'utilisateur doit passer par la zone d'importation
-                    # pour décider quoi faire avec la carte. Cela évite la confusion avec deux points d'entrée.
-                    st.caption("🔄 Carte réinsérée - relancez depuis la zone d'importation pour reprendre ou recommencer")
+                    # v10.18: Option B - Reprise UNIQUEMENT via zone d'import (pas de bouton ici)
+                    # Ceci évite la confusion du double chemin de reprise
+                    # L'utilisateur doit utiliser la zone d'import pour reprendre (même job_id réutilisé)
                     _, bin_col = st.columns([3, 1])
-                    bin_col.button("📦", key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,),
+                    bin_col.button("📦", key=f"arch_{job_id}", on_click=on_archive_click, args=(job_id,),
                                    help="Archiver cette tâche")
                 elif status in ["VERIFIED_OK", "EJECTED"] or status in ERROR_STATUSES:
                     # v10.13.1: Icône différente selon état (archiver vs supprimer)
@@ -1635,7 +1776,14 @@ def render_job_card(job, in_history=False):
                     # v10.17: Bouton modifier pour les tâches réussies
                     can_edit = status in ["VERIFIED_OK", "EJECTED", "COMPLETED"]
 
-                    if can_block and status in ERROR_STATUSES:
+                    # v10.18.2: Bouton re-vérifier pour CORRUPTED (si carte présente)
+                    if status == "CORRUPTED" and job.get("drive_mountpoint") in available_mountpoints:
+                        _, reverify_col, bin_col = st.columns([2, 1, 1])
+                        reverify_col.button("🔄", key=f"reverify_{job_id}", on_click=on_action_click, args=(job_id, "REVERIFY"),
+                                            help="Re-vérifier l'intégrité")
+                        bin_col.button(btn_icon, key=f"del_{job_id}", on_click=on_archive_click, args=(job_id,),
+                                       help=btn_tooltip)
+                    elif can_block and status in ERROR_STATUSES:
                         # v10.14: Bouton bloquer pour erreurs d'agents web
                         _, block_col, bin_col = st.columns([2, 1, 1])
                         block_col.button("🚫", key=f"block3_{job_id}", on_click=on_block_device_click, args=(job_id,),
@@ -1659,12 +1807,19 @@ def render_job_card(job, in_history=False):
                 if status == "VERIFYING_SERVER":
                     txt = f"🔎 Vérification... {job.get('verification_progress', 0)}%"
                 elif status == "DISCONNECTED":
-                    txt = f"📴 {prog}% — {job.get('speed', 'PWA déconnectée')}"
+                    # v10.18: Afficher juste le pourcentage dans la barre
+                    txt = f"📴 {prog}%"
                 else:
                     txt = f"🚀 {prog}%"
                     if eta_verbose: txt += f" — 🏁 {eta_verbose}"
 
                 st.progress(prog / 100, text=txt)
+
+                # v10.18: Zone orange pour DISCONNECTED avec message adapté au type d'agent
+                if status == "DISCONNECTED":
+                    is_pwa = job.get("_pwa_upload", False)
+                    agent_type = "l'agent web" if is_pwa else "l'agent macOS"
+                    st.warning(f"📴 Relancez {agent_type} pour reprendre")
 
             elif status == "VERIFIED_OK":
                 msg = f"📂 `{job.get('final_path')}`"
@@ -1677,14 +1832,27 @@ def render_job_card(job, in_history=False):
                 st.error(job.get('error_message') or "Erreur inconnue")
 
             elif status == "CANCELLED":
-                # v10.14.1: Message différent selon qui a annulé
-                if job.get('cancelled_by') == 'admin':
+                # v10.17.23: Afficher error_message si présent (ex: timeout auto-annulation)
+                err_msg = job.get('error_message')
+                if err_msg:
+                    st.warning(err_msg)
+                elif job.get('cancelled_by') == 'admin':
                     st.warning("Tâche annulée par l'administrateur")
                 else:
                     st.warning("Tâche annulée par l'utilisateur")
 
             elif status == "TRANSFER_ERROR":
                 st.error(job.get('error_message') or "Erreur de transfert")
+
+            elif status == "RESUME_AVAILABLE":
+                # v10.18: Zone orange pour transfert interrompu
+                # Reprise via zone d'import uniquement (Option B UX)
+                progress_pct = job.get('progress', 0)
+                st.warning(f"⏸️ Transfert interrompu à {progress_pct}% — Utilisez la zone d'import pour reprendre")
+
+            elif status == "REPAIR_AVAILABLE":
+                # v10.18.2: Zone orange pour corruption détectée avec carte présente
+                st.warning("🔧 Corruption possible détectée — Utilisez la zone d'import pour réparer")
 
 
 # --- 4. FRAGMENTS ---
@@ -1704,13 +1872,13 @@ def sidebar_fragment():
     # Tri par heartbeat le plus récent
     active_agents_data.sort(key=lambda x: x[1], reverse=True)
 
-    # v10.9 - Comptage des clients PWA actifs (timeout 5 min = 300s)
-    PWA_TIMEOUT_SECONDS = 300
+    # v10.9 - Comptage des clients PWA actifs
+    # v10.18: Timeout configurable via PWA_CLIENT_TIMEOUT_SECONDS (5 min par défaut)
     active_pwa_clients = []
     if 'pwa_clients' in st.session_state:
         for client_id, client_info in st.session_state.pwa_clients.items():
             last_seen = client_info.get('last_seen', 0)
-            if (current_time - last_seen) < PWA_TIMEOUT_SECONDS:
+            if (current_time - last_seen) < PWA_CLIENT_TIMEOUT_SECONDS:
                 active_pwa_clients.append((client_info.get('name', 'Anonyme'), last_seen))
 
     running_jobs = [j for j in st.session_state.job_state if j['status'] == 'RUNNING']
@@ -1898,7 +2066,14 @@ def dashboard_fragment():
     with st.expander("🖥️ Agent macOS (classique)", expanded=False):
         drive_options_map = {}
         jobs = st.session_state.job_state
-        busy_drives = {f"{j['agent_id']}|{j['drive_mountpoint']}" for j in jobs if j['status'] in ['RUNNING', 'PAUSED']}
+        # v10.18: Élargir les statuts "busy" pour éviter les collisions
+        # Une carte ne doit pas apparaître disponible tant que la tâche n'est pas en état terminal
+        # PENDING, RUNNING, PAUSED, CANCELLING, PAUSING, RESUMING, VERIFYING_SERVER = en cours
+        # IMPORTANT: "PENDING..." (avec points) = état transitoire lors d'un clic sur action
+        # IMPORTANT: Ignorer les jobs archivés (ils ne bloquent plus la carte)
+        BUSY_STATUSES = {'PENDING', 'PENDING...', 'RUNNING', 'PAUSED', 'CANCELLING', 'PAUSING', 'RESUMING', 'VERIFYING_SERVER', 'DISCONNECTED'}
+        busy_drives = {f"{j['agent_id']}|{j['drive_mountpoint']}" for j in jobs
+                       if j['status'] in BUSY_STATUSES and not j.get('archived', False)}
 
         active_agents_list = [aid for aid, ts in st.session_state.get('heartbeats', {}).items()
                               if (time.time() - ts) < AGENT_TIMEOUT_SECONDS]
@@ -1953,7 +2128,7 @@ def dashboard_fragment():
 
         # Colonne 1: Source, Date, Projet (si plusieurs projets)
         with c1:
-            src_label = st.selectbox("💾 Source", options=list(drive_options_map.keys()) if drive_options_map else [
+            src_label = st.selectbox("💾 Sources disponibles", options=list(drive_options_map.keys()) if drive_options_map else [
                 "⚠️ Aucune carte détectée..."], key="source_select")
 
             # Date de tournage (v10.1)
@@ -1982,7 +2157,7 @@ def dashboard_fragment():
         with c2:
             # Selectbox Cadreur avec callback
             cadr_select = st.selectbox(
-                "🎬 Cadreur",
+                "👤 Cadreur",
                 operators_with_other,
                 key="selected_cadreur"
             )
@@ -2111,50 +2286,88 @@ def dashboard_fragment():
             job_path = failed_job.get("final_path", "")
             job_id = failed_job.get("id")
 
-            status_labels = {
-                "FAILED": "échoué",
-                "TRANSFER_ERROR": "interrompu (erreur réseau)",
-                "CORRUPTED": "corrompu",
-                "CANCELLED": "annulé",
-                "RESUME_AVAILABLE": "en attente de reprise"
-            }
-            status_label = status_labels.get(job_status, job_status)
+            # v10.18.2: Différencier le message selon le statut (CORRUPTED/REPAIR_AVAILABLE vs autres)
+            if job_status in ["CORRUPTED", "REPAIR_AVAILABLE"]:
+                # Cas spécifique: corruption détectée
+                st.warning(f"""
+                ⚠️ **Une erreur de corruption possible pour cette carte !**
 
-            st.warning(f"""
-            ⚠️ **Un transfert précédent existe pour cette carte !**
+                - **Statut** : en attente de réparation
+                - **Chemin** : `{job_path}`
 
-            - **Statut** : {status_label}
-            - **Progression** : {job_progress}%
-            - **Chemin** : `{job_path}`
+                Que voulez-vous faire ?
+                """)
 
-            Que voulez-vous faire ?
-            """)
+                col1, col2, col3 = st.columns(3)
 
-            col1, col2, col3 = st.columns(3)
+                with col1:
+                    if st.button("🔴 Annuler", use_container_width=True, key="corr_cancel"):
+                        st.session_state.resume_dialog_job = None
+                        st.session_state.resume_dialog_params = None
+                        st.rerun()
 
-            with col1:
-                if st.button("🔴 Annuler", use_container_width=True):
-                    st.session_state.resume_dialog_job = None
-                    st.session_state.resume_dialog_params = None
-                    st.rerun()
+                with col2:
+                    if st.button("🟠 Nouvelle copie", use_container_width=True, key="corr_new"):
+                        # Créer un nouveau job (l'ancien restera en erreur)
+                        send_create(params)
+                        st.toast("💾 Nouvelle copie lancée !", icon="🚀")
+                        st.session_state.resume_dialog_job = None
+                        st.session_state.resume_dialog_params = None
+                        st.rerun()
 
-            with col2:
-                if st.button("🟠 Nouvelle copie", use_container_width=True):
-                    # Créer un nouveau job (l'ancien restera en erreur)
-                    send_create(params)
-                    st.toast("💾 Nouvelle copie lancée !", icon="🚀")
-                    st.session_state.resume_dialog_job = None
-                    st.session_state.resume_dialog_params = None
-                    st.rerun()
+                with col3:
+                    if st.button("🟢 Réparer la copie", use_container_width=True, type="primary", key="corr_repair"):
+                        # v10.18.2: Lancer la re-vérification/réparation
+                        send_reverify_job(job_id)
+                        st.toast("🔄 Re-vérification lancée !", icon="🔍")
+                        st.session_state.resume_dialog_job = None
+                        st.session_state.resume_dialog_params = None
+                        st.rerun()
+            else:
+                # Cas standard: FAILED, TRANSFER_ERROR, CANCELLED, RESUME_AVAILABLE
+                status_labels = {
+                    "FAILED": "échoué",
+                    "TRANSFER_ERROR": "interrompu (erreur réseau)",
+                    "CANCELLED": "annulé",
+                    "RESUME_AVAILABLE": "en attente de reprise"
+                }
+                status_label = status_labels.get(job_status, job_status)
 
-            with col3:
-                if st.button("🟢 Reprendre", use_container_width=True, type="primary"):
-                    # Reprendre le job existant
-                    send_resume_job(job_id)
-                    st.toast("🔄 Reprise du transfert lancée !", icon="🚀")
-                    st.session_state.resume_dialog_job = None
-                    st.session_state.resume_dialog_params = None
-                    st.rerun()
+                st.warning(f"""
+                ⚠️ **Un transfert précédent existe pour cette carte !**
+
+                - **Statut** : {status_label}
+                - **Progression** : {job_progress}%
+                - **Chemin** : `{job_path}`
+
+                Que voulez-vous faire ?
+                """)
+
+                col1, col2, col3 = st.columns(3)
+
+                with col1:
+                    if st.button("🔴 Annuler", use_container_width=True):
+                        st.session_state.resume_dialog_job = None
+                        st.session_state.resume_dialog_params = None
+                        st.rerun()
+
+                with col2:
+                    if st.button("🟠 Nouvelle copie", use_container_width=True):
+                        # Créer un nouveau job (l'ancien restera en erreur)
+                        send_create(params)
+                        st.toast("💾 Nouvelle copie lancée !", icon="🚀")
+                        st.session_state.resume_dialog_job = None
+                        st.session_state.resume_dialog_params = None
+                        st.rerun()
+
+                with col3:
+                    if st.button("🟢 Reprendre", use_container_width=True, type="primary"):
+                        # Reprendre le job existant
+                        send_resume_job(job_id)
+                        st.toast("🔄 Reprise du transfert lancée !", icon="🚀")
+                        st.session_state.resume_dialog_job = None
+                        st.session_state.resume_dialog_params = None
+                        st.rerun()
 
         # v10.17.4: Dialogue si carte DUPLICATE détectée
         if "duplicate_dialog_card" in st.session_state and st.session_state.duplicate_dialog_card:
@@ -2303,39 +2516,13 @@ def dashboard_fragment():
             if st.button("🔄 Dé-masquer tout", use_container_width=True, help="Rend visibles les tâches masquées (dev)"):
                 on_unarchive_click()
 
-        # v10.17: Panneau d'historique d'activité (avant l'inspecteur JSON)
-        with st.expander("📜 Historique d'activité"):
-            st.markdown("**Actions récentes du système**")
-
-            # Filtres
-            filter_col1, filter_col2 = st.columns(2)
-            with filter_col1:
-                days_filter = st.selectbox(
-                    "Période",
-                    options=[7, 14, 30],
-                    format_func=lambda x: f"{x} derniers jours",
-                    key="activity_days_filter"
-                )
-            with filter_col2:
-                limit_filter = st.selectbox(
-                    "Nombre d'entrées",
-                    options=[25, 50, 100],
-                    key="activity_limit_filter"
-                )
-
-            # Récupérer le log
-            activity_data = fetch_activity_log(limit=limit_filter, days=days_filter)
-            entries = activity_data.get("entries", [])
-
-            if entries:
-                st.caption(f"📊 {activity_data.get('filtered', 0)} entrées sur {activity_data.get('total', 0)} total")
-
-                # Afficher les entrées
-                for entry in entries:
-                    st.text(entry)
-
-            else:
-                st.info("Aucune activité enregistrée pour cette période.")
+        # v10.18: Centre de logs centralisés - DÉSACTIVÉ temporairement
+        # Cause des ralentissements Streamlit. Le backend (API) continue de collecter
+        # les logs dans unified_logs.json. À réactiver avec une UI plus légère.
+        # ---------------------------------------------------------------------------
+        # with st.expander("📋 Centre de logs", expanded=False):
+        #     ... (code désactivé, voir git history)
+        # ---------------------------------------------------------------------------
 
         with st.expander("🔍 Inspecteur JSON (Structuré)"):
             debug_view = prepare_human_debug_view(

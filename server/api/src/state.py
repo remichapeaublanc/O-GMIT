@@ -11,6 +11,13 @@ log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(level=log_level, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
+# v10.18: Import des timeouts configurables
+try:
+    from constants import CANCELLING_AUTO_TIMEOUT, CLEANUP_INACTIVE_AGENTS_TIMEOUT
+except ImportError:
+    CANCELLING_AUTO_TIMEOUT = 30
+    CLEANUP_INACTIVE_AGENTS_TIMEOUT = 3600
+
 # Import lazy du cache pour éviter import circulaire
 _progress_cache = None
 
@@ -152,17 +159,21 @@ def get_full_state() -> dict:
         return state
 
 
-def _timeout_cancelling_jobs(state: dict, timeout_seconds: int = 30):
+def _timeout_cancelling_jobs(state: dict, timeout_seconds: int = None):
     """
     v10.17.23: Passe automatiquement les jobs CANCELLING à CANCELLED
     si l'agent n'a pas répondu dans le délai imparti.
+
+    v10.18: Timeout configurable via constants.yaml
 
     Cela évite les jobs "zombies" quand l'agent PWA/macOS n'est plus connecté.
 
     Args:
         state: État actuel (modifié in-place si nécessaire)
-        timeout_seconds: Délai avant passage automatique à CANCELLED (défaut: 30s)
+        timeout_seconds: Délai avant passage automatique à CANCELLED (défaut: CANCELLING_AUTO_TIMEOUT)
     """
+    if timeout_seconds is None:
+        timeout_seconds = CANCELLING_AUTO_TIMEOUT
     now = time.time()
     changed = False
 
@@ -435,7 +446,8 @@ def find_failed_job_for_card(signature: str = None, anchor_hash: str = None) -> 
         return None
 
     # v10.17.1: Ajout de CANCELLED et RESUME_AVAILABLE pour permettre la reprise après annulation
-    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE"}
+    # v10.18.2: Ajout de REPAIR_AVAILABLE pour les jobs CORRUPTED avec carte réinsérée
+    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RESUME_AVAILABLE", "REPAIR_AVAILABLE"}
 
     logger.info(f"🔍 find_failed_job_for_card: signature={signature}, anchor_hash={anchor_hash}")
 
@@ -468,12 +480,14 @@ def find_failed_job_for_card(signature: str = None, anchor_hash: str = None) -> 
     return None
 
 
-def clean_inactive_agents(timeout_seconds: int = 3600) -> int:
+def clean_inactive_agents(timeout_seconds: int = None) -> int:
     """
     Supprime les agents inactifs du JSON (heartbeat timeout > timeout_seconds).
-    Par défaut: 3600s = 1 heure.
+    v10.18: Par défaut utilise CLEANUP_INACTIVE_AGENTS_TIMEOUT (1 heure).
     Retourne le nombre d'agents nettoyés.
     """
+    if timeout_seconds is None:
+        timeout_seconds = CLEANUP_INACTIVE_AGENTS_TIMEOUT
     count = 0
     now = time.time()
 
@@ -661,3 +675,62 @@ def _auto_archive_failed_duplicates(state: dict, current_job_id: str, signature:
 
     if archived_count > 0:
         logger.info(f"✅ {archived_count} job(s) échoué(s) auto-archivé(s) suite à réparation réussie")
+
+
+def handle_agent_disconnect(agent_id: str) -> dict:
+    """
+    v10.18: Gère la déconnexion propre d'un agent.
+
+    Appelé quand l'agent macOS s'arrête (Ctrl+C, SIGTERM, etc.).
+    Cette fonction:
+    1. Remet tous les jobs RESUME_AVAILABLE de cet agent en FAILED
+    2. Supprime les heartbeats de l'agent
+    3. Supprime les drives de l'agent
+
+    Args:
+        agent_id: ID de l'agent qui se déconnecte
+
+    Returns:
+        {
+            "jobs_reset": N,     # Nombre de jobs RESUME_AVAILABLE → FAILED
+            "agent_cleaned": bool # True si l'agent a été nettoyé
+        }
+    """
+    jobs_reset = 0
+    agent_cleaned = False
+
+    with STATE_LOCK:
+        state = _read_state()
+
+        # 1. Remettre les jobs RESUME_AVAILABLE en FAILED
+        for job in state.get("jobs", []):
+            if job.get("agent_id") != agent_id:
+                continue
+
+            if job.get("status") == "RESUME_AVAILABLE":
+                job["status"] = "FAILED"
+                job["error_message"] = "Agent déconnecté"
+                job["updated_at"] = time.time()
+                jobs_reset += 1
+                logger.info(f"🔄 Job {job.get('id')} remis en FAILED (agent déconnecté)")
+
+        # 2. Supprimer les heartbeats et drives de l'agent
+        if agent_id in state.get("heartbeats", {}):
+            del state["heartbeats"][agent_id]
+            agent_cleaned = True
+            logger.info(f"🧹 Heartbeat supprimé pour {agent_id}")
+
+        if agent_id in state.get("drives", {}):
+            del state["drives"][agent_id]
+            logger.info(f"🧹 Drives supprimés pour {agent_id}")
+
+        # Sauvegarder si des modifications ont été faites
+        if jobs_reset > 0 or agent_cleaned:
+            _save_state(state)
+
+    logger.info(f"🔌 Agent {agent_id} déconnecté: {jobs_reset} job(s) remis en FAILED")
+
+    return {
+        "jobs_reset": jobs_reset,
+        "agent_cleaned": agent_cleaned
+    }

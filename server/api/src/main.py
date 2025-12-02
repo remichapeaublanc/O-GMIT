@@ -23,6 +23,7 @@ from routes.admin import router as admin_router
 from routes.cards import router as cards_router
 from routes.activity import router as activity_router
 from routes.system import router as system_router
+from routes.logs import router as logs_router
 
 # Import du nettoyage upload (tâche de fond)
 from upload import cleanup_old_uploads
@@ -126,6 +127,7 @@ app.include_router(admin_router)
 app.include_router(cards_router)
 app.include_router(activity_router)
 app.include_router(system_router)
+app.include_router(logs_router)
 
 
 # --- TÂCHES DE FOND ---
@@ -151,5 +153,12 @@ try:
 except Exception as e:
     logger.warning(f"⚠️ Initialisation index SQLite: {e}")
 
-logger.info(f"🚀 O-GMIT API v10.17.9 démarrée")
+logger.info(f"🚀 O-GMIT API v10.18 démarrée")
 logger.info(f"📝 Logs fichier: {LOG_FILE}")
+
+# v10.18: Log centralisé au démarrage
+try:
+    from unified_logs import log_system
+    log_system("INFO", "API Server démarré (v10.18)", details={"log_file": LOG_FILE})
+except Exception as e:
+    logger.warning(f"⚠️ Unified logs non disponible: {e}")

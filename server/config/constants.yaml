@@ -51,20 +51,44 @@ state:
   progress_update_threshold: 5
 
 # -----------------------------------------------------------------------------
+# TIMEOUTS - Configuration des délais de détection (v10.18)
+# -----------------------------------------------------------------------------
+timeouts:
+  # Agent macOS - réseau local filaire (stable, rapide)
+  agent_macos:
+    # Délai avant de considérer l'agent déconnecté (secondes)
+    # L'agent envoie un heartbeat toutes les 1s, donc 10s = 10 heartbeats manqués
+    disconnection: 10
+
+  # Agent Web/PWA - WiFi/Internet (moins stable, plus lent)
+  agent_pwa:
+    # Délai avant de considérer la PWA déconnectée (secondes)
+    # Plus permissif car WiFi peut avoir des latences
+    disconnection: 20
+
+  # Jobs en cours d'annulation
+  cancelling:
+    # Délai avant auto-annulation si l'agent ne répond pas (secondes)
+    auto_cancel: 30
+
+  # Nettoyage des agents inactifs du JSON
+  cleanup:
+    # Délai avant suppression d'un agent inactif (secondes)
+    inactive_agents: 3600  # 1 heure
+
+# -----------------------------------------------------------------------------
 # POLLING - Fréquences de rafraîchissement
 # -----------------------------------------------------------------------------
 polling:
+  # Intervalle de polling agent macOS (secondes)
+  # Note: Aussi utilisé comme intervalle heartbeat
+  agent_interval: 1.0
+
   # Intervalle de polling PWA vers API (secondes)
-  pwa_interval: 1.5
+  pwa_interval: 2.0
 
   # Intervalle de refresh dashboard (secondes)
-  dashboard_interval: 2.5
-
-  # Intervalle de polling agent macOS (secondes)
-  agent_interval: 2.0
-
-  # Timeout de détection déconnexion PWA (secondes)
-  disconnection_timeout: 10
+  dashboard_interval: 3.0
 
 # -----------------------------------------------------------------------------
 # ETA - Paramètres de l'estimateur de temps restant (Agent)

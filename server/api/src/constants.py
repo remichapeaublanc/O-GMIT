@@ -87,7 +87,26 @@ PROGRESS_UPDATE_THRESHOLD = get_constant("state", "progress_update_threshold", 5
 PWA_POLLING_INTERVAL = get_constant("polling", "pwa_interval", 1.5)
 DASHBOARD_POLLING_INTERVAL = get_constant("polling", "dashboard_interval", 2.5)
 AGENT_POLLING_INTERVAL = get_constant("polling", "agent_interval", 2.0)
-DISCONNECTION_TIMEOUT = get_constant("polling", "disconnection_timeout", 10)
+
+# Timeouts (v10.18: configuration centralisée)
+# Agent macOS - réseau local filaire (stable)
+AGENT_MACOS_DISCONNECTION_TIMEOUT = get_constant("timeouts", "agent_macos", {}).get("disconnection", 20) \
+    if isinstance(get_constant("timeouts", "agent_macos", {}), dict) else 20
+
+# Agent PWA - WiFi/Internet (moins stable)
+AGENT_PWA_DISCONNECTION_TIMEOUT = get_constant("timeouts", "agent_pwa", {}).get("disconnection", 45) \
+    if isinstance(get_constant("timeouts", "agent_pwa", {}), dict) else 45
+
+# Auto-annulation des jobs CANCELLING sans réponse
+CANCELLING_AUTO_TIMEOUT = get_constant("timeouts", "cancelling", {}).get("auto_cancel", 30) \
+    if isinstance(get_constant("timeouts", "cancelling", {}), dict) else 30
+
+# Nettoyage des agents inactifs
+CLEANUP_INACTIVE_AGENTS_TIMEOUT = get_constant("timeouts", "cleanup", {}).get("inactive_agents", 3600) \
+    if isinstance(get_constant("timeouts", "cleanup", {}), dict) else 3600
+
+# Rétrocompatibilité avec l'ancien nom
+DISCONNECTION_TIMEOUT = AGENT_PWA_DISCONNECTION_TIMEOUT
 
 # ETA (pour info, utilisé principalement par l'agent)
 ETA_SMOOTHING_ALPHA = get_constant("eta", "smoothing_alpha", 0.05)

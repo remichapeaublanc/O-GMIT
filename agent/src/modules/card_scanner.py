@@ -44,6 +44,7 @@ class CardScanStatus(Enum):
     SCANNING = "SCANNING"           # Scan en cours
     AVAILABLE = "AVAILABLE"         # Nouvelle carte, prête pour transfert
     RESUME_AVAILABLE = "RESUME_AVAILABLE"  # Reprise possible (job FAILED existant)
+    REPAIR_AVAILABLE = "REPAIR_AVAILABLE"  # v10.18.2: Réparation possible (job CORRUPTED)
     DELTA_AVAILABLE = "DELTA_AVAILABLE"    # Nouveaux fichiers détectés
     DUPLICATE = "DUPLICATE"         # Doublon exact
     ERROR = "ERROR"                 # Erreur de scan
@@ -91,6 +92,12 @@ class CardScanResult:
         }
 
         if self.status == CardScanStatus.RESUME_AVAILABLE:
+            result["failed_job_id"] = self.failed_job_id
+            result["failed_job_path"] = self.failed_job_path
+            result["failed_job_progress"] = self.failed_job_progress
+
+        # v10.18.2: Même infos pour REPAIR_AVAILABLE (job CORRUPTED)
+        elif self.status == CardScanStatus.REPAIR_AVAILABLE:
             result["failed_job_id"] = self.failed_job_id
             result["failed_job_path"] = self.failed_job_path
             result["failed_job_progress"] = self.failed_job_progress
@@ -488,8 +495,17 @@ class CardScanner:
             scan_result.new_files = identify_result.get("new_files", [])
 
         elif status == "RESUMABLE":
-            scan_result.status = CardScanStatus.RESUME_AVAILABLE
             prev_card = identify_result.get("previous_card", {})
+            prev_job_status = prev_card.get("status", "FAILED")
+
+            # v10.18.2: Différencier CORRUPTED des autres statuts FAILED
+            if prev_job_status == "CORRUPTED":
+                scan_result.status = CardScanStatus.REPAIR_AVAILABLE
+                logger.info(f"🔧 Job CORRUPTED détecté: {prev_card.get('job_id')} → REPAIR_AVAILABLE")
+            else:
+                scan_result.status = CardScanStatus.RESUME_AVAILABLE
+                logger.info(f"🔄 Job FAILED détecté: {prev_card.get('job_id')} → RESUME_AVAILABLE")
+
             scan_result.failed_job_id = prev_card.get("job_id")
             scan_result.failed_job_path = identify_result.get("previous_path") or prev_card.get("final_path")
             scan_result.failed_job_progress = prev_card.get("progress", 0)
