@@ -145,8 +145,8 @@ async def poll_server(agent_id: str, available_drives: list):
                 continue
 
             # v10.15.4: Gérer les jobs PENDING normaux
-            # v10.17.10: PRESCAN_NEW = pré-scan validé, skip re-identification
-            if job_status in ["PENDING", "PRESCAN_NEW"]:
+            # v10.19.6: PRESCAN_NEW n'existe plus, le flag prescan_validated suffit
+            if job_status == "PENDING":
                 if job.get("drive_mountpoint") in drive_map:
                     logger.info(f"Nouvelle tache detectee : {job_id} (status: {job_status})")
                     claimed_job = await loop.run_in_executor(None, lambda: claim_job(job_id))

@@ -33,16 +33,18 @@ const statusConfig: Record<string, { label: string; color: string; pulse?: boole
   REVERIFY: { label: 'Re-vérification', color: 'bg-blue-500', pulse: true },
   REPAIR_NEEDED: { label: 'Réparation requise', color: 'bg-orange-700' },
 
-  // Statuts legacy (rétrocompatibilité - affichés comme leurs équivalents)
-  RESUME_AVAILABLE: { label: 'Échec (carte dispo)', color: 'bg-amber-500' },
-  REPAIR_AVAILABLE: { label: 'Corrompu (carte dispo)', color: 'bg-orange-600' },
-  DELTA: { label: 'En attente (delta)', color: 'bg-purple-500' },
-  DELTA_DETECTED: { label: '⚠️ État invalide', color: 'bg-gray-600' },
-  DUPLICATE_DETECTED: { label: '⚠️ État invalide', color: 'bg-gray-600' },
-  PRESCAN_NEW: { label: '⚠️ État invalide', color: 'bg-gray-600' },
-  RETRYING: { label: 'Reconnexion...', color: 'bg-yellow-400', pulse: true },
-  TRANSFER_COMPLETE: { label: 'Vérification', color: 'bg-blue-400', pulse: true },
-  BLOCKED: { label: '⚠️ Bloqué', color: 'bg-gray-600' },
+  // v10.19.6: Statuts legacy pour rétrocompatibilité temporaire
+  // Ces statuts ne devraient plus être créés par l'API/Agent après v10.19.6
+  // Affichés comme "Legacy" pour signaler qu'ils sont obsolètes
+  RESUME_AVAILABLE: { label: '⚠️ Legacy', color: 'bg-gray-600' },
+  REPAIR_AVAILABLE: { label: '⚠️ Legacy', color: 'bg-gray-600' },
+  DELTA: { label: '⚠️ Legacy', color: 'bg-gray-600' },
+  DELTA_DETECTED: { label: '⚠️ Legacy', color: 'bg-gray-600' },
+  DUPLICATE_DETECTED: { label: '⚠️ Legacy', color: 'bg-gray-600' },
+  PRESCAN_NEW: { label: '⚠️ Legacy', color: 'bg-gray-600' },
+  RETRYING: { label: '⚠️ Legacy', color: 'bg-gray-600' },
+  TRANSFER_COMPLETE: { label: '⚠️ Legacy', color: 'bg-gray-600' },
+  BLOCKED: { label: '⚠️ Legacy', color: 'bg-gray-600' },
 };
 
 export function StatusBadge({ status, className = '' }: StatusBadgeProps) {
