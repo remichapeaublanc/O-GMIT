@@ -114,7 +114,7 @@ Tâche existante pour cette signature ?
 │   │
 │   └── Dialog REPAIR proposé à l'utilisateur :
 │       ├── [Annuler] → Ferme le dialog, ne fait rien
-│       ├── [Réparer] → Lance workflow REVERIFY (re-vérification serveur)
+│       ├── [Réparer] → Envoie à l'agent une demande de réparation (rsync des fichiers corrompus)
 │       └── [Nouvelle copie] → Crée un nouveau job indépendant
 │
 ├── OUI, statut VERIFIED_OK/EJECTED (doublon exact)
@@ -139,15 +139,29 @@ Tâche existante pour cette signature ?
             └── Crée directement le job standard (pas de dialog)
 ```
 
-### 3.4 Workflow REVERIFY (cas CORRUPTED)
+### 3.4 Actions sur un job CORRUPTED
 
-Quand l'utilisateur clique "Réparer" sur un job CORRUPTED :
+Un job en statut `CORRUPTED` offre deux actions possibles à l'utilisateur :
 
-1. Serveur change le statut du job en `REVERIFY`
-2. Serveur re-vérifie les fichiers sur le NAS avec un manifest frais
-3. Si tous les fichiers sont OK → statut `VERIFIED_OK`
-4. Si des fichiers sont corrompus → statut `REPAIR_NEEDED` avec liste des fichiers
-5. L'utilisateur peut alors relancer une copie des fichiers manquants
+#### Action 1 : Re-vérifier (bouton sur la JobCard)
+
+L'utilisateur peut demander une **nouvelle vérification forcée** directement depuis la tâche (sans réinsérer la carte). Utile en cas de faux positif.
+
+1. Utilisateur clique [Re-vérifier] sur la JobCard
+2. Serveur change le statut en `REVERIFY`
+3. Serveur compare le quick manifest original avec les fichiers sur le NAS
+4. Si tous les fichiers sont OK → statut `VERIFIED_OK` (faux positif corrigé)
+5. Si des fichiers sont corrompus → statut reste `CORRUPTED` avec liste des fichiers
+
+#### Action 2 : Réparer (via zone d'import avec carte réinsérée)
+
+L'utilisateur réinsère la carte et choisit **Réparer** dans le dialog. Cela déclenche une réparation réelle.
+
+1. Utilisateur réinsère la carte → flag `source_card_available: true`
+2. Utilisateur clique [Réparer] dans le dialog de la zone d'import
+3. Serveur envoie à l'agent l'ordre de réparer (rsync des fichiers corrompus uniquement)
+4. Agent exécute rsync en mode réparation
+5. Serveur re-vérifie après transfert → `VERIFIED_OK` ou reste `CORRUPTED`
 
 ---
 
