@@ -1,6 +1,8 @@
-// Barre latérale avec statut système
+// Barre latérale avec statut système - v11.0.4 responsive mobile
+import { useState } from 'react';
 import type { SystemStats } from '../types/api';
-import { Activity, HardDrive, Users, Wifi, WifiOff, Monitor, Globe } from 'lucide-react';
+import { formatBytesRound, formatSpeedRound } from '../types/api';
+import { Activity, HardDrive, Users, Wifi, WifiOff, Monitor, Globe, Menu, X } from 'lucide-react';
 import { AdminPanel } from './AdminPanel';
 
 interface Agent {
@@ -36,6 +38,7 @@ export function Sidebar({
   heartbeats,
   pwaClients,
 }: SidebarProps) {
+  const [isOpen, setIsOpen] = useState(false);
   const now = Date.now() / 1000;
 
   // Filtrer les agents macOS actifs
@@ -50,7 +53,6 @@ export function Sidebar({
 
   // Formater le nom de l'agent
   const formatAgentName = (id: string) => {
-    // Enlever le suffixe aléatoire (ex: MacBook-Pro-Demo -> MacBook-Pro-Demo)
     return id.replace(/-[a-f0-9]{4}$/, '');
   };
 
@@ -59,15 +61,22 @@ export function Sidebar({
   const storageColor =
     storagePercent >= 90 ? 'text-red-400' : storagePercent >= 75 ? 'text-yellow-400' : 'text-emerald-400';
 
-  return (
-    <aside className="w-64 bg-ogmit-card border-r border-ogmit-border h-screen flex flex-col">
+  // Contenu de la sidebar
+  const sidebarContent = (
+    <>
       {/* Logo / Titre */}
-      <div className="p-4 border-b border-ogmit-border">
+      <div className="p-4 border-b border-ogmit-border flex items-center justify-between">
         <h1 className="text-xl font-bold text-ogmit-text flex items-center gap-2">
           <span className="text-2xl">📦</span>
           O-GMIT
         </h1>
-        <p className="text-xs text-ogmit-text-muted mt-1">Dashboard v2.0 (React)</p>
+        {/* Bouton fermer (mobile uniquement) */}
+        <button
+          onClick={() => setIsOpen(false)}
+          className="md:hidden p-1 rounded hover:bg-ogmit-border transition-colors"
+        >
+          <X className="w-5 h-5 text-ogmit-text-muted" />
+        </button>
       </div>
 
       {/* Statut connexion */}
@@ -106,7 +115,6 @@ export function Sidebar({
           </div>
         ) : (
           <div className="space-y-2">
-            {/* Agents macOS */}
             {activeAgents.map((agent) => (
               <div key={agent.id} className="flex items-center gap-2">
                 <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
@@ -116,7 +124,6 @@ export function Sidebar({
                 </span>
               </div>
             ))}
-            {/* Clients PWA (Agent Web) */}
             {activePwaClients.map(([id, client]) => (
               <div key={id} className="flex items-center gap-2">
                 <span className="w-2 h-2 bg-blue-500 rounded-full animate-pulse" />
@@ -146,7 +153,7 @@ export function Sidebar({
             <div className="flex justify-between">
               <span className="text-sm text-ogmit-text-muted">Débit total</span>
               <span className="text-sm text-emerald-400 font-medium">
-                {totalSpeed.toFixed(1)} Mo/s
+                {formatSpeedRound(totalSpeed * 1e6)}
               </span>
             </div>
           </div>
@@ -166,14 +173,13 @@ export function Sidebar({
           <div className="space-y-2">
             <div className="flex justify-between items-center">
               <span className={`text-lg font-bold ${storageColor}`}>
-                {storagePercent.toFixed(0)}%
+                {Math.round(storagePercent)}%
               </span>
               <span className="text-xs text-ogmit-text-muted">
-                {systemStats.storage.human_free} libres
+                {formatBytesRound(systemStats.storage.free_bytes)} libres
               </span>
             </div>
 
-            {/* Barre de stockage */}
             <div className="w-full bg-ogmit-border rounded-full h-2">
               <div
                 className={`h-2 rounded-full transition-all duration-500 ${
@@ -188,25 +194,38 @@ export function Sidebar({
             </div>
 
             <div className="text-xs text-ogmit-text-muted">
-              {systemStats.storage.human_used} / {systemStats.storage.human_total}
+              {formatBytesRound(systemStats.storage.used_bytes)} / {formatBytesRound(systemStats.storage.total_bytes)}
             </div>
           </div>
         ) : (
           <p className="text-sm text-ogmit-text-muted">Chargement...</p>
         )}
 
-        {/* Stats fichiers */}
-        {systemStats && (
-          <div className="mt-4 pt-4 border-t border-ogmit-border space-y-1">
+        {systemStats?.files && (
+          <div className="mt-4 pt-4 border-t border-ogmit-border space-y-1.5">
             <div className="flex justify-between text-xs">
               <span className="text-ogmit-text-muted">Fichiers indexés</span>
               <span className="text-ogmit-text">
-                {systemStats.files_indexed?.toLocaleString() ?? '-'}
+                {systemStats.files.total_files?.toLocaleString() ?? '-'}
               </span>
             </div>
             <div className="flex justify-between text-xs">
-              <span className="text-ogmit-text-muted">Terminés aujourd'hui</span>
-              <span className="text-ogmit-text">{systemStats.completed_today ?? 0}</span>
+              <span className="text-ogmit-text-muted">Données totales</span>
+              <span className="text-ogmit-text">
+                {formatBytesRound(systemStats.files.total_size)}
+              </span>
+            </div>
+            <div className="flex justify-between text-xs pt-1 border-t border-ogmit-border/50">
+              <span className="text-ogmit-text-muted">Aujourd'hui</span>
+              <span className="text-emerald-400">
+                {systemStats.files.today_files?.toLocaleString() ?? '0'} fichiers
+              </span>
+            </div>
+            <div className="flex justify-between text-xs">
+              <span className="text-ogmit-text-muted">Données aujourd'hui</span>
+              <span className="text-emerald-400">
+                {formatBytesRound(systemStats.files.today_size)}
+              </span>
             </div>
           </div>
         )}
@@ -218,9 +237,43 @@ export function Sidebar({
       {/* Footer */}
       <div className="p-4 border-t border-ogmit-border">
         <p className="text-xs text-ogmit-text-muted text-center">
-          Prototype React • Polling 2s
+          Dashboard React v11.0.4
         </p>
       </div>
-    </aside>
+    </>
+  );
+
+  return (
+    <>
+      {/* Bouton hamburger (mobile uniquement) */}
+      <button
+        onClick={() => setIsOpen(true)}
+        className="md:hidden fixed top-4 left-4 z-50 p-2 bg-ogmit-card border border-ogmit-border rounded-lg shadow-lg"
+      >
+        <Menu className="w-6 h-6 text-ogmit-text" />
+      </button>
+
+      {/* Overlay (mobile) */}
+      {isOpen && (
+        <div
+          className="md:hidden fixed inset-0 bg-black/50 z-40"
+          onClick={() => setIsOpen(false)}
+        />
+      )}
+
+      {/* Sidebar Desktop - toujours visible */}
+      <aside className="hidden md:flex w-64 bg-ogmit-card border-r border-ogmit-border h-screen flex-col">
+        {sidebarContent}
+      </aside>
+
+      {/* Sidebar Mobile - slide depuis la gauche */}
+      <aside
+        className={`md:hidden fixed inset-y-0 left-0 z-50 w-72 bg-ogmit-card border-r border-ogmit-border flex flex-col transform transition-transform duration-300 ease-in-out ${
+          isOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        {sidebarContent}
+      </aside>
+    </>
   );
 }

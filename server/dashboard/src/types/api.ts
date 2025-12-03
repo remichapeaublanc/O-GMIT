@@ -112,9 +112,14 @@ export interface SystemStats {
     human_used: string;
     human_free: string;
   };
-  files_indexed: number;
-  active_jobs: number;
-  completed_today: number;
+  files: {
+    total_files: number;
+    total_size: number;
+    total_size_human: string;
+    today_files: number;
+    today_size: number;
+    today_size_human: string;
+  };
 }
 
 export interface ConfigLists {
@@ -196,12 +201,46 @@ export const isPendingStatus = (status: JobStatus): boolean =>
 export const isPausedStatus = (status: JobStatus): boolean =>
   status === 'PAUSED';
 
+/**
+ * Formate une taille en octets avec 1 décimale (pour les détails/tâches)
+ */
 export const formatBytes = (bytes: number): string => {
   if (bytes >= 1e12) return `${(bytes / 1e12).toFixed(1)} To`;
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} Go`;
   if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} Mo`;
   if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(1)} Ko`;
   return `${bytes} o`;
+};
+
+/**
+ * Formate une taille en octets arrondie (pour la sidebar)
+ */
+export const formatBytesRound = (bytes: number): string => {
+  if (bytes >= 1e12) return `${Math.round(bytes / 1e12)} To`;
+  if (bytes >= 1e9) return `${Math.round(bytes / 1e9)} Go`;
+  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} Mo`;
+  if (bytes >= 1e3) return `${Math.round(bytes / 1e3)} Ko`;
+  return `${bytes} o`;
+};
+
+/**
+ * Formate une vitesse en octets/s avec 1 décimale
+ */
+export const formatSpeed = (bytesPerSec: number): string => {
+  if (bytesPerSec >= 1e9) return `${(bytesPerSec / 1e9).toFixed(1)} Go/s`;
+  if (bytesPerSec >= 1e6) return `${(bytesPerSec / 1e6).toFixed(1)} Mo/s`;
+  if (bytesPerSec >= 1e3) return `${(bytesPerSec / 1e3).toFixed(1)} Ko/s`;
+  return `${bytesPerSec} o/s`;
+};
+
+/**
+ * Formate une vitesse en octets/s arrondie (pour la sidebar)
+ */
+export const formatSpeedRound = (bytesPerSec: number): string => {
+  if (bytesPerSec >= 1e9) return `${Math.round(bytesPerSec / 1e9)} Go/s`;
+  if (bytesPerSec >= 1e6) return `${Math.round(bytesPerSec / 1e6)} Mo/s`;
+  if (bytesPerSec >= 1e3) return `${Math.round(bytesPerSec / 1e3)} Ko/s`;
+  return `${bytesPerSec} o/s`;
 };
 
 export const formatDate = (timestamp: number): string => {
