@@ -1,7 +1,8 @@
 """
-Routes State - O-GMIT API v11.0.10
+Routes State - O-GMIT API v11.1
 Endpoint principal pour récupérer l'état complet du système
 
+v11.1: Sessions PWA avec token_name et role
 v11.0.10: Tracking des sessions dashboard (qui utilise l'interface)
 v10.19: Ajout du scan périodique des transferts (transferred_files/size)
 v10.18: Ajout _sync_agent_jobs_status() pour détecter déconnexion agent macOS
@@ -16,7 +17,7 @@ from typing import Dict
 from fastapi import APIRouter, Depends, Header
 
 from auth import verify_token
-from state import get_full_state, register_dashboard_session, get_active_dashboard_sessions
+from state import get_full_state, register_dashboard_session, get_active_dashboard_sessions, get_active_pwa_sessions
 from upload import get_active_pwa_clients, _load_uploads_state
 from progress_cache import get_heartbeat_info, enrich_jobs_with_cache
 from constants import AGENT_MACOS_DISCONNECTION_TIMEOUT, AGENT_PWA_DISCONNECTION_TIMEOUT
@@ -48,11 +49,14 @@ def get_state(
             role=token_info.get("role", "guest")
         )
 
-    # Ajouter les clients PWA actifs
+    # Ajouter les clients PWA actifs (uploads en cours)
     state["pwa_clients"] = get_active_pwa_clients()
 
     # v11.0.10: Ajouter les sessions dashboard actives
     state["dashboard_sessions"] = get_active_dashboard_sessions()
+
+    # v11.1: Ajouter les sessions PWA actives (agents web connectés)
+    state["pwa_sessions"] = get_active_pwa_sessions()
 
     # v10.18: Synchroniser l'état des jobs Agent macOS (déconnexion)
     _sync_agent_jobs_status(state)

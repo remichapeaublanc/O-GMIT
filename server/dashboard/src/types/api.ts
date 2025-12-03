@@ -103,12 +103,28 @@ export interface DashboardSession {
   last_seen_ago: number;
 }
 
+// v11.1: Client PWA actif avec son token_name et role (uploads en cours)
+export interface PwaClientInfo {
+  name: string;
+  role: string;
+  last_seen: number;
+}
+
+// v11.1: Session PWA active (agent web connecté via heartbeat)
+export interface PwaSession {
+  session_id: string;
+  token_name: string;
+  role: string;
+  last_seen_ago: number;
+}
+
 export interface ApiState {
   jobs: Job[];
   drives: Record<string, Drive[]>;
   heartbeats: Record<string, number>;
-  pwa_clients: Record<string, { name: string; last_seen: number }>;
+  pwa_clients: Record<string, PwaClientInfo>;
   dashboard_sessions?: DashboardSession[];
+  pwa_sessions?: PwaSession[];
 }
 
 export interface SystemStats {

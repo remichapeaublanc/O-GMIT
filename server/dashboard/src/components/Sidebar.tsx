@@ -1,19 +1,14 @@
-// Barre latérale avec statut système - v11.0.10 sessions dashboard
+// Barre latérale avec statut système - v11.1 sessions PWA avec heartbeat
 import { useState } from 'react';
-import type { SystemStats, DashboardSession } from '../types/api';
+import type { SystemStats, DashboardSession, PwaSession } from '../types/api';
 import { formatBytesRound, formatSpeedRound } from '../types/api';
 import { getSessionId } from '../services/api';
-import { Activity, HardDrive, Users, Wifi, WifiOff, Monitor, Globe, Menu, X, LayoutDashboard } from 'lucide-react';
+import { Activity, HardDrive, Users, Wifi, WifiOff, Monitor, Menu, X, LayoutDashboard, Globe } from 'lucide-react';
 import { AdminPanel } from './AdminPanel';
 
 interface Agent {
   id: string;
   lastHeartbeat: number;
-}
-
-interface PwaClient {
-  name: string;
-  last_seen: number;
 }
 
 interface SidebarProps {
@@ -23,7 +18,7 @@ interface SidebarProps {
   totalSpeed: number;
   isConnected: boolean;
   heartbeats: Record<string, number>;
-  pwaClients: Record<string, PwaClient>;
+  pwaSessions?: PwaSession[];
   dashboardSessions?: DashboardSession[];
 }
 
@@ -36,7 +31,7 @@ export function Sidebar({
   totalSpeed,
   isConnected,
   heartbeats,
-  pwaClients,
+  pwaSessions = [],
   dashboardSessions = [],
 }: SidebarProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -48,10 +43,7 @@ export function Sidebar({
     (a) => now - a.lastHeartbeat < AGENT_TIMEOUT
   );
 
-  // Filtrer les clients PWA actifs
-  const activePwaClients = Object.entries(pwaClients).filter(
-    ([, client]) => now - client.last_seen < AGENT_TIMEOUT
-  );
+  // pwaSessions: agents web connectés via heartbeat (remplace pwaClients)
 
   // Formater le nom de l'agent
   const formatAgentName = (id: string) => {
@@ -137,16 +129,17 @@ export function Sidebar({
       <div className="p-4 border-b border-ogmit-border">
         <h2 className="text-sm font-semibold text-ogmit-text-muted uppercase tracking-wide mb-3 flex items-center gap-2">
           <Users className="w-4 h-4" />
-          Agents ({activeAgents.length + activePwaClients.length})
+          Agents ({activeAgents.length + pwaSessions.length})
         </h2>
 
-        {activeAgents.length === 0 && activePwaClients.length === 0 ? (
+        {activeAgents.length === 0 && pwaSessions.length === 0 ? (
           <div className="flex items-center gap-2 text-red-400">
             <span className="w-2 h-2 bg-red-500 rounded-full" />
             <span className="text-sm">Aucun agent connecté</span>
           </div>
         ) : (
           <div className="space-y-2">
+            {/* Agents macOS */}
             {activeAgents.map((agent) => (
               <div key={agent.id} className="flex items-center gap-2">
                 <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
@@ -156,12 +149,16 @@ export function Sidebar({
                 </span>
               </div>
             ))}
-            {activePwaClients.map(([id, client]) => (
-              <div key={id} className="flex items-center gap-2">
+            {/* Agents Web (PWA) via heartbeat */}
+            {pwaSessions.map((session) => (
+              <div key={session.session_id} className="flex items-center gap-2">
                 <span className="w-2 h-2 bg-blue-500 rounded-full animate-pulse" />
                 <Globe className="w-3 h-3 text-blue-400" />
                 <span className="text-sm text-ogmit-text truncate">
-                  {client.name || 'Agent Web'}
+                  {session.token_name}
+                </span>
+                <span className="text-xs text-ogmit-text-muted">
+                  ({session.role})
                 </span>
               </div>
             ))}
@@ -275,7 +272,7 @@ export function Sidebar({
       {/* Footer */}
       <div className="p-4 border-t border-ogmit-border">
         <p className="text-xs text-ogmit-text-muted text-center">
-          Dashboard React v11.0.4
+          Dashboard React v11.1
         </p>
       </div>
     </>

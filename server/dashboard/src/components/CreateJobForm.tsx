@@ -4,7 +4,8 @@ import type { Job, Drive, ConfigLists, AvailableCard } from '../types/api';
 import { createJob, fetchConfigWithProjects, fetchAvailableCards, addOfficialEntry } from '../services/api';
 import { useToast } from '../contexts/ToastContext';
 import {
-  HardDrive,
+  Monitor,
+  Disc,
   Calendar,
   User,
   Camera,
@@ -293,7 +294,7 @@ export function CreateJobForm({
         onClick={() => setExpanded(!expanded)}
       >
         <div className="flex items-center gap-2">
-          <HardDrive className="w-5 h-5 text-ogmit-accent" />
+          <Monitor className="w-5 h-5 text-ogmit-accent" />
           <span className="font-medium text-ogmit-text">Agent macOS (classique)</span>
           {availableDrives.length > 0 && (
             <span className="text-xs bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded-full">
@@ -313,7 +314,7 @@ export function CreateJobForm({
               {/* Source */}
               <div>
                 <label className="flex items-center gap-2 text-sm text-ogmit-text-muted mb-1.5">
-                  <HardDrive className="w-4 h-4" />
+                  <Disc className="w-4 h-4" />
                   Sources disponibles
                 </label>
                 <select

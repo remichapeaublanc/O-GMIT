@@ -46,6 +46,11 @@ STATE_LOCK = threading.RLock()
 _dashboard_sessions: Dict[str, Dict[str, Any]] = {}
 DASHBOARD_SESSION_TIMEOUT = 15  # secondes avant de considérer une session inactive
 
+# v11.1: Tracking des sessions PWA actives (agents web connectés)
+# Structure: {session_id: {"token_name": str, "role": str, "last_seen": float, "user_agent": str}}
+_pwa_sessions: Dict[str, Dict[str, Any]] = {}
+PWA_SESSION_TIMEOUT = 30  # secondes (PWA envoie heartbeat toutes les 10s)
+
 _HAS_DONE_BOOT_BACKUP = False
 
 
@@ -904,6 +909,55 @@ def get_active_dashboard_sessions() -> List[Dict[str, Any]]:
     # Retourner les sessions actives avec temps relatif
     active = []
     for session_id, data in _dashboard_sessions.items():
+        age = now - data["last_seen"]
+        active.append({
+            "session_id": session_id[:8],  # Masquer partiellement l'ID
+            "token_name": data["token_name"],
+            "role": data["role"],
+            "last_seen_ago": round(age, 1)
+        })
+
+    # Trier par dernière activité (plus récent en premier)
+    active.sort(key=lambda x: x["last_seen_ago"])
+
+    return active
+
+
+# =============================================================================
+# SESSIONS PWA (v11.1)
+# =============================================================================
+
+def register_pwa_session(session_id: str, token_name: str, role: str, user_agent: str = "") -> None:
+    """
+    Enregistre ou met à jour une session PWA (agent web).
+    Appelé à chaque heartbeat depuis la PWA.
+    """
+    global _pwa_sessions
+    _pwa_sessions[session_id] = {
+        "token_name": token_name,
+        "role": role,
+        "user_agent": user_agent,
+        "last_seen": time.time()
+    }
+
+
+def get_active_pwa_sessions() -> List[Dict[str, Any]]:
+    """
+    Retourne la liste des sessions PWA actives.
+    Nettoie automatiquement les sessions expirées.
+    """
+    global _pwa_sessions
+    now = time.time()
+
+    # Nettoyer les sessions expirées
+    expired = [sid for sid, data in _pwa_sessions.items()
+               if now - data["last_seen"] > PWA_SESSION_TIMEOUT]
+    for sid in expired:
+        del _pwa_sessions[sid]
+
+    # Retourner les sessions actives avec temps relatif
+    active = []
+    for session_id, data in _pwa_sessions.items():
         age = now - data["last_seen"]
         active.append({
             "session_id": session_id[:8],  # Masquer partiellement l'ID

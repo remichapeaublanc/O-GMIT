@@ -1,6 +1,6 @@
 # O-GMIT - Guide Claude Code
 
-**Version actuelle:** v11.0.0
+**Version actuelle:** v11.1.0
 **Date de mise à jour:** 2025-12-03
 
 ---
@@ -459,7 +459,8 @@ python3 src/main.py
 
 | Date | Version | Changements majeurs |
 |------|---------|---------------------|
-| 2025-12-03 | **v11.0.0** | Suppression Streamlit, React devient le dashboard principal, restructuration complète |
+| 2025-12-03 | **v11.1.0** | Heartbeat PWA (agents web visibles même sans transfert), Historique repliable avec conservation filtres, cohérence icônes (Globe/Monitor/Disc) |
+| 2025-12-03 | v11.0.0 | Suppression Streamlit, React devient le dashboard principal, restructuration complète |
 | 2025-12-02 | v10.19.7 | Calcul final_path côté serveur, correction bugs dashboard |
 | 2025-12-02 | v10.18.2 | Workflow REVERIFY, statut REPAIR_AVAILABLE |
 | 2025-12-01 | v10.17.12 | Harmonisation agents, algorithme ETA |

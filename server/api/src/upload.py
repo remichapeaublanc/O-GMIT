@@ -245,6 +245,7 @@ def init_upload(
     client_id: str,
     files_manifest: List[Dict[str, Any]],
     token_name: str = "Anonyme",
+    token_role: str = "team",
     device_id: str = None,
     local_ip: str = None,
     session_id: str = None
@@ -263,6 +264,7 @@ def init_upload(
         files_manifest: Liste des fichiers avec leurs métadonnées
             [{"path": "relative/path.mov", "size": 12345, "xxhash64": "abc123"}, ...]
         token_name: Nom de l'utilisateur (depuis token API) pour affichage dashboard
+        token_role: v11.1 - Role de l'utilisateur (team, admin, etc.)
         device_id: v10.14 - Fingerprint du device pour identification/blocage
         local_ip: v10.14 - IP locale du device pour identification/blocage
         session_id: v10.14 - ID de session navigateur
@@ -328,6 +330,7 @@ def init_upload(
         "total_size": total_size,
         "client_id": client_id,
         "token_name": token_name,  # v10.9 - Nom utilisateur pour affichage dashboard
+        "token_role": token_role,  # v11.1 - Role utilisateur pour sessions actives
         # v10.14 - Identification device pour traçabilité et blocage
         "device_id": device_id,
         "local_ip": local_ip,
@@ -1209,11 +1212,13 @@ def get_active_pwa_clients(timeout_seconds: int = 120) -> Dict[str, Dict[str, An
     """
     Retourne les clients PWA actifs (avec upload récent).
 
+    v11.1: Ajout du role pour cohérence avec dashboard_sessions.
+
     Args:
         timeout_seconds: Délai d'inactivité avant de considérer un client inactif
 
     Returns:
-        Dict {client_id: {"last_seen": timestamp, "name": token_name}}
+        Dict {client_id: {"last_seen": timestamp, "name": token_name, "role": token_role}}
     """
     now = time.time()
     active_clients = {}
@@ -1234,11 +1239,13 @@ def get_active_pwa_clients(timeout_seconds: int = 120) -> Dict[str, Dict[str, An
             if age < timeout_seconds:
                 client_id = upload_info.get("client_id", "unknown")
                 token_name = upload_info.get("token_name", "Anonyme")
+                token_role = upload_info.get("token_role", "team")
                 # Garder le timestamp le plus récent par client
                 if client_id not in active_clients or last_activity > active_clients[client_id]["last_seen"]:
                     active_clients[client_id] = {
                         "last_seen": last_activity,
-                        "name": token_name
+                        "name": token_name,
+                        "role": token_role
                     }
 
     return active_clients

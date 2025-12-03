@@ -76,7 +76,8 @@ def pwa_upload_init(req: UploadInitRequest, token_info: Dict = Depends(verify_to
             total_size=req.total_size,
             client_id=req.client_id,
             files_manifest=[f.dict() for f in req.files_manifest],
-            token_name=token_info.get('name', 'Anonyme')
+            token_name=token_info.get('name', 'Anonyme'),
+            token_role=token_info.get('role', 'team')
         )
 
         # v10.18: Log centralisé

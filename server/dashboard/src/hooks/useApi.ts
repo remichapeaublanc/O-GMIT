@@ -1,15 +1,10 @@
-// Hook personnalisé pour la gestion de l'état API avec polling
+// Hook personnalisé pour la gestion de l'état API avec polling - v11.1
 import { useState, useEffect, useCallback, useRef } from 'react';
-import type { ApiState, Job, SystemStats, Drive, DashboardSession } from '../types/api';
+import type { ApiState, Job, SystemStats, Drive, DashboardSession, PwaClientInfo, PwaSession } from '../types/api';
 import { fetchState, fetchSystemStats } from '../services/api';
 
 const POLL_INTERVAL = 2000; // 2 secondes (plus réactif que Streamlit)
 const STATS_POLL_INTERVAL = 30000; // 30 secondes pour les stats
-
-interface PwaClient {
-  name: string;
-  last_seen: number;
-}
 
 interface UseApiReturn {
   // État
@@ -17,7 +12,8 @@ interface UseApiReturn {
   agents: { id: string; lastHeartbeat: number }[];
   drives: Record<string, Drive[]>;
   heartbeats: Record<string, number>;
-  pwaClients: Record<string, PwaClient>;
+  pwaClients: Record<string, PwaClientInfo>;
+  pwaSessions: PwaSession[];
   dashboardSessions: DashboardSession[];
   isLoading: boolean;
   error: string | null;
@@ -108,10 +104,11 @@ export function useApi(): UseApiReturn {
   // Retourner tous les jobs (le filtrage se fait dans JobsList)
   const jobs = state?.jobs ?? [];
 
-  // Drives, heartbeats, pwa_clients et dashboard_sessions bruts
+  // Drives, heartbeats, pwa_clients, pwa_sessions et dashboard_sessions bruts
   const drives = state?.drives ?? {};
   const heartbeats = state?.heartbeats ?? {};
   const pwaClients = state?.pwa_clients ?? {};
+  const pwaSessions = state?.pwa_sessions ?? [];
   const dashboardSessions = state?.dashboard_sessions ?? [];
 
   return {
@@ -120,6 +117,7 @@ export function useApi(): UseApiReturn {
     drives,
     heartbeats,
     pwaClients,
+    pwaSessions,
     dashboardSessions,
     isLoading,
     error,

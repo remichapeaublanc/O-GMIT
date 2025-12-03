@@ -1,5 +1,5 @@
         // O-GMIT PWA Uploader - Client JavaScript
-        // Version 11.0.0 - Major restructuration projet (suppression Streamlit)
+        // Version 11.1 - Heartbeat pour tracking sessions PWA actives
         // ============================================================
 
         // Configuration
@@ -23,6 +23,11 @@
 
         // PWA-M01: Configuration detection doublons
         const DUPLICATE_HISTORY_DAYS = 30; // Garder historique 30 jours pour detection doublons
+
+        // v11.1: Heartbeat pour tracking sessions PWA
+        const PWA_HEARTBEAT_INTERVAL = 10000; // 10 secondes
+        const PWA_SESSION_ID = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+        let pwaHeartbeatInterval = null;
 
         // ============================================================
         // v10.16: FETCH AVEC RETRY ROBUSTE
@@ -737,6 +742,9 @@
                 const data = await response.json();
                 console.log('Server version:', data.version);
 
+                // v11.1: Démarrer le heartbeat PWA après connexion réussie
+                startPwaHeartbeat();
+
                 // Sauvegarder la config
                 saveConfig();
 
@@ -924,6 +932,12 @@
 
             // Mettre a jour les contraintes de date
             updateDateConstraints();
+
+            // v11.1: Démarrer le heartbeat si token présent et serveur détecté
+            if (savedConfig.apiToken && config.serverUrl) {
+                config.apiToken = savedConfig.apiToken;
+                startPwaHeartbeat();
+            }
         });
 
         async function handleFiles(fileList) {
@@ -2465,6 +2479,66 @@
             session_id: null
         };
 
+        // ============================================================
+        // v11.1: HEARTBEAT PWA - Signaler présence au serveur
+        // ============================================================
+
+        /**
+         * Envoie un heartbeat au serveur pour signaler que l'agent web est connecté.
+         * Appelé toutes les 10 secondes quand l'utilisateur est authentifié.
+         */
+        async function sendPwaHeartbeat() {
+            if (!config.apiToken || !config.serverUrl) {
+                return; // Pas encore authentifié
+            }
+
+            try {
+                const response = await fetch(`${config.serverUrl}/api/pwa/heartbeat`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-API-Token': config.apiToken,
+                        'X-PWA-Session': PWA_SESSION_ID
+                    }
+                });
+
+                if (!response.ok) {
+                    console.warn('PWA heartbeat failed:', response.status);
+                }
+            } catch (error) {
+                // Silencieux - le heartbeat n'est pas critique
+                console.debug('PWA heartbeat error:', error.message);
+            }
+        }
+
+        /**
+         * Démarre le heartbeat périodique.
+         * Appelé après authentification réussie.
+         */
+        function startPwaHeartbeat() {
+            // Arrêter le précédent si existant
+            stopPwaHeartbeat();
+
+            // Envoyer immédiatement puis toutes les 10 secondes
+            sendPwaHeartbeat();
+            pwaHeartbeatInterval = setInterval(sendPwaHeartbeat, PWA_HEARTBEAT_INTERVAL);
+            console.log('🔄 PWA heartbeat started (session:', PWA_SESSION_ID.slice(0, 8) + '...)');
+        }
+
+        /**
+         * Arrête le heartbeat périodique.
+         */
+        function stopPwaHeartbeat() {
+            if (pwaHeartbeatInterval) {
+                clearInterval(pwaHeartbeatInterval);
+                pwaHeartbeatInterval = null;
+            }
+        }
+
+        // ============================================================
+        // v10.14: IDENTIFICATION DEVICE
+        // ============================================================
+
         async function initDeviceInfo() {
             // Session ID persistant dans localStorage
             deviceInfo.session_id = getOrCreateSessionId();
@@ -2986,4 +3060,4 @@
             }, { once: true });
         }
 
-        console.log('O-GMIT PWA Uploader v10.17.12 initialized');
+        console.log('O-GMIT PWA Uploader v11.1 initialized');

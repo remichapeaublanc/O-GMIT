@@ -34,7 +34,7 @@ function Dashboard({ userName, userRole, onLogout }: {
   onLogout: () => void;
 }) {
   // Hook API - ne s'exécute que quand le Dashboard est monté (donc authentifié)
-  const { jobs, agents, drives, heartbeats, pwaClients, dashboardSessions, isLoading, error, systemStats, refresh } = useApi();
+  const { jobs, agents, drives, heartbeats, pwaSessions, dashboardSessions, isLoading, error, systemStats, refresh } = useApi();
 
   // État des dialogs
   const [resumeDialog, setResumeDialog] = useState<{ job: Job; params: CreateJobParams } | null>(null);
@@ -74,7 +74,7 @@ function Dashboard({ userName, userRole, onLogout }: {
         totalSpeed={totalSpeed}
         isConnected={!error}
         heartbeats={heartbeats}
-        pwaClients={pwaClients}
+        pwaSessions={pwaSessions}
         dashboardSessions={dashboardSessions}
       />
 

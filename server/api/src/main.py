@@ -1,7 +1,8 @@
 """
-O-GMIT Orchestrator API v10.17.9
+O-GMIT Orchestrator API v11.1
 Point d'entrée principal - Architecture modulaire avec routes séparées
 
+v11.1: Heartbeat PWA pour tracking sessions agents web
 v10.17.9: Fix encodage Unicode NFC/NFD (faux CORRUPTED sur fichiers avec accents)
 v10.17.8: Ajout logging fichier (RotatingFileHandler)
 """
@@ -24,6 +25,7 @@ from routes.cards import router as cards_router
 from routes.activity import router as activity_router
 from routes.system import router as system_router
 from routes.logs import router as logs_router
+from routes.pwa import router as pwa_router
 
 # Import du nettoyage upload (tâche de fond)
 from upload import cleanup_old_uploads
@@ -105,6 +107,8 @@ app.add_middleware(
         "X-Chunk-Index",
         "X-Total-Chunks",
         "X-Chunk-Hash",
+        "X-PWA-Session",
+        "X-Dashboard-Session",
         "Authorization"
     ],
     expose_headers=[
@@ -128,6 +132,7 @@ app.include_router(cards_router)
 app.include_router(activity_router)
 app.include_router(system_router)
 app.include_router(logs_router)
+app.include_router(pwa_router)
 
 
 # --- TÂCHES DE FOND ---
