@@ -280,3 +280,169 @@ def pwa_resume_upload(upload_id: str, token_info: Dict = Depends(verify_token)):
         raise HTTPException(status_code=410, detail=result.get("message", "Upload expiré"))
 
     return result
+
+
+# ============================================================
+# ENDPOINTS REPAIR PWA (v11.1.2)
+# ============================================================
+
+class RepairInitRequest(BaseModel):
+    """Requête pour initialiser un repair ciblé."""
+    files_manifest: list  # Liste des fichiers à réparer [{path, size, xxhash64}, ...]
+
+
+@router.get("/{upload_id}/corrupted-files")
+def pwa_get_corrupted_files(upload_id: str, token_info: Dict = Depends(verify_token)):
+    """
+    v11.1.2: Récupère la liste des fichiers corrompus pour un upload/job.
+
+    Retourne la liste des fichiers à réparer depuis le job associé.
+    Utilisé par la PWA pour savoir quels fichiers re-uploader.
+    """
+    from state import get_job
+    from upload import get_upload_status
+
+    # Récupérer l'upload pour trouver le job_id
+    upload_status = get_upload_status(upload_id)
+
+    if upload_status["status"] == "not_found":
+        raise HTTPException(status_code=404, detail=f"Upload {upload_id} introuvable")
+
+    job_id = upload_status.get("job_id")
+    if not job_id:
+        raise HTTPException(status_code=400, detail="Upload sans job associé")
+
+    # Récupérer le job
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Job {job_id} introuvable")
+
+    # Vérifier que le job est dans un état réparable
+    status = job.get("status", "")
+    if status not in ["CORRUPTED", "REPAIR_NEEDED", "REPAIR_AVAILABLE"]:
+        return {
+            "status": "not_repairable",
+            "job_status": status,
+            "message": f"Le job n'est pas dans un état réparable (statut: {status})",
+            "corrupted_files": []
+        }
+
+    # Récupérer les fichiers corrompus
+    corrupted_files = job.get("corrupted_files", [])
+
+    logger.info(f"🔧 [REPAIR] PWA récupère {len(corrupted_files)} fichiers corrompus pour {upload_id}")
+
+    return {
+        "status": "repairable",
+        "job_id": job_id,
+        "job_status": status,
+        "corrupted_files": corrupted_files,
+        "corrupted_count": len(corrupted_files),
+        "total_files": job.get("total_files", 0),
+        "final_path": job.get("final_path") or job.get("destination_path")
+    }
+
+
+@router.post("/{upload_id}/repair")
+def pwa_init_repair(
+    upload_id: str,
+    req: RepairInitRequest,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    v11.1.2: Initialise un repair ciblé pour les fichiers corrompus.
+
+    1. Vérifie que le job est réparable (CORRUPTED, REPAIR_NEEDED)
+    2. Reset les fichiers corrompus dans completed_files
+    3. Met à jour le statut du job en RUNNING
+    4. Retourne les infos pour que la PWA puisse uploader uniquement les corrompus
+
+    La PWA doit ensuite:
+    - Uploader les chunks des fichiers corrompus via /chunk
+    - Finaliser chaque fichier via /complete-file
+    - Appeler /complete quand tous les fichiers sont réparés
+    """
+    from state import get_job, update_job_status
+    from upload import get_upload_status, _load_uploads_state, _save_uploads_state, _uploads_lock
+
+    # Récupérer l'upload
+    upload_status = get_upload_status(upload_id)
+
+    if upload_status["status"] == "not_found":
+        raise HTTPException(status_code=404, detail=f"Upload {upload_id} introuvable")
+
+    job_id = upload_status.get("job_id")
+    if not job_id:
+        raise HTTPException(status_code=400, detail="Upload sans job associé")
+
+    # Récupérer le job
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Job {job_id} introuvable")
+
+    # Vérifier que le job est réparable
+    status = job.get("status", "")
+    if status not in ["CORRUPTED", "REPAIR_NEEDED", "REPAIR_AVAILABLE"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Job non réparable (statut: {status}). Statuts autorisés: CORRUPTED, REPAIR_NEEDED, REPAIR_AVAILABLE"
+        )
+
+    # Extraire les paths des fichiers à réparer
+    repair_paths = set(f.get("path") for f in req.files_manifest if f.get("path"))
+
+    if not repair_paths:
+        raise HTTPException(status_code=400, detail="Aucun fichier à réparer fourni")
+
+    logger.info(f"🔧 [REPAIR] PWA init repair pour {upload_id}: {len(repair_paths)} fichiers")
+
+    # Reset les fichiers corrompus dans l'état de l'upload
+    with _uploads_lock:
+        state = _load_uploads_state()
+        upload_info = state["uploads"].get(upload_id)
+
+        if not upload_info:
+            raise HTTPException(status_code=404, detail=f"État upload {upload_id} introuvable")
+
+        # Retirer les fichiers corrompus de completed_files
+        completed_files = set(upload_info.get("completed_files", []))
+        files_removed = completed_files.intersection(repair_paths)
+        completed_files -= repair_paths
+        upload_info["completed_files"] = list(completed_files)
+
+        # Retirer les chunks des fichiers corrompus
+        received_chunks = upload_info.get("received_chunks", {})
+        for path in repair_paths:
+            if path in received_chunks:
+                del received_chunks[path]
+
+        upload_info["status"] = "repairing"
+        upload_info["repair_files"] = list(repair_paths)
+        upload_info["updated_at"] = __import__("time").time()
+
+        _save_uploads_state(state)
+
+    # Mettre à jour le statut du job
+    update_job_status(job_id, {
+        "status": "RUNNING",
+        "progress": 0,
+        "speed": "Réparation...",
+        "eta": f"{len(repair_paths)} fichiers à réparer",
+        "error_message": "",
+        "command": None
+    })
+
+    # Log
+    log_upload("INFO", "pwa",
+               f"REPAIR initialisé: {len(repair_paths)} fichiers à re-uploader",
+               client_id=None, job_id=job_id,
+               details={"files_removed": list(files_removed)[:5], "total_repair": len(repair_paths)})
+
+    return {
+        "status": "repair_started",
+        "upload_id": upload_id,
+        "job_id": job_id,
+        "repair_files_count": len(repair_paths),
+        "files_to_repair": list(repair_paths),
+        "message": f"Repair initialisé - {len(repair_paths)} fichiers à re-uploader"
+    }

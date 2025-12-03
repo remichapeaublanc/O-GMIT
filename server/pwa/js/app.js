@@ -1590,6 +1590,254 @@
         }
 
         // ============================================================
+        // v11.1.2: REPAIR CIBLÉ DES FICHIERS CORROMPUS
+        // ============================================================
+
+        /**
+         * Affiche la section des fichiers corrompus avec les détails.
+         * @param {string} errorMessage - Message d'erreur principal
+         * @param {Array} corruptedFiles - Liste des fichiers corrompus (optionnel)
+         */
+        function showCorruptedSection(errorMessage, corruptedFiles = null) {
+            showSection('corruptedSection');
+
+            document.getElementById('corruptedMessage').textContent =
+                errorMessage || 'Certains fichiers n\'ont pas été transférés correctement.';
+
+            // Afficher les détails si disponibles
+            const detailsEl = document.getElementById('corruptedDetails');
+            if (corruptedFiles && corruptedFiles.length > 0) {
+                detailsEl.innerHTML = corruptedFiles.map(f =>
+                    `❌ ${f.path || f} (${f.error || 'erreur'})`
+                ).join('<br>');
+                detailsEl.style.display = 'block';
+
+                // Stocker pour le repair
+                uploadState.corruptedFiles = corruptedFiles;
+            } else {
+                detailsEl.style.display = 'none';
+            }
+
+            // Afficher info si fichiers source disponibles
+            const repairInfo = document.getElementById('repairInfo');
+            if (uploadState.files && uploadState.files.length > 0) {
+                repairInfo.style.display = 'none'; // Fichiers encore en mémoire
+            } else {
+                repairInfo.style.display = 'block'; // Devra re-sélectionner
+            }
+        }
+
+        /**
+         * v11.1.2: Répare uniquement les fichiers corrompus (repair ciblé).
+         *
+         * Flux:
+         * 1. Récupère la liste des fichiers corrompus depuis le serveur
+         * 2. Vérifie que les fichiers source sont disponibles (en mémoire ou re-sélection)
+         * 3. Filtre pour ne garder que les fichiers à réparer
+         * 4. Initialise le repair côté serveur
+         * 5. Upload uniquement les fichiers corrompus
+         * 6. Finalise et re-vérifie
+         */
+        async function repairCorruptedFiles() {
+            console.log('🔧 [REPAIR] Démarrage repair ciblé...');
+
+            // Vérifier qu'on a un upload_id
+            if (!uploadState.uploadId) {
+                showStatus('Erreur: pas d\'upload en cours', 'error');
+                return;
+            }
+
+            try {
+                // Étape 1: Récupérer la liste des fichiers corrompus depuis le serveur
+                showStatus('Récupération des fichiers corrompus...', 'warning');
+
+                const corruptedResponse = await fetch(
+                    `${config.serverUrl}/api/uploads/${uploadState.uploadId}/corrupted-files`,
+                    {
+                        headers: { 'X-API-Token': config.apiToken }
+                    }
+                );
+
+                if (!corruptedResponse.ok) {
+                    throw new Error(`Erreur serveur: ${corruptedResponse.status}`);
+                }
+
+                const corruptedData = await corruptedResponse.json();
+                console.log('🔧 [REPAIR] Données corrompus:', corruptedData);
+
+                if (corruptedData.status === 'not_repairable') {
+                    showStatus(`Repair impossible: ${corruptedData.message}`, 'error');
+                    return;
+                }
+
+                const corruptedFiles = corruptedData.corrupted_files || [];
+                if (corruptedFiles.length === 0) {
+                    showStatus('Aucun fichier corrompu à réparer', 'warning');
+                    // Peut-être relancer une vérification?
+                    return;
+                }
+
+                console.log(`🔧 [REPAIR] ${corruptedFiles.length} fichiers à réparer`);
+
+                // Étape 2: Vérifier que les fichiers source sont disponibles
+                const corruptedPaths = new Set(corruptedFiles.map(f => f.path));
+                let filesToRepair = [];
+
+                if (uploadState.files && uploadState.files.length > 0) {
+                    // Fichiers encore en mémoire - filtrer pour ne garder que les corrompus
+                    filesToRepair = uploadState.files.filter(f => {
+                        const path = f.webkitRelativePath || f.name;
+                        return corruptedPaths.has(path);
+                    });
+
+                    if (filesToRepair.length === 0) {
+                        // Les fichiers corrompus ne sont plus dans la liste
+                        showStatus('Les fichiers source ne sont plus disponibles. Veuillez re-sélectionner la carte.', 'error');
+                        document.getElementById('repairInfo').style.display = 'block';
+                        return;
+                    }
+
+                    if (filesToRepair.length < corruptedFiles.length) {
+                        console.warn(`⚠️ [REPAIR] Seulement ${filesToRepair.length}/${corruptedFiles.length} fichiers trouvés`);
+                    }
+                } else {
+                    // Fichiers non disponibles - demander re-sélection
+                    showStatus('Veuillez re-sélectionner la carte source pour réparer les fichiers.', 'error');
+                    document.getElementById('repairInfo').style.display = 'block';
+
+                    // TODO: Implémenter re-sélection et filtrage automatique
+                    // Pour l'instant, on demande à l'utilisateur de recommencer
+                    return;
+                }
+
+                // Étape 3: Préparer le manifest des fichiers à réparer
+                showStatus(`Préparation de ${filesToRepair.length} fichiers à réparer...`, 'warning');
+
+                await initXXHash();
+                const repairManifest = [];
+
+                for (const file of filesToRepair) {
+                    const path = file.webkitRelativePath || file.name;
+                    const quickHash = await computeQuickHashForFile(file);
+                    repairManifest.push({
+                        path: path,
+                        size: file.size,
+                        xxhash64: quickHash
+                    });
+                }
+
+                // Étape 4: Initialiser le repair côté serveur
+                showStatus('Initialisation du repair...', 'warning');
+
+                const repairResponse = await fetch(
+                    `${config.serverUrl}/api/uploads/${uploadState.uploadId}/repair`,
+                    {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-API-Token': config.apiToken
+                        },
+                        body: JSON.stringify({
+                            files_manifest: repairManifest
+                        })
+                    }
+                );
+
+                if (!repairResponse.ok) {
+                    const errData = await repairResponse.json().catch(() => ({}));
+                    throw new Error(errData.detail || `Erreur serveur: ${repairResponse.status}`);
+                }
+
+                const repairData = await repairResponse.json();
+                console.log('🔧 [REPAIR] Repair initialisé:', repairData);
+
+                // Étape 5: Upload des fichiers corrompus
+                showSection('progressSection');
+                showStatus(`Réparation de ${filesToRepair.length} fichiers...`, 'warning');
+
+                // Configurer l'état pour le repair
+                uploadState.isUploading = true;
+                uploadState.isPaused = false;
+                uploadState.isCancelled = false;
+                uploadState.isRepairing = true;
+                uploadState.uploadedBytes = 0;
+                uploadState.totalBytes = filesToRepair.reduce((sum, f) => sum + f.size, 0);
+                uploadState.startTime = Date.now();
+                uploadState.currentFileIndex = 0;
+
+                // Démarrer le polling
+                startCommandPolling();
+
+                // Créer index par chemin
+                const manifestByPath = {};
+                for (const item of repairManifest) {
+                    manifestByPath[item.path] = item;
+                }
+
+                // Upload chaque fichier corrompu
+                for (let i = 0; i < filesToRepair.length; i++) {
+                    if (uploadState.isCancelled) break;
+
+                    const file = filesToRepair[i];
+                    const filePath = file.webkitRelativePath || file.name;
+                    const manifestItem = manifestByPath[filePath];
+
+                    uploadState.currentFileIndex = i;
+                    document.getElementById('statFiles').textContent = `${i + 1}/${filesToRepair.length}`;
+
+                    console.log(`🔧 [REPAIR] Upload ${i + 1}/${filesToRepair.length}: ${filePath}`);
+                    await uploadFile(file, manifestItem);
+
+                    saveUploadState();
+                }
+
+                // Étape 6: Finaliser
+                if (!uploadState.isCancelled) {
+                    await completeUpload(repairManifest);
+                }
+
+            } catch (error) {
+                console.error('🔧 [REPAIR] Erreur:', error);
+                stopCommandPolling();
+                uploadState.isUploading = false;
+                uploadState.isRepairing = false;
+
+                showStatus(`Erreur repair: ${error.message}`, 'error');
+
+                // Rester sur la section corrupted pour permettre de réessayer
+                showCorruptedSection(error.message, uploadState.corruptedFiles);
+            }
+        }
+
+        /**
+         * Calcule le quick hash pour un seul fichier.
+         * Utilisé par repairCorruptedFiles() pour recalculer le manifest.
+         */
+        async function computeQuickHashForFile(file) {
+            const SAMPLE_SIZE = QUICK_HASH_SAMPLE_SIZE;
+            const THRESHOLD = QUICK_HASH_THRESHOLD;
+
+            // Petits fichiers: hash spécial
+            if (file.size < THRESHOLD) {
+                return `small_${file.size}`;
+            }
+
+            const hasher = xxhashInstance.create64();
+
+            // Premier Mo
+            const firstChunk = file.slice(0, SAMPLE_SIZE);
+            const firstData = new Uint8Array(await firstChunk.arrayBuffer());
+            hasher.update(firstData);
+
+            // Dernier Mo
+            const lastChunk = file.slice(-SAMPLE_SIZE);
+            const lastData = new Uint8Array(await lastChunk.arrayBuffer());
+            hasher.update(lastData);
+
+            return hasher.digest().toString(16);
+        }
+
+        // ============================================================
         // v10.16: MODAL DE DÉCISION UTILISATEUR
         // ============================================================
 

@@ -191,6 +191,7 @@
         </section>
 
         <!-- v10.16: Step 4b: Corrupted/Error -->
+        <!-- v11.1.2: Ajout bouton Réparer pour repair ciblé des fichiers corrompus -->
         <section id="corruptedSection" class="config-section">
             <div class="card" style="text-align: center;">
                 <div style="font-size: 64px; margin-bottom: 20px; color: var(--error);">&#9888;</div>
@@ -200,12 +201,17 @@
                 </p>
                 <div id="corruptedDetails" style="text-align: left; max-height: 200px; overflow-y: auto; background: var(--bg-secondary); padding: 12px; border-radius: 8px; margin: 16px 0; font-family: monospace; font-size: 0.85rem; display: none;">
                 </div>
+                <!-- v11.1.2: Info repair ciblé -->
+                <p id="repairInfo" style="color: var(--text-muted); font-size: 0.85rem; margin: 8px 0; display: none;">
+                    La carte source doit etre inseree pour reparer les fichiers.
+                </p>
                 <div class="actions" style="justify-content: center; gap: 12px;">
                     <button class="btn btn-secondary" onclick="resetUploader()">
                         Abandonner
                     </button>
-                    <button class="btn btn-primary" onclick="retryUpload()">
-                        Reessayer
+                    <!-- v11.1.2: Bouton Réparer = repair ciblé des fichiers corrompus uniquement -->
+                    <button class="btn btn-primary" id="repairBtn" onclick="repairCorruptedFiles()">
+                        Reparer
                     </button>
                 </div>
             </div>
