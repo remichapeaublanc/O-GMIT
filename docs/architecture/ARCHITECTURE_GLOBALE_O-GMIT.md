@@ -1,7 +1,7 @@
 # O-GMIT : Architecture Globale et Vision Long Terme
 
-**Version**: 2.0
-**Date**: 3 décembre 2025
+**Version**: 2.1
+**Date**: 3 décembre 2025 (mise à jour Brique 2)
 **Auteur**: Rémi Chapeaublanc & Claude Code
 
 ---
@@ -250,39 +250,190 @@ O-GMIT (Outil de Gestion des Médias et d'Ingestion Technique) est un écosystè
 
 ---
 
-### 2.2 BRIQUE 2 : Rushes Preparation
+### 2.2 BRIQUE 2 : Rushes Preparation + Proxy Factory
 
-**Statut** : 📋 Planifié
+**Statut** : 📋 Planifié (développement prévu décembre 2025)
 
-**Responsabilité** : Organiser les rushes bruts en une arborescence propre et logique pour le monteur, en utilisant des liens symboliques (pas de duplication de données).
+**Responsabilité** : Organiser les rushes bruts en une arborescence propre pour le monteur et générer des fichiers proxy légers pour le montage offline.
 
-**Objectifs** :
-1. Créer une structure de dossiers par jour/cadreur/caméra
-2. Filtrer les petits fichiers (thumbnails, metadata) → seulement les vrais rushes
-3. Générer des liens symboliques vers les fichiers originaux
-4. Préparer les dossiers pour import Premiere Pro
+#### 2.2.1 Objectifs
 
-**Architecture envisagée** :
+| Module | Fonction | Priorité |
+|--------|----------|----------|
+| **Rush Detection** | Distinguer les vrais rushes des fichiers système/metadata | Haute |
+| **Organization** | Structure propre par jour/cadreur/caméra (liens symboliques) | Haute |
+| **Proxy Factory** | Génération automatique de proxies 720p HEVC 10-bit | **Très Haute** |
+
+#### 2.2.2 Architecture Proxy Factory
+
+Le Proxy Factory est le cœur de la Brique 2. Il génère des fichiers proxy légers permettant un montage fluide sur portable, tout en préservant fidèlement les couleurs S-Log3.
+
 ```
-┌────────────────┐         ┌────────────────┐
-│  files_index   │────────▶│   Preparation  │
-│     .db        │         │    Service     │
-└────────────────┘         └───────┬────────┘
-                                   │
-                                   ▼
-                    ┌──────────────────────────┐
-                    │  /Volumes/EDIT/          │
-                    │  └── PROJECT_2026/       │
-                    │      ├── DAY_01/         │
-                    │      │   ├── REMI_FX3/   │
-                    │      │   │   ├── 001.MP4 → symlink
-                    │      │   │   └── 002.MP4 → symlink
-                    │      │   └── SANDRO_R4D/ │
-                    │      │       └── ...     │
-                    │      └── DAY_02/         │
-                    │          └── ...         │
-                    └──────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                              PROXY FACTORY                                       │
+│                        Hardware: Intel QSV Gen12                                 │
+├─────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                  │
+│   INPUT                        PROCESSING                         OUTPUT        │
+│                                                                                  │
+│   ┌───────────────┐       ┌──────────────────────────────┐    ┌──────────────┐  │
+│   │ Source S-Log3 │       │       DOCKER CONTAINER       │    │ Proxy 720p   │  │
+│   │ 4K/6K/8K      │       │                              │    │ HEVC 10-bit  │  │
+│   │ 10-bit        │       │  ┌────────────────────────┐  │    │ S-Log3       │  │
+│   │ *.MXF/*.MP4   │──────▶│  │       FFmpeg QSV       │  │───▶│ ~2 Mo/s      │  │
+│   │               │       │  │   hevc_qsv encoder     │  │    │              │  │
+│   └───────────────┘       │  │   vpp_qsv scaler       │  │    └──────────────┘  │
+│                           │  └────────────────────────┘  │                      │
+│   Types supportés:        │                              │    Caractéristiques: │
+│   • Sony XAVC S-Log3      │  ┌────────────────────────┐  │    • 1280x720        │
+│   • DJI D-Log/HLG         │  │    /dev/dri/renderD128 │  │    • Main10 profile  │
+│   • Blackmagic BRAW       │  │    Intel Xe-LP GPU     │  │    • Global Quality  │
+│   • Canon CLog3           │  │    Hardware Acceleration│  │      25 (visually   │
+│   • RED (.R3D)            │  └────────────────────────┘  │      lossless)       │
+│                           │                              │    • GOP 24          │
+│                           │  ┌────────────────────────┐  │    • AAC 128kbps     │
+│                           │  │    GNU Parallel        │  │    • tag hvc1       │
+│                           │  │    2-3 jobs concurrents│  │      (Apple compat)  │
+│                           │  └────────────────────────┘  │                      │
+│                           │                              │                      │
+│                           └──────────────────────────────┘                      │
+│                                                                                  │
+│   PERFORMANCE CIBLE: >15x temps réel (360 fps pour source 24fps)                │
+│                                                                                  │
+└─────────────────────────────────────────────────────────────────────────────────┘
 ```
+
+#### 2.2.3 Pipeline FFmpeg QSV
+
+**Principe : Strict Color Passthrough** - Les couleurs S-Log3 sont préservées exactement sans aucun tone-mapping. Le coloriste appliquera les LUTs manuellement dans Premiere/DaVinci.
+
+```bash
+# Commande FFmpeg référence (Intel QSV Gen12)
+ffmpeg -y -hide_banner \
+  -init_hw_device qsv=hw:/dev/dri/renderD128 \
+  -filter_hw_device hw \
+  -hwaccel qsv \
+  -hwaccel_output_format qsv \
+  -i "INPUT_SOURCE_SLOG3.MXF" \
+  -vf "vpp_qsv=w=1280:h=720:format=p010le" \
+  -c:v hevc_qsv \
+  -profile:v main10 \
+  -low_power 1 \
+  -preset veryfast \
+  -global_quality 25 \
+  -look_ahead 0 \
+  -g 24 \
+  -color_primaries bt2020 \
+  -colorspace bt2020nc \
+  -color_trc unspecified \
+  -tag:v hvc1 \
+  -c:a aac -b:a 128k \
+  "OUTPUT_PROXY_720P.MP4"
+```
+
+**Points techniques critiques** :
+
+| Paramètre | Valeur | Justification |
+|-----------|--------|---------------|
+| `vpp_qsv` | w=1280:h=720:format=p010le | Scaling 10-bit hardware (pas `scale_qsv` qui échoue en 10-bit) |
+| `-low_power 1` | VDENC | Encodeur hardware basse conso, plus rapide |
+| `-global_quality 25` | CQP mode | Qualité constante, visuellement lossless pour proxy |
+| `-g 24` | GOP 24 | Timeline scrubbing précis dans NLE |
+| `-color_trc unspecified` | Pas de tone-mapping | S-Log3 passthrough strict |
+| `-tag:v hvc1` | Tag Apple | Compatibilité QuickTime/Premiere |
+
+#### 2.2.4 Architecture Logicielle
+
+```
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                           BRIQUE 2 - SERVICES                                    │
+├─────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                  │
+│   ┌────────────────────────────────────────────────────────────────────────┐    │
+│   │                        ORCHESTRATOR SERVICE                             │    │
+│   │                      (Python + FastAPI routes)                          │    │
+│   │                                                                         │    │
+│   │  POST /api/preparation/start    → Déclenche préparation                 │    │
+│   │  GET  /api/preparation/status   → Progression par étape                 │    │
+│   │  POST /api/proxy/queue          → Ajoute fichiers à encoder             │    │
+│   │  GET  /api/proxy/status         → État file d'attente                   │    │
+│   └──────────────────────────────────────────────┬──────────────────────────┘    │
+│                                                  │                               │
+│              ┌───────────────────────────────────┼───────────────────────┐       │
+│              │                                   │                       │       │
+│              ▼                                   ▼                       ▼       │
+│   ┌────────────────────┐          ┌────────────────────┐    ┌────────────────┐  │
+│   │  RUSH DETECTOR     │          │   PROXY FACTORY    │    │  ORGANIZER     │  │
+│   │                    │          │                    │    │                │  │
+│   │  • Analyse taille  │          │  • Docker container│    │  • Symlinks    │  │
+│   │  • Extension       │          │  • FFmpeg QSV      │    │  • Structure   │  │
+│   │  • Durée (ffprobe) │          │  • GNU Parallel    │    │  • Filtrage    │  │
+│   │  • Ratio vidéo     │          │  • Queue Redis     │    │  • Validation  │  │
+│   │                    │          │                    │    │                │  │
+│   │  Outputs:          │          │  Outputs:          │    │  Outputs:      │  │
+│   │  • is_rush: bool   │          │  • proxy.mp4       │    │  • /EDIT/...   │  │
+│   │  • confidence      │          │  • thumbnail.jpg   │    │  • manifest    │  │
+│   └────────────────────┘          └────────────────────┘    └────────────────┘  │
+│                                                                                  │
+│   ┌────────────────────────────────────────────────────────────────────────┐    │
+│   │                            STORAGE                                      │    │
+│   │                                                                         │    │
+│   │  /volume1/O-GMIT_Data/                     /volume1/EDIT/               │    │
+│   │  └── PROJECT/                              └── PROJECT/                 │    │
+│   │      ├── RUSHES/ (originaux Brique 1)          ├── DAY_01/              │    │
+│   │      │   └── 2025-12-03/                       │   ├── REMI_FX3/        │    │
+│   │      │       └── REMI/                         │   │   ├── 001.MP4 → ln │    │
+│   │      │           └── DJI_01.../                │   │   └── 001_proxy.mp4│    │
+│   │      └── PROXIES/                              │   └── SANDRO_R4D/      │    │
+│   │          └── 2025-12-03/                       └── DAY_02/              │    │
+│   │              └── *.proxy.mp4                       └── ...              │    │
+│   │                                                                         │    │
+│   └────────────────────────────────────────────────────────────────────────┘    │
+│                                                                                  │
+└─────────────────────────────────────────────────────────────────────────────────┘
+```
+
+#### 2.2.5 Déploiement Docker
+
+```yaml
+# docker-compose.yml (nouveau service)
+services:
+  proxy-factory:
+    image: ogmit/proxy-factory:latest
+    container_name: ogmit-proxy-factory
+    devices:
+      - /dev/dri:/dev/dri    # Accès GPU Intel
+    volumes:
+      - /volume1/O-GMIT_Data:/data:ro     # Sources (lecture seule)
+      - /volume1/PROXIES:/output          # Proxies générés
+      - /volume1/O-GMIT_Server/config:/config:ro
+    environment:
+      - PARALLEL_JOBS=2      # 2-3 optimal pour QSV
+      - QUALITY=25
+      - OUTPUT_HEIGHT=720
+    depends_on:
+      - api
+```
+
+#### 2.2.6 Critères Rush Detection
+
+| Type fichier | Critères "rush vidéo" | Action |
+|--------------|----------------------|--------|
+| `.MP4/.MOV/.MXF` | >100 Mo ET durée >5s | ✅ Rush → proxy + symlink |
+| `.MP4/.MOV` | <100 Mo OU durée <5s | ❓ Vérifier (peut être clip court important) |
+| `.JPG/.ARW/.DNG` | Photo | ⚠️ Copie sans proxy |
+| `.XML/.BIM/.THM` | Metadata | ❌ Ignorer (pas dans structure montage) |
+| `.DS_Store/._*` | Système | ❌ Ignorer toujours |
+
+#### 2.2.7 Métriques de Succès Brique 2
+
+| Métrique | Cible | Méthode de mesure |
+|----------|-------|-------------------|
+| Vitesse proxy | >15x temps réel | FFmpeg logs (fps / source fps) |
+| Qualité visuelle | VMAF >95 | Comparaison source vs proxy |
+| Color accuracy | ΔE <1 | Mesure colorimétrique S-Log3 |
+| Throughput | 2 To/jour de rushes | Tests charge réels |
+| Structure OK | 100% rushes accessibles | Validation symlinks |
 
 ---
 
@@ -415,6 +566,6 @@ L'architecture modulaire et l'approche API-first garantissent que chaque brique 
 ---
 
 *Document créé le 28/11/2025*
-*Dernière mise à jour : 03/12/2025 (v11.1.1)*
+*Dernière mise à jour : 03/12/2025 (Architecture v2.1 - Brique 2 détaillée avec Proxy Factory)*
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

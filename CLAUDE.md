@@ -487,6 +487,75 @@ docs/
 
 ---
 
+## BRIQUE 2 : RUSHES PREPARATION + PROXY FACTORY (À DÉVELOPPER)
+
+### Contexte
+
+La Brique 1 (Rushes Backup) est stable en v11.1.1. La prochaine étape est la Brique 2 qui comprend :
+
+1. **Rush Detection** : Distinguer les vrais rushes des fichiers système/metadata
+2. **Organization** : Structure propre par jour/cadreur/caméra (liens symboliques)
+3. **Proxy Factory** : Génération automatique de proxies 720p HEVC 10-bit (PRIORITÉ HAUTE)
+
+### Documentation de référence
+
+- **Architecture** : `docs/architecture/ARCHITECTURE_GLOBALE_O-GMIT.md` (v2.1 - Brique 2 détaillée)
+- **Recherche Proxy** : `/Users/example/Downloads/Proxy HEVC S-Log3 QSV Intel_Mac.pdf`
+
+### Proxy Factory - Points clés
+
+Le Proxy Factory utilise Intel QSV (Quick Sync Video) Gen12 pour encoder des proxies HEVC 10-bit tout en préservant les couleurs S-Log3.
+
+**Principe : Strict Color Passthrough** - Pas de tone-mapping, le coloriste appliquera les LUTs.
+
+**Commande FFmpeg référence** :
+
+```bash
+ffmpeg -y -hide_banner \
+  -init_hw_device qsv=hw:/dev/dri/renderD128 \
+  -filter_hw_device hw \
+  -hwaccel qsv \
+  -hwaccel_output_format qsv \
+  -i "INPUT.MXF" \
+  -vf "vpp_qsv=w=1280:h=720:format=p010le" \
+  -c:v hevc_qsv \
+  -profile:v main10 \
+  -low_power 1 \
+  -preset veryfast \
+  -global_quality 25 \
+  -look_ahead 0 \
+  -g 24 \
+  -color_primaries bt2020 \
+  -colorspace bt2020nc \
+  -color_trc unspecified \
+  -tag:v hvc1 \
+  -c:a aac -b:a 128k \
+  "OUTPUT_PROXY.MP4"
+```
+
+**Points techniques critiques** :
+
+| Paramètre | Valeur | Pourquoi |
+|-----------|--------|----------|
+| `vpp_qsv` | pas `scale_qsv` | scale_qsv échoue en 10-bit |
+| `-low_power 1` | VDENC | Encodeur HW plus rapide |
+| `-global_quality 25` | CQP | Qualité visuellement lossless |
+| `-g 24` | GOP 24 | Scrubbing timeline précis |
+| `-color_trc unspecified` | S-Log3 passthrough | Pas de tone-mapping |
+| `-tag:v hvc1` | Tag Apple | Compatibilité QuickTime/Premiere |
+
+**Performance cible** : >15x temps réel (360 fps pour source 24fps)
+
+### Prochaines étapes Brique 2
+
+1. [ ] Créer `server/api/src/routes/preparation.py` avec endpoints
+2. [ ] Créer `server/proxy-factory/` avec Dockerfile et scripts
+3. [ ] Intégrer GNU Parallel pour orchestration (2-3 jobs concurrent)
+4. [ ] Tests sur NAS Synology avec Intel QSV
+5. [ ] Interface Dashboard pour lancer/suivre la génération de proxies
+
+---
+
 ## CONTACTS
 
 - **Développeur:** Rémi Chapeaublanc
