@@ -1,7 +1,41 @@
 # O-GMIT - Guide Claude Code
 
-**Version actuelle:** v10.19
-**Date de mise à jour:** 2025-12-02
+**Version actuelle:** v10.19.7
+**Date de mise à jour:** 2025-12-03
+
+---
+
+## ⚠️ DOCUMENT DE RÉFÉRENCE OBLIGATOIRE ⚠️
+
+### ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md
+
+**Chemin:** `docs/architecture/ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md`
+
+Ce document est la **source de vérité absolue** pour toute la logique Agent/Serveur. En cas de doute ou de bug, **toujours se référer à ce document**, pas au code existant (qui peut contenir des bugs).
+
+#### Règle N°1 : "Le Serveur décide, l'Agent obéit"
+
+| Composant | Rôle |
+|-----------|------|
+| **Serveur** | Cerveau - Décide, pilote, détient la vérité |
+| **Agent** | Bras - Obéit, informe, exécute |
+
+#### Ce que l'Agent NE FAIT JAMAIS
+
+- ❌ Décider si une carte est un doublon
+- ❌ Décider si un transfert doit être en mode delta
+- ❌ Décider de reprendre un transfert échoué
+- ❌ **Décider du chemin de destination** (v10.19.7: le serveur calcule `final_path`)
+- ❌ Changer le statut d'un job de sa propre initiative
+- ❌ Créer des jobs
+- ❌ Proposer des choix à l'utilisateur
+
+#### Ce que le Serveur décide (v10.19.7)
+
+- ✅ Calcul du `final_path` complet avec incrément automatique
+- ✅ Type de transfert (NEW, DELTA, RESUME)
+- ✅ Création des jobs avec tous les paramètres
+- ✅ Gestion des flags (`source_card_available`, `delta_mode`, etc.)
 
 ---
 

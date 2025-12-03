@@ -563,8 +563,8 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
             </div>
           )}
 
-          {/* Message carte disponible pour jobs en erreur */}
-          {isError && hasSourceCardAvailable && (
+          {/* Message carte disponible pour jobs en erreur (sauf CANCELLED qui a son propre message) */}
+          {isError && hasSourceCardAvailable && job.status !== 'CANCELLED' && (
             <div className="mt-2 bg-blue-500/10 border border-blue-500/30 rounded-lg p-2">
               <span className="text-blue-400 text-sm">
                 {job.status === 'CORRUPTED' || isRepairAvailable

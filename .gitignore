@@ -52,3 +52,7 @@ packages/*.tar.gz
 # Releases ZIP
 *.zip
 !docs/**/*.zip
+
+# Node.js
+node_modules/
+package-lock.json

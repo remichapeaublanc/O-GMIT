@@ -54,6 +54,9 @@ class JobUpdateRequest(BaseModel):
     final_path: Optional[str] = None
     verification_progress: Optional[int] = None
     signature: Optional[str] = None
+    # v10.19.7: total_files et total_size pour persistence
+    total_files: Optional[int] = None
+    total_size: Optional[int] = None
 
 
 class VerifyRequest(BaseModel):

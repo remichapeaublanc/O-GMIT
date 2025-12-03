@@ -1,8 +1,8 @@
 # Roadmap des Fonctionnalités O-GMIT
 
 **Date de création**: 28 novembre 2025
-**Dernière mise à jour**: 1 décembre 2025
-**Version actuelle**: v10.17.14
+**Dernière mise à jour**: 3 décembre 2025
+**Version actuelle**: v10.19.7
 
 Ce document liste les fonctionnalités à développer ou améliorer, classées par priorité.
 
@@ -10,21 +10,154 @@ Ce document liste les fonctionnalités à développer ou améliorer, classées p
 
 ## À Faire
 
-### F01 - Mise à jour dynamique cadreur/caméra
-**Priorité**: Haute
-**Composants**: Dashboard, API, Agent
+### Dashboard - Interface
 
-**Description**: Si l'utilisateur change le cadreur ou la caméra pendant un transfert, mettre à jour la tâche actuelle au lieu de créer une nouvelle tâche.
+#### D01 - Sidebar repliable
+**Priorité**: Moyenne
+**Composants**: Dashboard React
 
-**Détails techniques**:
-- Ajouter endpoint `PUT /api/jobs/{job_id}/metadata`
-- Permettre modification de `cadreur`, `camera`, `shoot_date`
-- Mettre à jour le nom du dossier destination si pas encore commencé
-- Si transfert en cours, garder l'ancien nom mais logger le changement
+**Description**: Rendre la sidebar de gauche repliable dans le dashboard pour gagner de l'espace sur petits écrans.
 
 ---
 
-### F02 - Affichage vitesses optimisé
+#### D02 - Afficher les dashboards connectés
+**Priorité**: Basse
+**Composants**: Dashboard, API
+
+**Description**: Voir le nombre de dashboards en cours, avec les noms des tokens connectés.
+
+---
+
+#### D03 - Bouton d'éjection carte
+**Priorité**: Moyenne
+**Composants**: Dashboard React
+
+**Description**: Ajouter un bouton d'éjection à côté de la liste de cartes dans la zone d'import.
+
+---
+
+### Dashboard - Zone Historique
+
+#### H01 - Menus de filtrage historique
+**Priorité**: Moyenne
+**Composants**: Dashboard React
+
+**Description**: Dans la zone historique, mettre des menus pour trier et afficher certaines tâches (par statut, par date, par cadreur, etc.).
+
+---
+
+#### H02 - Statistiques du jour
+**Priorité**: Moyenne
+**Composants**: Dashboard React
+
+**Description**: Dans la zone historique par jours, afficher les statistiques du jour (nombre de transferts, volume total, etc.).
+
+---
+
+#### H03 - Zone repliable par jour
+**Priorité**: Moyenne
+**Composants**: Dashboard React
+
+**Description**: Dans la zone historique, faire une zone repliable par jour pour une meilleure lisibilité.
+
+---
+
+#### H04 - Empêcher archivage tâches en cours
+**Priorité**: Haute
+**Composants**: Dashboard React, API
+
+**Description**: Empêcher de mettre des tâches en cours dans l'historique, même après minuit. Une tâche en cours doit rester visible jusqu'à sa complétion.
+
+---
+
+### Dashboard - Dates
+
+#### DATE01 - Saisie date manuelle
+**Priorité**: Moyenne
+**Composants**: Dashboard React
+
+**Description**: Comportement de la date étrange, avec possibilité de rentrer une date aberrante au clavier. Améliorer la validation.
+
+---
+
+#### DATE02 - Fuseau horaire date de demain
+**Priorité**: Haute
+**Composants**: Dashboard React
+
+**Description**: Erreur sur le fuseau horaire : la date de demain apparaît comme impossible à sélectionner dans certains cas.
+
+---
+
+### Dashboard - Bugs à corriger
+
+#### BUG01 - Suppression tâche archivée échouée
+**Priorité**: Haute
+**Composants**: Dashboard React, API
+
+**Description**: Lorsqu'une tâche en échec est archivée, si on clique de nouveau sur la corbeille, elle n'est pas supprimée de l'interface, comme le message le dit pourtant.
+
+---
+
+### Agent macOS - Rsync
+
+#### RSYNC01 - Relecture carte après reprise
+**Priorité**: Haute
+**Composants**: Agent (worker.py)
+
+**Description**: Vérifier pourquoi rsync en cas de reprise après arrachage, relit une énorme quantité de la carte (rsync ou l'agent macOS). Optimiser le comportement.
+
+---
+
+#### RSYNC02 - Compteur fichiers/taille transférés
+**Priorité**: Moyenne
+**Composants**: Agent (worker.py), Dashboard
+
+**Description**: Essayer de régler le problème du compte des fichiers et taille déjà transférés. Les compteurs ne reflètent pas toujours la réalité.
+
+**Note**: Partiellement corrigé en v10.19.7 (total_files envoyé au démarrage).
+
+---
+
+#### RSYNC03 - Pause et reprise sur erreur
+**Priorité**: Moyenne
+**Composants**: Agent (worker.py)
+
+**Description**: Vérifier précisément comment fonctionne rsync avec sa pause et reprise sur erreur (fichiers temporaires parfois, et fichiers finaux parfois). Documenter le comportement.
+
+---
+
+#### F07 - Vérification reprise/réparation rsync
+**Priorité**: Haute
+**Composants**: Agent (worker.py)
+
+**Description**: Vérifier et améliorer le mécanisme de reprise et réparation des cartes via rsync.
+
+**Points à vérifier**:
+1. Mode `--inplace --size-only` fonctionne correctement en reprise
+2. Les fichiers partiels sont bien détectés et complétés
+3. Le hash de vérification est recalculé après reprise
+4. Le workflow RESUME fonctionne correctement
+
+**Tests à effectuer**:
+- [ ] Interrompre un transfert à 50%, reprendre
+- [ ] Éjecter la carte pendant transfert, réinsérer, reprendre
+- [ ] Simuler une corruption réseau, vérifier intégrité finale
+
+---
+
+### Sécurité
+
+#### SEC01 - Vérifier droits utilisateurs
+**Priorité**: Moyenne
+**Composants**: API, tokens.yaml
+
+**Description**: Vérifier les droits utilisateurs et s'assurer que les permissions sont correctement appliquées pour chaque token.
+
+---
+
+### Affichage vitesses
+
+#### F02 - Affichage vitesses optimisé
 **Priorité**: Moyenne
 **Composants**: Dashboard, PWA
 
@@ -42,7 +175,9 @@ Ce document liste les fonctionnalités à développer ou améliorer, classées p
 
 ---
 
-### F03 - Interface multilangue
+### Internationalisation
+
+#### F03 - Interface multilangue
 **Priorité**: Basse (post-beta)
 **Composants**: PWA, Dashboard
 
@@ -62,7 +197,9 @@ config/
 
 ---
 
-### F04 - Double interface officiels/invités
+### Double interface
+
+#### F04 - Double interface officiels/invités
 **Priorité**: Moyenne
 **Composants**: PWA, API, tokens.yaml
 
@@ -83,7 +220,9 @@ config/
 
 ---
 
-### F06 - Meilleure gestion des erreurs
+### Gestion des erreurs
+
+#### F06 - Meilleure gestion des erreurs
 **Priorité**: Haute
 **Composants**: PWA, Dashboard, Agent
 
@@ -104,29 +243,37 @@ config/
 
 ---
 
-### F07 - Vérification reprise/réparation rsync
-**Priorité**: Haute
-**Composants**: Agent (worker.py)
+## Terminé
 
-**Description**: Vérifier et améliorer le mécanisme de reprise et réparation des cartes via rsync.
+### v10.19.7 (3 décembre 2025)
 
-**Points à vérifier**:
-1. Mode `--inplace --size-only` fonctionne correctement en reprise
-2. Les fichiers partiels sont bien détectés et complétés
-3. Le hash de vérification est recalculé après reprise
-4. Le statut RESUME_AVAILABLE → RUNNING → VERIFIED_OK fonctionne
+#### Calcul chemin destination côté serveur ✅
+**Description**: Le serveur calcule maintenant `final_path` avec incrément automatique, conformément à "Le Serveur décide, l'Agent obéit".
 
-**Tests à effectuer**:
-- [ ] Interrompre un transfert à 50%, reprendre
-- [ ] Éjecter la carte pendant transfert, réinsérer, reprendre
-- [ ] Simuler une corruption réseau, vérifier intégrité finale
+#### Correction double message CANCELLED ✅
+**Description**: Les jobs CANCELLED n'affichent plus deux messages contradictoires.
+
+#### Nettoyage flag source_card_available ✅
+**Description**: Quand un nouveau job est créé, les anciens jobs pour la même carte n'affichent plus "Carte détectée".
+
+#### Persistence total_files/total_size ✅
+**Description**: L'agent envoie maintenant `total_files` et `total_size` au démarrage du transfert pour affichage correct.
 
 ---
 
-## Terminé
+### v10.18.2 (2 décembre 2025)
 
-### F09 - Double mode d'import PWA (Carte complète / Fichiers) ✅
-**Implémenté**: v10.17.14 (1 décembre 2025)
+#### Workflow REVERIFY complet ✅
+**Description**: Re-vérification avec manifest frais pour jobs CORRUPTED.
+
+#### Statut REPAIR_AVAILABLE ✅
+**Description**: Distinction claire entre reprise (FAILED) et réparation (CORRUPTED).
+
+---
+
+### v10.17.14 (1 décembre 2025)
+
+#### F09 - Double mode d'import PWA (Carte complète / Fichiers) ✅
 
 **Fonctionnalités livrées**:
 - Deux boutons de choix de mode au lieu du bouton "Continuer"
@@ -136,28 +283,11 @@ config/
 - Résumé config affiche le mode choisi avec icône
 - Deux inputs file séparés pour éviter les conflits
 
-**Fichiers modifiés**:
-- `ui/pwa/index.html` : Nouveau HTML pour les deux boutons et inputs
-- `ui/pwa/css/main.css` : Styles des boutons de mode
-- `ui/pwa/js/app.js` : `importMode` dans config, `setupUploadSection()`, `triggerFileInput()`
-
 ---
 
-### F01 - Mise à jour dynamique cadreur/caméra ✅
-**Implémenté**: v10.17.0 (29 novembre 2025)
+### v10.17.11 (1 décembre 2025)
 
-**Fonctionnalités livrées**:
-- Endpoint `PATCH /api/jobs/{job_id}/metadata` pour modifier cadreur, caméra, date
-- Endpoint `POST /api/jobs/{job_id}/metadata/preview` pour prévisualiser les changements
-- Déplacement physique des fichiers sur le NAS avec logique d'incrément (jamais d'écrasement)
-- Dialog de modification dans le Dashboard (bouton ✏️ sur les tâches réussies)
-- Log d'activité centralisé (`activity_log.json`) pour tracer toutes les modifications
-- Permission `can_edit_metadata` pour contrôler l'accès
-
----
-
-### F05 - Amélioration ETA ✅
-**Implémenté**: v10.17.11 (1 décembre 2025)
+#### F05 - Amélioration ETA ✅
 
 **Fonctionnalités livrées**:
 - Algorithme ETA refactoré avec nouveaux paramètres :
@@ -171,8 +301,21 @@ config/
 
 ---
 
-### F08 - Statistiques NAS en temps réel ✅
-**Implémenté**: v10.17.0 (29 novembre 2025)
+### v10.17.0 (29 novembre 2025)
+
+#### F01 - Mise à jour dynamique cadreur/caméra ✅
+
+**Fonctionnalités livrées**:
+- Endpoint `PATCH /api/jobs/{job_id}/metadata` pour modifier cadreur, caméra, date
+- Endpoint `POST /api/jobs/{job_id}/metadata/preview` pour prévisualiser les changements
+- Déplacement physique des fichiers sur le NAS avec logique d'incrément (jamais d'écrasement)
+- Dialog de modification dans le Dashboard (bouton ✏️ sur les tâches réussies)
+- Log d'activité centralisé (`activity_log.json`) pour tracer toutes les modifications
+- Permission `can_edit_metadata` pour contrôler l'accès
+
+---
+
+#### F08 - Statistiques NAS en temps réel ✅
 
 **Fonctionnalités livrées**:
 - Endpoint `GET /api/system/stats` pour récupérer les stats système
@@ -193,10 +336,12 @@ config/
 
 ### Versioning
 Quand une fonctionnalité est implémentée, créer un commit avec le préfixe correspondant :
-- `F01:` pour la fonctionnalité 01
-- Exemple: `F01: Ajout mise à jour dynamique cadreur/caméra`
+- `D01:` pour Dashboard feature 01
+- `H01:` pour Historique feature 01
+- `F01:` pour Feature générale 01
+- Exemple: `D01: Sidebar repliable dans le dashboard`
 
 ---
 
 *Document créé le 28/11/2025*
-*🤖 Generated with [Claude Code](https://claude.com/claude-code)*
+*Dernière mise à jour: 03/12/2025*

@@ -109,6 +109,7 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
     errors = []
     verified_count = 0
     valid_files_count = 0  # v10.19: Compter les fichiers réellement valides
+    valid_files_size = 0   # v10.19.3: Taille totale des fichiers validés
 
     for f in files_list:
         f_rel = f.get("path")
@@ -144,6 +145,7 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
 
         if file_valid:
             valid_files_count += 1
+            valid_files_size += expected_size  # v10.19.3: Accumuler la taille des fichiers validés
 
         verified_count += 1
         if verified_count % 10 == 0:
@@ -152,11 +154,13 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
 
     if errors:
         logger.error(f"[Job {job_id}] Echec vérification : {errors}")
-        # v10.19: Stocker le nombre de fichiers valides même en cas d'erreur
+        # v10.19.3: Stocker les infos de transfert réel même en cas d'erreur
         update_job_status(job_id, {
             "status": "CORRUPTED",
             "error_message": f"{len(errors)} erreurs intégrité",
-            "completed_files": valid_files_count  # Fichiers réellement valides
+            "completed_files": valid_files_count,  # Fichiers réellement valides
+            "transferred_files": valid_files_count,  # v10.19.3: Pour affichage cohérent
+            "transferred_size": valid_files_size     # v10.19.3: Taille réellement transférée
         })
         # Log unifié - échec vérification (PAS de category= car log_job l'ajoute déjà)
         log_job("ERROR", "api", f"Vérification échouée: {len(errors)} erreurs d'intégrité",
@@ -170,12 +174,14 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
         if old_job and "Doublon" in old_job.get("error_message", ""):
             final_msg = f"{old_job.get('error_message').split('(')[0].strip()} (VERIFIED_OK)"
 
-        # v10.19: Mettre à jour completed_files avec le nombre réel de fichiers vérifiés
+        # v10.19.3: Mettre à jour les infos de transfert réel pour affichage cohérent
         update_job_status(job_id, {
             "status": "VERIFIED_OK",
             "verification_progress": 100,
             "error_message": final_msg,
-            "completed_files": valid_files_count  # v10.19: Nombre réel de fichiers valides
+            "completed_files": valid_files_count,    # v10.19: Nombre réel de fichiers valides
+            "transferred_files": valid_files_count,  # v10.19.3: Pour affichage cohérent
+            "transferred_size": valid_files_size     # v10.19.3: Taille réellement transférée
         })
 
         # Log unifié - vérification réussie (PAS de category= car log_job l'ajoute déjà)

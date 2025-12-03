@@ -789,3 +789,49 @@ def handle_agent_disconnect(agent_id: str) -> dict:
         "jobs_reset": jobs_reset,
         "agent_cleaned": agent_cleaned
     }
+
+
+def clear_source_card_for_old_jobs(agent_id: str, mountpoint: str, exclude_job_id: str = None) -> int:
+    """
+    v10.19.7: Réinitialise source_card_available sur les anciens jobs d'une même carte.
+
+    Quand un nouveau job est créé pour une carte, les anciens jobs de cette carte
+    ne doivent plus afficher "Carte détectée" car la carte est maintenant utilisée
+    par le nouveau job.
+
+    Args:
+        agent_id: ID de l'agent
+        mountpoint: Point de montage de la carte (ex: /Volumes/SD_Card)
+        exclude_job_id: ID du nouveau job à exclure (optionnel)
+
+    Returns:
+        Nombre de jobs mis à jour
+    """
+    jobs_cleared = 0
+
+    with STATE_LOCK:
+        state = _read_state()
+
+        for job in state.get("jobs", []):
+            # Même agent et même carte
+            if job.get("agent_id") != agent_id:
+                continue
+            if job.get("drive_mountpoint") != mountpoint:
+                continue
+            # Ne pas toucher au nouveau job
+            if exclude_job_id and job.get("id") == exclude_job_id:
+                continue
+            # Réinitialiser le flag si présent
+            if job.get("source_card_available"):
+                job["source_card_available"] = False
+                job["source_card_agent_id"] = None
+                job["source_card_mountpoint"] = None
+                job["updated_at"] = time.time()
+                jobs_cleared += 1
+                logger.info(f"📎 Job {job.get('id')}: source_card_available=False (nouveau job créé)")
+
+        if jobs_cleared > 0:
+            _save_state(state)
+            logger.info(f"🧹 {jobs_cleared} ancien(s) job(s) nettoyé(s) pour {mountpoint}")
+
+    return jobs_cleared

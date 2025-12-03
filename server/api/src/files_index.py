@@ -477,6 +477,10 @@ def get_card_files(card_id: str) -> List[Dict]:
     """
     Récupère tous les fichiers d'une carte.
 
+    v10.19.3: Correction bug - chercher les fichiers par anchor_hash car
+    quand une même carte est réimportée plusieurs fois, les fichiers sont
+    stockés sous le premier card_id mais les cards suivantes ont un card_id différent.
+
     Args:
         card_id: Identifiant de la carte
 
@@ -485,14 +489,39 @@ def get_card_files(card_id: str) -> List[Dict]:
     """
     try:
         conn = _get_db_connection()
+
+        # v10.19.3: D'abord récupérer l'anchor_hash de cette carte
         cursor = conn.execute("""
-            SELECT quick_hash, size, file_path, created_at
-            FROM files
-            WHERE card_id = ?
+            SELECT anchor_hash FROM cards WHERE card_id = ?
         """, (card_id,))
+        row = cursor.fetchone()
+
+        if not row:
+            # Si la carte n'existe pas dans cards, chercher directement par card_id
+            cursor = conn.execute("""
+                SELECT quick_hash, size, file_path, created_at
+                FROM files
+                WHERE card_id = ?
+            """, (card_id,))
+            files = [dict(row) for row in cursor]
+            conn.close()
+            return files
+
+        anchor_hash = row['anchor_hash']
+
+        # v10.19.3: Récupérer les fichiers de TOUTES les cartes avec le même anchor
+        # Cela gère le cas où une carte est réimportée plusieurs fois
+        cursor = conn.execute("""
+            SELECT DISTINCT f.quick_hash, f.size, f.file_path, f.created_at
+            FROM files f
+            JOIN cards c ON f.card_id = c.card_id
+            WHERE c.anchor_hash = ?
+        """, (anchor_hash,))
 
         files = [dict(row) for row in cursor]
         conn.close()
+
+        logger.debug(f"get_card_files: card_id={card_id[:20]}..., anchor={anchor_hash}, {len(files)} fichiers trouvés")
 
         return files
 

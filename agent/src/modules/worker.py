@@ -799,12 +799,35 @@ class AsyncRsyncWorker:
                 logger.info("✨ Transfert complet (mode STANDARD)")
 
         # Étape 5: Préparer la destination
+        # v10.19.7: Le serveur fournit final_path, l'agent l'utilise directement
+        # Selon ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md: "Le Serveur décide, l'Agent obéit"
         if mode != "RESUME":
-            self.destination = self._calculate_next_free_path()
-            self.final_path_for_ui = self._local_to_ui_path(self.destination)
-            logger.info(f"📂 Destination: {self.destination}")
+            # Utiliser le final_path fourni par le serveur
+            server_final_path = self.job.get("final_path")
+            if server_final_path:
+                # Convertir le path UI en path local
+                if server_final_path.startswith("/nas/"):
+                    self.destination = self._ui_to_local_path(server_final_path)
+                    self.final_path_for_ui = server_final_path
+                else:
+                    self.destination = server_final_path
+                    self.final_path_for_ui = self._local_to_ui_path(server_final_path)
+                logger.info(f"📂 Destination (fournie par serveur): {self.destination}")
+            else:
+                # Fallback pour compatibilité avec anciens jobs sans final_path
+                # Ce cas ne devrait plus arriver après v10.19.7
+                logger.warning("⚠️ Pas de final_path dans le job, calcul local (legacy)")
+                self.destination = self._calculate_next_free_path()
+                self.final_path_for_ui = self._local_to_ui_path(self.destination)
+                logger.info(f"📂 Destination (calculée localement): {self.destination}")
 
-        await self._report_status("RUNNING", final_path=self.final_path_for_ui)
+        # v10.19.7: Envoyer total_files et total_size au serveur pour persistence
+        # Le serveur a besoin de ces infos pour l'affichage même si le cache cartes est vide
+        total_files_count = len(self.manifest) if self.manifest else 0
+        await self._report_status("RUNNING",
+                                  final_path=self.final_path_for_ui,
+                                  total_files=total_files_count,
+                                  total_size=self.total_source_size)
 
         # Préparer le mode DELTA si nécessaire
         if mode == "DELTA":

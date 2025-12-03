@@ -1,13 +1,21 @@
 """
-Routes Jobs - O-GMIT API v10.17
+Routes Jobs - O-GMIT API v10.19.7
 Gestion des jobs de transfert (création, mise à jour, vérification)
+
+v10.19.7: Le serveur calcule final_path à la création du job
+         Respect de ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md: "Le Serveur décide, l'Agent obéit"
 """
+import os
+import re
 import time
 import uuid
 import logging
 from typing import Dict
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+
+# Chemin de montage NAS dans le container Docker
+NAS_MOUNT_PATH = os.environ.get("NAS_MOUNT", "/app/mnt_data")
 
 from auth import verify_token, check_permission
 from state import (
@@ -16,7 +24,8 @@ from state import (
     update_job_status,
     check_duplicate_signature,
     update_agent_drives,
-    handle_agent_disconnect
+    handle_agent_disconnect,
+    clear_source_card_for_old_jobs  # v10.19.7
 )
 from config_lists import validate_shoot_date
 from models import (
@@ -48,6 +57,68 @@ from unified_logs import log_job, log_auth, info, warning, error
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Jobs"])
+
+
+# ============================================================
+# HELPERS
+# ============================================================
+
+def _calculate_final_path(
+    project_name: str,
+    shoot_date: str,
+    cadreur: str,
+    camera: str,
+    drive_mountpoint: str
+) -> str:
+    """
+    v10.19.7: Calcule le chemin final complet pour un nouveau job.
+
+    Selon ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md (Règle N°1):
+    "Le Serveur décide, l'Agent obéit."
+
+    Le serveur calcule le chemin de destination avec incrément automatique
+    si un dossier du même nom existe déjà.
+
+    Format: /nas/{project}/RUSHES/{date}/{cadreur}/{volume}_{idx}_{camera}_{cadreur}_{date}
+
+    Args:
+        project_name: Nom du projet
+        shoot_date: Date de tournage (YYYY-MM-DD)
+        cadreur: Nom du cadreur
+        camera: Nom de la caméra
+        drive_mountpoint: Point de montage de la carte (ex: /Volumes/SD_Card)
+
+    Returns:
+        Chemin complet au format UI (/nas/...)
+    """
+    # Extraire le nom du volume et le nettoyer
+    raw_volume_name = os.path.basename(drive_mountpoint)
+    # Supprimer les suffixes numériques comme "SD_Card 1" → "SD_Card"
+    match = re.match(r"^(.*?) \d+$", raw_volume_name)
+    clean_vol_name = match.group(1) if match else raw_volume_name
+
+    # Dossier parent (cadreur)
+    parent_rel_path = f"{project_name}/RUSHES/{shoot_date}/{cadreur}"
+    parent_local_path = os.path.join(NAS_MOUNT_PATH, parent_rel_path)
+
+    # Template du nom de dossier final
+    folder_template = f"{clean_vol_name}_{{idx:02d}}_{camera}_{cadreur}_{shoot_date}"
+
+    # Trouver le premier index libre
+    idx = 1
+    while True:
+        folder_name = folder_template.format(idx=idx)
+        full_local_path = os.path.join(parent_local_path, folder_name)
+        if not os.path.exists(full_local_path):
+            # Chemin libre trouvé
+            final_path = f"/nas/{parent_rel_path}/{folder_name}"
+            logger.info(f"📂 final_path calculé: {final_path} (idx={idx})")
+            return final_path
+        idx += 1
+        # Sécurité: éviter boucle infinie
+        if idx > 999:
+            logger.error(f"❌ Trop d'incréments pour {folder_template}")
+            raise ValueError(f"Impossible de trouver un chemin libre pour {clean_vol_name}")
 
 
 # ============================================================
@@ -153,9 +224,25 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
     new_job["speed"] = "N/A"
     new_job["eta"] = "N/A"
 
-    # Structure canonique
+    # Structure canonique - dossier parent
     dest_path = f"/nas/{req.project_name}/RUSHES/{req.shoot_date}/{req.cadreur}"
     new_job["destination_path"] = dest_path
+
+    # v10.19.7: Le serveur calcule final_path (chemin complet avec incrément)
+    # Selon ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md: "Le Serveur décide, l'Agent obéit"
+    # L'agent recevra ce chemin et l'utilisera directement, sans le recalculer
+    try:
+        final_path = _calculate_final_path(
+            project_name=req.project_name,
+            shoot_date=req.shoot_date,
+            cadreur=req.cadreur,
+            camera=req.camera,
+            drive_mountpoint=req.drive_mountpoint
+        )
+        new_job["final_path"] = final_path
+    except Exception as e:
+        logger.error(f"❌ Erreur calcul final_path: {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur calcul chemin destination: {e}")
 
     # v10.19: Récupérer total_files et total_size depuis le cache des cartes scannées
     # Ces infos viennent du manifest calculé par l'agent lors du scan de la carte
@@ -180,7 +267,14 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
 
     add_new_job(new_job)
     mode_info = " (mode DELTA)" if req.delta_mode else ""
-    logger.info(f"🆕 Nouveau Job créé{mode_info} : {job_id} -> {dest_path}")
+    # v10.19.7: Log avec final_path complet
+    logger.info(f"🆕 Nouveau Job créé{mode_info} : {job_id} -> {final_path}")
+
+    # v10.19.7: Réinitialiser source_card_available sur les anciens jobs de cette carte
+    # Évite que les anciens jobs affichent "Carte détectée" alors qu'un nouveau job est en cours
+    cleared = clear_source_card_for_old_jobs(req.agent_id, req.drive_mountpoint, exclude_job_id=job_id)
+    if cleared > 0:
+        logger.info(f"🧹 {cleared} ancien(s) job(s) nettoyé(s) (source_card_available=false)")
 
     # Log dans l'historique d'activité (legacy)
     source = "pwa" if req.agent_id and req.agent_id.startswith("pwa_") else "agent_macos"
@@ -201,7 +295,7 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
         f"Nouveau job créé{mode_info}: {req.project_name}/{req.cadreur}/{req.camera}",
         actor=token_info.get("name"),
         job_id=job_id,
-        details={"destination": dest_path, "shoot_date": req.shoot_date}
+        details={"final_path": final_path, "shoot_date": req.shoot_date}
     )
 
     return {"status": "created", "job_id": job_id}
