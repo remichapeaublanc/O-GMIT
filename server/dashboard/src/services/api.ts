@@ -8,7 +8,10 @@ const API_BASE = '/api';
 let apiToken: string | null = null;
 
 // v11.0.10: ID de session unique pour tracker les connexions dashboard
-const dashboardSessionId = crypto.randomUUID();
+// Fallback pour navigateurs sans crypto.randomUUID()
+const dashboardSessionId = typeof crypto !== 'undefined' && crypto.randomUUID
+  ? crypto.randomUUID()
+  : `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 
 export const setApiToken = (token: string) => {
   apiToken = token;
