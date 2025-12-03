@@ -116,6 +116,8 @@ export interface SystemStats {
     total_files: number;
     total_size: number;
     total_size_human: string;
+    real_size: number;
+    real_size_human: string;
     today_files: number;
     today_size: number;
     today_size_human: string;

@@ -215,6 +215,12 @@ export function Sidebar({
                 {formatBytesRound(systemStats.files.total_size)}
               </span>
             </div>
+            <div className="flex justify-between text-xs">
+              <span className="text-ogmit-text-muted">Données réelles</span>
+              <span className="text-ogmit-text">
+                {formatBytesRound(systemStats.files.real_size)}
+              </span>
+            </div>
             <div className="flex justify-between text-xs pt-1 border-t border-ogmit-border/50">
               <span className="text-ogmit-text-muted">Fichiers aujourd'hui</span>
               <span className="text-emerald-400">

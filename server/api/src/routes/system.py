@@ -70,6 +70,41 @@ def _human_size(size_bytes: int) -> str:
     return f"{size_bytes:.1f} Po"
 
 
+def _get_real_data_size() -> int:
+    """
+    Calcule la taille réelle des données sur disque (tous les projets).
+    Exclut les dossiers système (@eaDir, #recycle, .uploads_temp, etc.)
+    """
+    try:
+        if not os.path.exists(NAS_MOUNT_PATH):
+            return 0
+
+        total_size = 0
+        excluded_dirs = {'@eaDir', '#recycle', '.uploads_temp'}
+
+        for entry in os.scandir(NAS_MOUNT_PATH):
+            # Ignorer les fichiers cachés et dossiers système
+            if entry.name.startswith('.') or entry.name in excluded_dirs:
+                continue
+
+            if entry.is_dir():
+                # Calculer la taille du dossier projet
+                for root, dirs, files in os.walk(entry.path):
+                    # Exclure les sous-dossiers système
+                    dirs[:] = [d for d in dirs if d not in excluded_dirs and not d.startswith('.')]
+                    for f in files:
+                        if not f.startswith('.'):
+                            try:
+                                total_size += os.path.getsize(os.path.join(root, f))
+                            except (OSError, IOError):
+                                pass
+
+        return total_size
+    except Exception as e:
+        logger.error(f"Erreur calcul taille réelle: {e}")
+        return 0
+
+
 def _get_files_stats() -> Dict:
     """
     Récupère les statistiques des fichiers indexés depuis SQLite.
@@ -112,10 +147,15 @@ def _get_files_stats() -> Dict:
 
         conn.close()
 
+        # Taille réelle sur disque
+        real_size = _get_real_data_size()
+
         return {
             "total_files": total_files or 0,
             "total_size": total_size or 0,
             "total_size_human": _human_size(total_size or 0),
+            "real_size": real_size,
+            "real_size_human": _human_size(real_size),
             "today_files": today_files or 0,
             "today_size": today_size or 0,
             "today_size_human": _human_size(today_size or 0)
@@ -126,6 +166,8 @@ def _get_files_stats() -> Dict:
             "total_files": None,
             "total_size": None,
             "total_size_human": "-",
+            "real_size": None,
+            "real_size_human": "-",
             "today_files": None,
             "today_size": None,
             "today_size_human": "-",
