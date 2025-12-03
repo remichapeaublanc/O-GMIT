@@ -398,11 +398,26 @@ class AsyncRsyncWorker:
             percent = int(match_pct.group(1)) if match_pct else 0
 
             match_spd = re.search(r'(\d+[.,]?\d*)\s?([KMG]B/s)', line, re.IGNORECASE)
-            speed = match_spd.group(0) if match_spd else "N/A"
+            speed = self._format_speed_french(match_spd) if match_spd else "N/A"
 
             return current_bytes, percent, speed
         except Exception:
             return None, None, None
+
+    def _format_speed_french(self, match) -> str:
+        """Convertit la vitesse rsync (ex: 300,49MB/s) en format français (ex: 300.5 Mo/s)."""
+        try:
+            # Extraire le nombre (peut contenir , ou .)
+            num_str = match.group(1).replace(',', '.')
+            value = float(num_str)
+            # Extraire l'unité (KB/s, MB/s, GB/s)
+            unit = match.group(2).upper()
+            # Convertir en unité française avec une décimale
+            unit_map = {'KB/S': 'Ko/s', 'MB/S': 'Mo/s', 'GB/S': 'Go/s'}
+            french_unit = unit_map.get(unit, unit)
+            return f"{value:.1f} {french_unit}"
+        except Exception:
+            return match.group(0)  # Fallback: retourner tel quel
 
     async def _read_stream_until_cr(self, stream):
         buffer = bytearray()
