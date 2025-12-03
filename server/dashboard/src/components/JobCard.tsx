@@ -4,7 +4,7 @@ import type { Job } from '../types/api';
 import { formatBytes, formatDate, isRunningStatus, isErrorStatus, isSuccessStatus } from '../types/api';
 import { StatusBadge } from './StatusBadge';
 import { ProgressBar } from './ProgressBar';
-import { pauseJob, resumeJob, cancelJob, archiveJob, updateJobStatus } from '../services/api';
+import { pauseJob, resumeJob, cancelJob, archiveJob, unarchiveJob, updateJobStatus } from '../services/api';
 import { useToast } from '../contexts/ToastContext';
 import {
   Pause,
@@ -18,6 +18,7 @@ import {
   Calendar,
   Folder,
   Archive,
+  ArchiveRestore,
   Trash2,
   Edit3,
   RefreshCw,
@@ -148,6 +149,15 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
         isArchived ? 'Tâche supprimée de l\'interface' : 'Tâche archivée'
       );
     }
+  };
+
+  // v11.0.1: Dé-archiver un job (remonter dans Aujourd'hui)
+  const handleUnarchive = () => {
+    handleAction(
+      () => unarchiveJob(job.id),
+      'unarchive',
+      'Tâche restaurée dans Aujourd\'hui'
+    );
   };
 
   // Extraire le nom de la source (dernière partie du chemin ou drive_mountpoint)
@@ -442,22 +452,48 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
               </button>
             )}
 
-            {/* Bouton archive/delete - inclut les statuts legacy */}
-            {(isSuccess || isError || isResumeAvailable || isRepairAvailable || isDelta) && (
+            {/* Boutons pour jobs archivés : Dé-archiver + Supprimer */}
+            {isArchived && (isSuccess || isError || isResumeAvailable || isRepairAvailable || isDelta) && (
+              <>
+                {/* v11.0.1: Bouton dé-archiver */}
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleUnarchive();
+                  }}
+                  disabled={loading === 'unarchive'}
+                  className="p-1.5 rounded-lg hover:bg-emerald-500/20 text-emerald-400 transition-colors disabled:opacity-50"
+                  title="Restaurer dans Aujourd'hui"
+                >
+                  <ArchiveRestore className="w-4 h-4" />
+                </button>
+                {/* Bouton supprimer (masquer définitivement) */}
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleArchive();
+                  }}
+                  disabled={loading === 'archive'}
+                  className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
+                  title="Supprimer de l'interface"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
+            {/* Bouton archiver pour jobs NON archivés */}
+            {!isArchived && (isSuccess || isError || isResumeAvailable || isRepairAvailable || isDelta) && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
                   handleArchive();
                 }}
                 disabled={loading === 'archive'}
-                className={`p-1.5 rounded-lg transition-colors disabled:opacity-50 ${
-                  isArchived
-                    ? 'hover:bg-red-500/20 text-red-400'
-                    : 'hover:bg-ogmit-border text-ogmit-text-muted'
-                }`}
-                title={isArchived ? 'Supprimer' : 'Archiver'}
+                className="p-1.5 rounded-lg hover:bg-ogmit-border text-ogmit-text-muted transition-colors disabled:opacity-50"
+                title="Archiver"
               >
-                {isArchived ? <Trash2 className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                <Archive className="w-4 h-4" />
               </button>
             )}
 

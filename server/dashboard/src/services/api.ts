@@ -120,6 +120,10 @@ export const cancelJob = (jobId: string): Promise<{ status: string }> =>
 export const archiveJob = (jobId: string): Promise<{ status: string }> =>
   apiFetch(`/admin/archive/${jobId}`, { method: 'POST' });
 
+// v11.0.1: Dé-archiver un job spécifique
+export const unarchiveJob = (jobId: string): Promise<{ status: string; job_id: string }> =>
+  apiFetch(`/admin/unarchive/${jobId}`, { method: 'POST' });
+
 /**
  * ⚠️ ATTENTION: Cette fonction modifie directement le statut d'un job.
  * À utiliser avec précaution uniquement pour :

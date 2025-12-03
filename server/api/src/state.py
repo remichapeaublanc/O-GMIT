@@ -673,6 +673,30 @@ def unblock_device_jobs(device_id: str = None, local_ip: str = None) -> int:
     return updated_count
 
 
+def unarchive_specific_job(job_id: str) -> bool:
+    """
+    v11.0.1: Dé-archive un job spécifique (archived: false).
+    Permet à l'utilisateur de récupérer une tâche archivée par erreur.
+
+    Returns:
+        True si le job a été dé-archivé, False sinon
+    """
+    with STATE_LOCK:
+        state = _read_state()
+        for job in state.get("jobs", []):
+            if job.get("id") == job_id:
+                if job.get("archived", False):
+                    job["archived"] = False
+                    _save_state(state)
+                    logger.info(f"🔄 Job {job_id} dé-archivé (archived: false)")
+                    return True
+                else:
+                    logger.warning(f"⚠️ Job {job_id} n'était pas archivé")
+                    return False
+        logger.warning(f"⚠️ Job {job_id} non trouvé pour dé-archivage")
+        return False
+
+
 def unarchive_all_jobs() -> int:
     """
     FONCTION DE DÉVELOPPEMENT UNIQUEMENT.

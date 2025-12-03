@@ -17,6 +17,7 @@ from state import (
     archive_specific_job,
     clean_inactive_agents,
     unarchive_all_jobs,
+    unarchive_specific_job,
     delete_job_permanently
 )
 
@@ -78,6 +79,20 @@ def admin_unarchive_all(token_info: Dict = Depends(verify_token)):
     logger.info(f"Admin unarchive all triggered by {token_info['name']} (DEV)")
     count = unarchive_all_jobs()
     return {"status": "success", "unarchived_count": count}
+
+
+@router.post("/unarchive/{job_id}")
+def admin_unarchive_job(job_id: str, token_info: Dict = Depends(verify_token)):
+    """
+    v11.0.1: Dé-archive un job spécifique.
+    Remet archived: false pour faire remonter le job dans "Aujourd'hui".
+    """
+    logger.info(f"🔄 Dé-archivage job {job_id} par {token_info['name']}")
+    success = unarchive_specific_job(job_id)
+    if success:
+        return {"status": "success", "job_id": job_id, "message": "Job dé-archivé"}
+    else:
+        raise HTTPException(status_code=404, detail="Job non trouvé ou non archivé")
 
 
 @router.delete("/job/{job_id}")
