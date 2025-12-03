@@ -7,6 +7,9 @@ const API_BASE = '/api';
 // Token stocké (sera géré par auth plus tard)
 let apiToken: string | null = null;
 
+// v11.0.10: ID de session unique pour tracker les connexions dashboard
+const dashboardSessionId = crypto.randomUUID();
+
 export const setApiToken = (token: string) => {
   apiToken = token;
   localStorage.setItem('ogmit_token', token);
@@ -63,8 +66,16 @@ async function apiFetch<T>(endpoint: string, options?: RequestInit): Promise<T> 
 // ============================================================
 
 // État global (jobs, agents, drives)
+// v11.0.10: Envoie l'ID de session pour tracker les connexions dashboard
 export const fetchState = (): Promise<ApiState> =>
-  apiFetch<ApiState>('/state');
+  apiFetch<ApiState>('/state', {
+    headers: {
+      'X-Dashboard-Session': dashboardSessionId,
+    },
+  });
+
+// v11.0.10: Exposer l'ID de session pour affichage (masqué partiellement)
+export const getSessionId = (): string => dashboardSessionId.slice(0, 8);
 
 // Stats système (stockage NAS)
 export const fetchSystemStats = (): Promise<SystemStats> =>

@@ -1,7 +1,8 @@
 """
-Routes State - O-GMIT API v10.19
+Routes State - O-GMIT API v11.0.10
 Endpoint principal pour récupérer l'état complet du système
 
+v11.0.10: Tracking des sessions dashboard (qui utilise l'interface)
 v10.19: Ajout du scan périodique des transferts (transferred_files/size)
 v10.18: Ajout _sync_agent_jobs_status() pour détecter déconnexion agent macOS
         (fonctionnalité qui manquait depuis le début - parité avec PWA)
@@ -9,12 +10,13 @@ v10.18: Ajout _sync_agent_jobs_status() pour détecter déconnexion agent macOS
 """
 import time
 import logging
+import uuid
 from typing import Dict
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 
 from auth import verify_token
-from state import get_full_state
+from state import get_full_state, register_dashboard_session, get_active_dashboard_sessions
 from upload import get_active_pwa_clients, _load_uploads_state
 from progress_cache import get_heartbeat_info, enrich_jobs_with_cache
 from constants import AGENT_MACOS_DISCONNECTION_TIMEOUT, AGENT_PWA_DISCONNECTION_TIMEOUT
@@ -26,15 +28,31 @@ router = APIRouter(tags=["State"])
 
 
 @router.get("/api/state")
-def get_state(token_info: Dict = Depends(verify_token)):
+def get_state(
+    token_info: Dict = Depends(verify_token),
+    x_dashboard_session: str = Header(None, alias="X-Dashboard-Session")
+):
     """
-    Retourne l'état complet (jobs, drives, heartbeats, clients PWA).
+    Retourne l'état complet (jobs, drives, heartbeats, clients PWA, sessions dashboard).
     Requiert authentification.
+
+    v11.0.10: Le header X-Dashboard-Session permet de tracker les sessions actives.
     """
     state = get_full_state()
 
+    # v11.0.10: Enregistrer la session dashboard si header présent
+    if x_dashboard_session:
+        register_dashboard_session(
+            session_id=x_dashboard_session,
+            token_name=token_info.get("name", "Unknown"),
+            role=token_info.get("role", "guest")
+        )
+
     # Ajouter les clients PWA actifs
     state["pwa_clients"] = get_active_pwa_clients()
+
+    # v11.0.10: Ajouter les sessions dashboard actives
+    state["dashboard_sessions"] = get_active_dashboard_sessions()
 
     # v10.18: Synchroniser l'état des jobs Agent macOS (déconnexion)
     _sync_agent_jobs_status(state)

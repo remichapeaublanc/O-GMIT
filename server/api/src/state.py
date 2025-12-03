@@ -41,6 +41,11 @@ BACKUP_DIR = os.path.join(os.path.dirname(STATE_FILE), "backups")
 # RLock pour éviter le Deadlock (Acquis v8.6.2)
 STATE_LOCK = threading.RLock()
 
+# v11.0.10: Tracking des sessions dashboard actives (en mémoire uniquement)
+# Structure: {session_id: {"token_name": str, "role": str, "last_seen": float}}
+_dashboard_sessions: Dict[str, Dict[str, Any]] = {}
+DASHBOARD_SESSION_TIMEOUT = 15  # secondes avant de considérer une session inactive
+
 _HAS_DONE_BOOT_BACKUP = False
 
 
@@ -863,3 +868,51 @@ def clear_source_card_for_old_jobs(agent_id: str, mountpoint: str, exclude_job_i
             logger.info(f"🧹 {jobs_cleared} ancien(s) job(s) nettoyé(s) pour {mountpoint}")
 
     return jobs_cleared
+
+
+# =============================================================================
+# v11.0.10: GESTION DES SESSIONS DASHBOARD
+# =============================================================================
+
+def register_dashboard_session(session_id: str, token_name: str, role: str) -> None:
+    """
+    Enregistre ou met à jour une session dashboard.
+    Appelé à chaque requête /api/state depuis le dashboard.
+    """
+    global _dashboard_sessions
+    _dashboard_sessions[session_id] = {
+        "token_name": token_name,
+        "role": role,
+        "last_seen": time.time()
+    }
+
+
+def get_active_dashboard_sessions() -> List[Dict[str, Any]]:
+    """
+    Retourne la liste des sessions dashboard actives.
+    Nettoie automatiquement les sessions expirées.
+    """
+    global _dashboard_sessions
+    now = time.time()
+
+    # Nettoyer les sessions expirées
+    expired = [sid for sid, data in _dashboard_sessions.items()
+               if now - data["last_seen"] > DASHBOARD_SESSION_TIMEOUT]
+    for sid in expired:
+        del _dashboard_sessions[sid]
+
+    # Retourner les sessions actives avec temps relatif
+    active = []
+    for session_id, data in _dashboard_sessions.items():
+        age = now - data["last_seen"]
+        active.append({
+            "session_id": session_id[:8],  # Masquer partiellement l'ID
+            "token_name": data["token_name"],
+            "role": data["role"],
+            "last_seen_ago": round(age, 1)
+        })
+
+    # Trier par dernière activité (plus récent en premier)
+    active.sort(key=lambda x: x["last_seen_ago"])
+
+    return active

@@ -34,7 +34,7 @@ function Dashboard({ userName, userRole, onLogout }: {
   onLogout: () => void;
 }) {
   // Hook API - ne s'exécute que quand le Dashboard est monté (donc authentifié)
-  const { jobs, agents, drives, heartbeats, pwaClients, isLoading, error, lastUpdate, systemStats, refresh } = useApi();
+  const { jobs, agents, drives, heartbeats, pwaClients, dashboardSessions, isLoading, error, systemStats, refresh } = useApi();
 
   // État des dialogs
   const [resumeDialog, setResumeDialog] = useState<{ job: Job; params: CreateJobParams } | null>(null);
@@ -73,9 +73,9 @@ function Dashboard({ userName, userRole, onLogout }: {
         runningJobsCount={runningJobs.length}
         totalSpeed={totalSpeed}
         isConnected={!error}
-        lastUpdate={lastUpdate}
         heartbeats={heartbeats}
         pwaClients={pwaClients}
+        dashboardSessions={dashboardSessions}
       />
 
       {/* Contenu principal */}
@@ -84,7 +84,10 @@ function Dashboard({ userName, userRole, onLogout }: {
         <header className="sticky top-0 z-10 bg-ogmit-bg/95 backdrop-blur border-b border-ogmit-border">
           <div className="px-6 py-4 flex items-center justify-between">
             <div>
-              <h1 className="text-xl font-semibold text-ogmit-text">Transferts</h1>
+              <h1 className="text-xl font-semibold text-ogmit-text flex items-center gap-2">
+                <span>🚀</span>
+                O-GMIT Backup Orchestrator
+              </h1>
               {userName && (
                 <p className="text-sm text-ogmit-text-muted">
                   Connecté en tant que <span className="text-ogmit-accent">{userName}</span>

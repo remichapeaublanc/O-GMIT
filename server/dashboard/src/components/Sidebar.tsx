@@ -1,8 +1,9 @@
-// Barre latérale avec statut système - v11.0.4 responsive mobile
+// Barre latérale avec statut système - v11.0.10 sessions dashboard
 import { useState } from 'react';
-import type { SystemStats } from '../types/api';
+import type { SystemStats, DashboardSession } from '../types/api';
 import { formatBytesRound, formatSpeedRound } from '../types/api';
-import { Activity, HardDrive, Users, Wifi, WifiOff, Monitor, Globe, Menu, X } from 'lucide-react';
+import { getSessionId } from '../services/api';
+import { Activity, HardDrive, Users, Wifi, WifiOff, Monitor, Globe, Menu, X, LayoutDashboard } from 'lucide-react';
 import { AdminPanel } from './AdminPanel';
 
 interface Agent {
@@ -21,9 +22,9 @@ interface SidebarProps {
   runningJobsCount: number;
   totalSpeed: number;
   isConnected: boolean;
-  lastUpdate: Date | null;
   heartbeats: Record<string, number>;
   pwaClients: Record<string, PwaClient>;
+  dashboardSessions?: DashboardSession[];
 }
 
 const AGENT_TIMEOUT = 30; // secondes
@@ -34,12 +35,13 @@ export function Sidebar({
   runningJobsCount,
   totalSpeed,
   isConnected,
-  lastUpdate,
   heartbeats,
   pwaClients,
+  dashboardSessions = [],
 }: SidebarProps) {
   const [isOpen, setIsOpen] = useState(false);
   const now = Date.now() / 1000;
+  const mySessionId = getSessionId();
 
   // Filtrer les agents macOS actifs
   const activeAgents = agents.filter(
@@ -61,43 +63,73 @@ export function Sidebar({
   const storageColor =
     storagePercent >= 90 ? 'text-red-400' : storagePercent >= 75 ? 'text-yellow-400' : 'text-emerald-400';
 
+  // Séparer ma session des autres
+  const otherSessions = dashboardSessions.filter(s => s.session_id !== mySessionId);
+  const mySession = dashboardSessions.find(s => s.session_id === mySessionId);
+
   // Contenu de la sidebar
   const sidebarContent = (
     <>
-      {/* Logo / Titre */}
-      <div className="p-4 border-b border-ogmit-border flex items-center justify-between">
-        <h1 className="text-xl font-bold text-ogmit-text flex items-center gap-2">
-          <span className="text-2xl">📦</span>
-          O-GMIT
-        </h1>
-        {/* Bouton fermer (mobile uniquement) */}
+      {/* Bouton fermer (mobile uniquement) - en haut */}
+      <div className="p-4 border-b border-ogmit-border flex items-center justify-end md:hidden">
         <button
           onClick={() => setIsOpen(false)}
-          className="md:hidden p-1 rounded hover:bg-ogmit-border transition-colors"
+          className="p-1 rounded hover:bg-ogmit-border transition-colors"
         >
           <X className="w-5 h-5 text-ogmit-text-muted" />
         </button>
       </div>
 
-      {/* Statut connexion */}
+      {/* Statut connexion + Sessions Dashboard */}
       <div className="p-4 border-b border-ogmit-border">
-        <div className="flex items-center gap-2">
-          {isConnected ? (
-            <>
-              <Wifi className="w-4 h-4 text-emerald-400" />
-              <span className="text-sm text-emerald-400">Connecté</span>
-            </>
-          ) : (
-            <>
-              <WifiOff className="w-4 h-4 text-red-400" />
-              <span className="text-sm text-red-400">Déconnecté</span>
-            </>
-          )}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            {isConnected ? (
+              <>
+                <Wifi className="w-4 h-4 text-emerald-400" />
+                <span className="text-sm text-emerald-400">Connecté</span>
+              </>
+            ) : (
+              <>
+                <WifiOff className="w-4 h-4 text-red-400" />
+                <span className="text-sm text-red-400">Déconnecté</span>
+              </>
+            )}
+          </div>
+          {/* Indicateur sessions */}
+          <div className="flex items-center gap-1.5">
+            <LayoutDashboard className="w-3.5 h-3.5 text-ogmit-text-muted" />
+            <span className={`text-xs font-medium ${otherSessions.length > 0 ? 'text-yellow-400' : 'text-ogmit-text-muted'}`}>
+              {dashboardSessions.length} {dashboardSessions.length > 1 ? 'sessions' : 'session'}
+            </span>
+          </div>
         </div>
-        {lastUpdate && (
-          <p className="text-xs text-ogmit-text-muted mt-1">
-            Màj: {lastUpdate.toLocaleTimeString('fr-FR')}
-          </p>
+
+        {/* Ma session */}
+        {mySession && (
+          <div className="mt-2 text-xs">
+            <span className="text-ogmit-text-muted">Vous : </span>
+            <span className="text-ogmit-accent">{mySession.token_name}</span>
+            <span className="text-ogmit-text-muted ml-1">({mySession.role})</span>
+          </div>
+        )}
+
+        {/* Autres sessions (si présentes) */}
+        {otherSessions.length > 0 && (
+          <div className="mt-2 pt-2 border-t border-ogmit-border/50">
+            <p className="text-xs text-yellow-400 mb-1">
+              ⚠️ {otherSessions.length} autre{otherSessions.length > 1 ? 's' : ''} utilisateur{otherSessions.length > 1 ? 's' : ''} :
+            </p>
+            <div className="space-y-0.5">
+              {otherSessions.map((session) => (
+                <div key={session.session_id} className="text-xs flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 bg-yellow-500 rounded-full" />
+                  <span className="text-ogmit-text">{session.token_name}</span>
+                  <span className="text-ogmit-text-muted">({session.role})</span>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
       </div>
 

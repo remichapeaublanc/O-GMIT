@@ -1,6 +1,6 @@
 // Hook personnalisé pour la gestion de l'état API avec polling
 import { useState, useEffect, useCallback, useRef } from 'react';
-import type { ApiState, Job, SystemStats, Drive } from '../types/api';
+import type { ApiState, Job, SystemStats, Drive, DashboardSession } from '../types/api';
 import { fetchState, fetchSystemStats } from '../services/api';
 
 const POLL_INTERVAL = 2000; // 2 secondes (plus réactif que Streamlit)
@@ -18,6 +18,7 @@ interface UseApiReturn {
   drives: Record<string, Drive[]>;
   heartbeats: Record<string, number>;
   pwaClients: Record<string, PwaClient>;
+  dashboardSessions: DashboardSession[];
   isLoading: boolean;
   error: string | null;
   lastUpdate: Date | null;
@@ -107,10 +108,11 @@ export function useApi(): UseApiReturn {
   // Retourner tous les jobs (le filtrage se fait dans JobsList)
   const jobs = state?.jobs ?? [];
 
-  // Drives, heartbeats et pwa_clients bruts
+  // Drives, heartbeats, pwa_clients et dashboard_sessions bruts
   const drives = state?.drives ?? {};
   const heartbeats = state?.heartbeats ?? {};
   const pwaClients = state?.pwa_clients ?? {};
+  const dashboardSessions = state?.dashboard_sessions ?? [];
 
   return {
     jobs,
@@ -118,6 +120,7 @@ export function useApi(): UseApiReturn {
     drives,
     heartbeats,
     pwaClients,
+    dashboardSessions,
     isLoading,
     error,
     lastUpdate,

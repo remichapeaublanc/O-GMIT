@@ -95,11 +95,20 @@ export interface Agent {
   isOnline: boolean;
 }
 
+// v11.0.10: Session dashboard active
+export interface DashboardSession {
+  session_id: string;
+  token_name: string;
+  role: string;
+  last_seen_ago: number;
+}
+
 export interface ApiState {
   jobs: Job[];
   drives: Record<string, Drive[]>;
   heartbeats: Record<string, number>;
   pwa_clients: Record<string, { name: string; last_seen: number }>;
+  dashboard_sessions?: DashboardSession[];
 }
 
 export interface SystemStats {
