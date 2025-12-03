@@ -14,6 +14,7 @@ import {
   RotateCcw,
   ChevronsUpDown,
   CalendarPlus,
+  Globe,
 } from 'lucide-react';
 
 interface HistoryPanelProps {
@@ -39,6 +40,11 @@ interface GroupStats {
 function cleanAgentName(raw: string): string {
   if (!raw) return 'Inconnu';
   return raw.replace(/-[a-fA-F0-9]{4,6}$/, '').trim() || 'Inconnu';
+}
+
+// Helper pour détecter si un job provient d'un agent web
+function isWebAgent(job: Job): boolean {
+  return job.source === 'Agent Web' || job.drive_mountpoint === 'Agent Web';
 }
 
 // Helper pour formater une date en français
@@ -129,7 +135,11 @@ function extractFilterOptions(jobs: Job[]): {
   jobs.forEach((job) => {
     if (job.cadreur) cadreurs.add(job.cadreur);
     if (job.camera) cameras.add(job.camera);
-    if (job.agent_id) agents.add(cleanAgentName(job.agent_id));
+    if (job.agent_id) {
+      const name = cleanAgentName(job.agent_id);
+      // Ajouter (web) pour les agents web
+      agents.add(isWebAgent(job) ? `${name} (web)` : name);
+    }
     statuses.add(job.status);
   });
 
@@ -165,7 +175,9 @@ function GroupSection({
   onArchiveConfirm?: (job: Job, action: 'archive' | 'delete') => void;
   onDeleteConfirm?: (job: Job) => void;
 }) {
-  const Icon = getGroupIcon(groupBy);
+  // Pour groupBy=agent, déterminer si c'est un groupe d'agents web
+  const isWebAgentGroup = groupBy === 'agent' && jobs.length > 0 && jobs.every(isWebAgent);
+  const Icon = (groupBy === 'agent' && isWebAgentGroup) ? Globe : getGroupIcon(groupBy);
   const label = getGroupLabel(groupKey, groupBy);
 
   return (
@@ -367,7 +379,11 @@ export function HistoryPanel({
       // Filtres par critères
       if (filterCadreurs.size > 0 && !filterCadreurs.has(job.cadreur)) return false;
       if (filterCameras.size > 0 && !filterCameras.has(job.camera)) return false;
-      if (filterAgents.size > 0 && !filterAgents.has(cleanAgentName(job.agent_id))) return false;
+      if (filterAgents.size > 0) {
+        const agentName = cleanAgentName(job.agent_id);
+        const agentLabel = isWebAgent(job) ? `${agentName} (web)` : agentName;
+        if (!filterAgents.has(agentLabel)) return false;
+      }
       if (filterStatuses.size > 0 && !filterStatuses.has(job.status)) return false;
 
       return true;

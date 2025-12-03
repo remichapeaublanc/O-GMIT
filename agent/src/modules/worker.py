@@ -517,7 +517,12 @@ class AsyncRsyncWorker:
             rsync_flags.extend(["--exclude", f"{p}*"])
 
         if mode == "RESUME":
-            rsync_flags.extend(["--inplace", "--no-whole-file", "--size-only", "-i"])
+            # v11.1.2: Optimisation RESUME - suppression de --no-whole-file et --size-only
+            # qui causaient des lectures I/O inutiles sur les fichiers partiels.
+            # --partial seul laisse rsync utiliser son algorithme optimal :
+            # - Fichiers complets skippés par taille+mtime (rapide)
+            # - Fichiers partiels recopiés entièrement (sûr pour l'intégrité)
+            rsync_flags.extend(["--partial", "--inplace", "-i"])
 
         elif mode == "DELTA" and self.delta_files_list_path:
             # Mode DELTA: utiliser --files-from pour ne copier que les nouveaux fichiers
@@ -1204,11 +1209,15 @@ class AsyncRsyncWorker:
 
     async def _handle_repair_mode(self, corrupted_files: List[Dict]):
         """
-        v10.18.2: Gère le mode REPAIR pour recopier les fichiers corrompus.
+        v11.1.2: Gère le mode REPAIR pour recopier les fichiers corrompus.
 
-        1. Reçoit la liste des fichiers corrompus du job
-        2. Copie uniquement ces fichiers depuis la carte vers le NAS
-        3. Relance la vérification
+        OPTIMISATION: Utilise un SEUL rsync avec --files-from au lieu d'un
+        rsync par fichier (gain de performance ~10x).
+
+        1. Vérifie que tous les fichiers source existent
+        2. Crée un fichier temporaire avec la liste des fichiers à réparer
+        3. Lance UN SEUL rsync avec --files-from --relative
+        4. Relance la vérification
         """
         await self._report_status("RUNNING",
                                   progress=0,
@@ -1231,62 +1240,92 @@ class AsyncRsyncWorker:
 
         logger.info(f"🔧 [REPAIR] Réparation de {len(corrupted_files)} fichiers vers {destination}")
 
-        total_files = len(corrupted_files)
-        repaired_count = 0
-        errors = []
-
+        # Étape 1: Vérifier que tous les fichiers source existent
+        missing_files = []
+        valid_files = []
         for cf in corrupted_files:
             rel_path = cf.get("path")
             if not rel_path:
                 continue
-
             src_file = os.path.join(self.source, rel_path)
-            dst_file = os.path.join(destination, rel_path)
+            if not os.path.exists(src_file):
+                missing_files.append(rel_path)
+            else:
+                valid_files.append(rel_path)
 
-            try:
-                # Vérifier que le fichier source existe
-                if not os.path.exists(src_file):
-                    errors.append(f"Source manquante: {rel_path}")
-                    continue
+        if missing_files:
+            logger.warning(f"⚠️ [REPAIR] {len(missing_files)} fichiers source manquants: {missing_files[:5]}...")
 
-                # Créer le dossier destination si nécessaire
-                os.makedirs(os.path.dirname(dst_file), exist_ok=True)
-
-                # Copier le fichier (rsync pour un seul fichier)
-                logger.info(f"🔧 [REPAIR] Copie {rel_path}...")
-                proc = await asyncio.create_subprocess_exec(
-                    RSYNC_BIN, "-av", "--inplace", src_file, dst_file,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
-                )
-                await proc.wait()
-
-                if proc.returncode != 0:
-                    stderr = await proc.stderr.read()
-                    errors.append(f"Erreur rsync {rel_path}: {stderr.decode()[:100]}")
-                else:
-                    repaired_count += 1
-
-            except Exception as e:
-                errors.append(f"Erreur {rel_path}: {str(e)[:50]}")
-
-            # Mise à jour progression
-            progress = int((repaired_count / total_files) * 100)
-            await self._report_status("RUNNING",
-                                      progress=progress,
-                                      speed=f"Réparation {repaired_count}/{total_files}",
-                                      eta=f"{total_files - repaired_count} restants")
-
-        if errors:
-            logger.error(f"❌ [REPAIR] {len(errors)} erreurs: {errors}")
-            await self._report_status("FAILED",
-                                      error=f"Réparation échouée: {len(errors)} erreurs",
-                                      progress=progress)
+        if not valid_files:
+            logger.error("❌ [REPAIR] Aucun fichier source disponible pour réparation")
+            await self._report_status("FAILED", error="Tous les fichiers source sont manquants")
             return
 
+        # Étape 2: Créer fichier temporaire avec liste des fichiers à réparer
+        repair_list_path = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', delete=False, suffix='_repair.txt') as f:
+                for rel_path in valid_files:
+                    f.write(rel_path + '\n')
+                repair_list_path = f.name
+
+            logger.info(f"🔧 [REPAIR] Liste créée: {repair_list_path} ({len(valid_files)} fichiers)")
+
+            # Étape 3: UN SEUL rsync avec --files-from
+            await self._report_status("RUNNING",
+                                      progress=10,
+                                      speed=f"Copie de {len(valid_files)} fichiers...",
+                                      eta="Calcul...")
+
+            # Calculer la taille totale pour l'ETA
+            total_repair_size = sum(
+                cf.get("size", 0) for cf in corrupted_files
+                if cf.get("path") in valid_files
+            )
+            self.total_source_size = total_repair_size if total_repair_size > 0 else 1
+            self.eta_estimator = RobustEtaEstimator()  # Reset ETA
+
+            cmd = [
+                RSYNC_BIN, "-av", "--info=progress2", "--outbuf=L",
+                "--files-from", repair_list_path,
+                "--relative",   # Préserve la structure des répertoires
+                "--inplace",    # Écrit directement (pas de .tmp)
+                f"{self.source.rstrip('/')}/",
+                destination
+            ]
+
+            logger.info(f"🔧 [REPAIR] Commande: {' '.join(cmd)}")
+
+            # Exécuter rsync avec suivi de progression
+            return_code, stderr = await self._execute_rsync(cmd)
+
+            if return_code not in [0, 24]:  # 24 = some files vanished (acceptable)
+                error_msg = stderr[:200] if stderr else f"Code retour {return_code}"
+                logger.error(f"❌ [REPAIR] Échec rsync: {error_msg}")
+                await self._report_status("FAILED",
+                                          error=f"Réparation échouée: {error_msg}",
+                                          progress=50)
+                return
+
+            repaired_count = len(valid_files)
+            logger.info(f"✅ [REPAIR] {repaired_count} fichiers réparés")
+
+        except Exception as e:
+            logger.error(f"❌ [REPAIR] Erreur: {e}")
+            await self._report_status("FAILED", error=f"Erreur réparation: {str(e)[:100]}")
+            return
+
+        finally:
+            # Nettoyer fichier temporaire
+            if repair_list_path and os.path.exists(repair_list_path):
+                try:
+                    os.remove(repair_list_path)
+                except OSError:
+                    pass
+
+        # Étape 4: Relancer la vérification avec le manifest complet
         logger.info(f"✅ [REPAIR] {repaired_count} fichiers réparés, lancement vérification...")
 
-        # Relancer la vérification avec le manifest complet
         await self._report_status("RUNNING",
                                   progress=100,
                                   speed="Vérification finale...",
