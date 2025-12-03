@@ -216,12 +216,6 @@ export function Sidebar({
               </span>
             </div>
             <div className="flex justify-between text-xs pt-1 border-t border-ogmit-border/50">
-              <span className="text-ogmit-text-muted">Données réelles</span>
-              <span className="text-ogmit-text">
-                {formatBytesRound(systemStats.files.real_size)}
-              </span>
-            </div>
-            <div className="flex justify-between text-xs">
               <span className="text-ogmit-text-muted">Fichiers indexés</span>
               <span className="text-ogmit-text">
                 {systemStats.files.total_files?.toLocaleString() ?? '-'}
@@ -231,6 +225,12 @@ export function Sidebar({
               <span className="text-ogmit-text-muted">Données indexées</span>
               <span className="text-ogmit-text">
                 {formatBytesRound(systemStats.files.total_size)}
+              </span>
+            </div>
+            <div className="flex justify-between text-xs">
+              <span className="text-ogmit-text-muted">Données réelles</span>
+              <span className="text-ogmit-text">
+                {formatBytesRound(systemStats.files.real_size)}
               </span>
             </div>
           </div>
