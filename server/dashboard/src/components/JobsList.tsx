@@ -1,9 +1,9 @@
 // Liste des jobs groupés (Aujourd'hui + Historique)
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { Job } from '../types/api';
 import { JobCard } from './JobCard';
 import { isRunningStatus, isSuccessStatus, isErrorStatus } from '../types/api';
-import { ChevronDown, ChevronUp, Archive } from 'lucide-react';
+import { HistoryPanel } from './HistoryPanel';
 
 interface JobsListProps {
   jobs: Job[];
@@ -51,7 +51,6 @@ function formatStats(stats: SectionStats, section: 'today' | 'history'): string 
 }
 
 export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, onDeleteConfirm }: JobsListProps) {
-  const [historyExpanded, setHistoryExpanded] = useState(false);
 
   // v11.0.0 H04: Statuts actifs qui ne doivent JAMAIS aller en historique
   // Même après minuit, ces jobs restent dans "Aujourd'hui"
@@ -99,7 +98,6 @@ export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, 
   }, [jobs]);
 
   const todayStats = useMemo(() => computeStats(todayJobs), [todayJobs]);
-  const historyStats = useMemo(() => computeStats(historyJobs), [historyJobs]);
 
   if (jobs.length === 0) {
     return (
@@ -175,51 +173,16 @@ export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, 
         )}
       </div>
 
-      {/* Section Historique (collapsible) */}
+      {/* Section Historique avec panneau dynamique */}
       {historyJobs.length > 0 && (
-        <div className="border-t border-ogmit-border pt-4">
-          <button
-            onClick={() => setHistoryExpanded(!historyExpanded)}
-            className="w-full flex items-center justify-between p-3 bg-ogmit-card hover:bg-ogmit-card-hover rounded-lg border border-ogmit-border transition-colors"
-          >
-            <div className="flex items-center gap-2">
-              <Archive className="w-5 h-5 text-ogmit-text-muted" />
-              <h2 className="text-lg font-semibold text-ogmit-text">
-                Historique
-              </h2>
-              <span className="text-sm font-normal text-ogmit-text-muted">
-                ({formatStats(historyStats, 'history')})
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-ogmit-text-muted">
-                {historyJobs.length} tâche{historyJobs.length > 1 ? 's' : ''}
-              </span>
-              {historyExpanded ? (
-                <ChevronUp className="w-5 h-5 text-ogmit-text-muted" />
-              ) : (
-                <ChevronDown className="w-5 h-5 text-ogmit-text-muted" />
-              )}
-            </div>
-          </button>
-
-          {historyExpanded && (
-            <div className="mt-3 space-y-3">
-              {historyJobs.map((job) => (
-                <JobCard
-                  key={job.id}
-                  job={job}
-                  onAction={onJobAction}
-                  onEditMetadata={onEditMetadata}
-                  onArchiveConfirm={onArchiveConfirm}
-                  onDeleteConfirm={onDeleteConfirm}
-                  inHistory
-                />
-              ))}
-            </div>
-          )}
-        </div>
+        <HistoryPanel
+          jobs={historyJobs}
+          todayJobs={todayJobs}
+          onJobAction={onJobAction}
+          onEditMetadata={onEditMetadata}
+          onArchiveConfirm={onArchiveConfirm}
+          onDeleteConfirm={onDeleteConfirm}
+        />
       )}
     </div>
   );

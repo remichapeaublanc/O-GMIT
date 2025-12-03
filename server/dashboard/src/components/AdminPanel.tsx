@@ -171,7 +171,7 @@ export function AdminPanel({ heartbeats }: AdminPanelProps) {
                 className="flex items-center justify-center gap-1.5 text-xs py-2 bg-ogmit-border text-ogmit-text rounded hover:bg-ogmit-border/80 transition-colors disabled:opacity-50"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                Dé-archiver
+                Restaurer masquées
               </button>
             </div>
           </div>
