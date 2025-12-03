@@ -37,19 +37,7 @@ function computeStats(jobs: Job[]): SectionStats {
   };
 }
 
-function formatStats(stats: SectionStats, section: 'today' | 'history'): string {
-  const parts: string[] = [];
-
-  if (stats.running > 0) parts.push(`${stats.running} en cours`);
-  if (stats.success > 0) parts.push(`${stats.success} réussie${stats.success > 1 ? 's' : ''}`);
-  if (stats.error > 0) parts.push(`${stats.error} en erreur`);
-
-  if (section === 'today' && stats.archived > 0) {
-    parts.push(`dont ${stats.archived} archivée${stats.archived > 1 ? 's' : ''}`);
-  }
-
-  return parts.join(', ') || '0';
-}
+// v11.1.1: formatStats supprimée - affichage simplifié avec badges uniquement
 
 // v11.1: Composant wrapper pour la section Historique (repliée par défaut)
 function HistorySection({
@@ -203,30 +191,31 @@ export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, 
 
   return (
     <div className="space-y-6">
-      {/* Section Aujourd'hui */}
+      {/* Section Aujourd'hui - v11.1.1: Format aligné sur Historique */}
       <div>
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-lg font-semibold text-ogmit-text flex items-center gap-2">
             <span className="text-xl">📅</span>
             Aujourd'hui
             <span className="text-sm font-normal text-ogmit-text-muted">
-              ({formatStats(todayStats, 'today')})
+              ({todayJobs.length} tâche{todayJobs.length > 1 ? 's' : ''})
             </span>
           </h2>
 
-          <div className="flex items-center gap-2 text-xs">
+          {/* Stats rapides - même style que Historique */}
+          <div className="flex items-center gap-3 text-xs">
             {todayStats.running > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-green-500/20 text-green-400">
-                {todayStats.running} en cours
+              <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-400">
+                {todayStats.running} ⟳
               </span>
             )}
             {todayStats.success > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400">
+              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">
                 {todayStats.success} ✓
               </span>
             )}
             {todayStats.error > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-red-500/20 text-red-400">
+              <span className="px-2 py-0.5 rounded bg-red-500/20 text-red-400">
                 {todayStats.error} ✗
               </span>
             )}

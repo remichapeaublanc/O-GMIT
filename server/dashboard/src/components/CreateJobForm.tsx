@@ -160,6 +160,8 @@ export function CreateJobForm({
   // Trouver un job FAILED pour un drive
   // v10.19.6: RESUME_AVAILABLE/REPAIR_AVAILABLE n'existent plus
   // Les jobs restent FAILED/CORRUPTED avec source_card_available=true
+  // v11.1.0: Ignorer uniquement les jobs supprimés (visible=false), pas les archivés
+  // L'utilisateur doit supprimer un job pour l'ignorer définitivement lors d'une reprise
   const findFailedJob = (agentId: string, mountpoint: string): Job | undefined => {
     const RESUMABLE_STATUSES = new Set([
       'FAILED', 'TRANSFER_ERROR', 'CORRUPTED', 'CANCELLED'
@@ -169,7 +171,7 @@ export function CreateJobForm({
         j.agent_id === agentId &&
         j.drive_mountpoint === mountpoint &&
         RESUMABLE_STATUSES.has(j.status) &&
-        !j.archived
+        j.visible !== false
     );
   };
 
@@ -182,6 +184,14 @@ export function CreateJobForm({
     const drive = availableDrives.find((d) => `${d.agentId}|${d.mountpoint}` === selectedDrive);
     if (!drive) {
       showToast('Source invalide', 'error');
+      return;
+    }
+
+    // v11.1.0: Vérifier que l'agent est toujours connecté avant de créer le job
+    const now = Date.now() / 1000;
+    const agentHeartbeat = heartbeats[drive.agentId];
+    if (!agentHeartbeat || now - agentHeartbeat > AGENT_TIMEOUT_SECONDS) {
+      showToast('Agent déconnecté - veuillez reconnecter l\'agent macOS', 'error');
       return;
     }
 

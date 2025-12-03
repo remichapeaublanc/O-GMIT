@@ -216,13 +216,12 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
   };
 
   // Obtenir la taille transférée
+  // v11.1.1: Ne PAS faire d'approximation - afficher uniquement la valeur réelle
+  // scannée sur le NAS pour garantir l'intégrité des données affichées
   const getTransferredSize = (): number | null => {
     if (job.transferred_size !== undefined && job.transferred_size > 0) {
       return job.transferred_size;
     }
-    // v10.19.3: Ne plus supposer "tout transféré" pour les jobs terminés
-    // Le serveur doit maintenant fournir transferred_size après vérification
-    // Fallback: retourner null si pas de données (ancien job sans cette info)
     return null;
   };
 

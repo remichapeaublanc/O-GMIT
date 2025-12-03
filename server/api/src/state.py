@@ -522,6 +522,12 @@ def find_failed_job_for_card(signature: str = None, anchor_hash: str = None) -> 
         logger.info(f"🔍 Recherche dans {len(jobs)} jobs...")
         # Parcourir du plus récent au plus ancien
         for job in reversed(jobs):
+            # v11.1.0: Ignorer uniquement les jobs supprimés (visible=false)
+            # Les jobs archivés restent détectables pour permettre reprise/réparation
+            # L'utilisateur doit explicitement supprimer un job pour l'ignorer définitivement
+            if job.get("visible") is False:
+                continue
+
             status = job.get("status", "")
             if status not in FAILED_STATUSES:
                 continue

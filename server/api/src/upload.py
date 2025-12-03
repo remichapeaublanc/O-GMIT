@@ -28,6 +28,9 @@ from state import add_new_job, update_job_status, get_job
 # v10.14: Import gestion des devices bloqués
 from blocked_devices import is_device_blocked, block_device
 
+# v11.1.1: Import scanner pour mesurer la taille réelle transférée
+from transfer_scanner import _scan_destination
+
 logger = logging.getLogger(__name__)
 
 # v10.14.2: Import des constantes centralisées
@@ -161,10 +164,70 @@ def _save_uploads_state(state: Dict[str, Any]):
         logger.error(f"❌ Erreur sauvegarde état uploads: {e}")
 
 
+def _scan_assembled_folder(upload_id: str, completed_files_set: set) -> tuple:
+    """
+    v11.1.1: Scanne le dossier assembled/ pour obtenir la taille réelle des fichiers TERMINÉS.
+
+    Cohérent avec l'agent macOS qui ne compte que les fichiers effectivement finis.
+    Les fichiers en cours de transfert (chunks incomplets) ne sont PAS comptés.
+
+    Args:
+        upload_id: ID de l'upload
+        completed_files_set: Set des chemins de fichiers terminés (depuis upload_info)
+
+    Returns:
+        (transferred_files: int, transferred_size: int)
+    """
+    from constants import IGNORED_DIRS, IGNORED_FILES, IGNORED_PREFIXES
+
+    assembled_dir = os.path.join(UPLOADS_DIR, upload_id, "assembled")
+
+    if not os.path.exists(assembled_dir):
+        return 0, 0
+
+    transferred_files = 0
+    transferred_size = 0
+
+    try:
+        for root, dirs, files in os.walk(assembled_dir):
+            # Exclure les dossiers système
+            dirs[:] = [d for d in dirs if d not in IGNORED_DIRS]
+
+            for fname in files:
+                # Exclure les fichiers système
+                if fname in IGNORED_FILES:
+                    continue
+                skip = False
+                for prefix in IGNORED_PREFIXES:
+                    if fname.startswith(prefix):
+                        skip = True
+                        break
+                if skip:
+                    continue
+
+                # Calculer le chemin relatif pour vérifier si le fichier est terminé
+                full_path = os.path.join(root, fname)
+                rel_path = os.path.relpath(full_path, assembled_dir)
+
+                # v11.1.1: Ne compter QUE les fichiers terminés (cohérent avec agent macOS)
+                if rel_path in completed_files_set:
+                    try:
+                        transferred_files += 1
+                        transferred_size += os.path.getsize(full_path)
+                    except (OSError, IOError):
+                        pass
+    except Exception as e:
+        logger.warning(f"⚠️ Erreur scan assembled/ pour {upload_id}: {e}")
+
+    return transferred_files, transferred_size
+
+
 def _update_job_progress(upload_id: str):
     """
     Met à jour la progression du job dans tasks.json (v10.10).
     Appelé périodiquement par receive_chunk() et complete_file().
+
+    v11.1.1: Ajout transferred_files/transferred_size depuis scan réel du dossier assembled/
     """
     with _uploads_lock:
         state = _load_uploads_state()
@@ -183,13 +246,13 @@ def _update_job_progress(upload_id: str):
         files_manifest = upload_info.get("files_manifest", [])
         manifest_by_path = {f.get("path"): f for f in files_manifest}
 
-        # Bytes des fichiers terminés
+        # Bytes des fichiers terminés (pour calcul progression)
         received_bytes = 0
         for completed_path in completed_files_set:
             file_info = manifest_by_path.get(completed_path, {})
             received_bytes += file_info.get("size", 0)
 
-        # Bytes des fichiers en cours (via chunks)
+        # Bytes des fichiers en cours (via chunks) - pour affichage progression
         for file_path, chunks in upload_info.get("received_chunks", {}).items():
             if file_path not in completed_files_set:
                 received_bytes += len(chunks) * CHUNK_SIZE_DEFAULT
@@ -198,12 +261,18 @@ def _update_job_progress(upload_id: str):
         progress = int((received_bytes / total_size) * 100) if total_size > 0 else 0
         progress = min(progress, 99)  # Jamais 100% tant que pas terminé
 
+        # v11.1.1: Scanner le dossier assembled/ pour obtenir la taille RÉELLE des fichiers terminés
+        # Cohérent avec l'agent macOS qui scanne le dossier destination
+        real_transferred_files, real_transferred_size = _scan_assembled_folder(upload_id, completed_files_set)
+
         # Mettre à jour le job dans tasks.json
         # v10.12.1: Ne pas écraser speed si la PWA l'a déjà envoyée
         # La PWA envoie la vitesse réelle via update-status, on ne veut pas l'écraser
         update_job_status(job_id, {
             "progress": progress,
-            "completed_files": len(completed_files_set)
+            "completed_files": len(completed_files_set),
+            "transferred_files": real_transferred_files,  # v11.1.1: Fichiers réellement terminés
+            "transferred_size": real_transferred_size      # v11.1.1: Taille réelle sur disque
             # speed: supprimé - géré par la PWA via syncStatusToServer()
         })
 
@@ -802,8 +871,18 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
     # Calculer la signature (pour compatibilité doublon)
     signature = f"{upload_info['total_size']}_{xxhash.xxh64(upload_id.encode()).hexdigest()}"
 
+    # v11.1.1: Scanner le dossier final pour obtenir la taille réelle transférée
+    # C'est une mesure de sécurité pour vérifier que la taille annoncée correspond à la réalité
+    scan_result = _scan_destination(final_path_ui)
+    real_transferred_files = scan_result.get("transferred_files", total_files)
+    real_transferred_size = scan_result.get("transferred_size", upload_info.get("total_size", 0))
+
+    if scan_result.get("error"):
+        logger.warning(f"⚠️ Scan final échoué pour {job_id}: {scan_result.get('error')}")
+
     # Mettre à jour le job existant dans tasks.json (au lieu d'en créer un nouveau)
     # v10.19: S'assurer que completed_files = total_files à la fin
+    # v11.1.1: Ajouter transferred_size depuis scan réel du NAS
     update_job_status(job_id, {
         "status": "VERIFIED_OK",  # Transfert + vérification OK
         "progress": 100,
@@ -813,6 +892,8 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
         "final_path": final_path_ui,
         "verification_progress": 100,
         "completed_files": total_files,  # v10.19: Forcer le compteur final
+        "transferred_files": real_transferred_files,  # v11.1.1: Nombre réel de fichiers sur le NAS
+        "transferred_size": real_transferred_size,  # v11.1.1: Taille réelle sur le NAS
         "command": None  # Effacer toute commande en attente
     })
 

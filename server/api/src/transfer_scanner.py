@@ -145,10 +145,11 @@ def _scanner_loop():
             full_state = state_module.get_full_state()
             all_jobs = full_state.get("jobs", [])
 
-            # Filtrer les jobs en cours de transfert
+            # Filtrer les jobs en cours de transfert OU en pause
+            # v11.1.1: Ajout PAUSED et PAUSING pour afficher la taille transférée
             running_jobs = [
                 j for j in all_jobs
-                if j.get("status") in ("RUNNING", "RESUMING", "VERIFYING_SERVER")
+                if j.get("status") in ("RUNNING", "RESUMING", "VERIFYING_SERVER", "PAUSED", "PAUSING")
                 and not j.get("_pwa_upload")  # PWA gère son propre comptage
             ]
 
