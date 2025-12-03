@@ -97,6 +97,31 @@ ssh nas-ogmit "sudo /usr/local/bin/docker-compose -f /volume1/O-GMIT_Server/dock
 
 **Note:** Le dashboard Streamlit a été supprimé en v11.0.0, remplacé par React.
 
+### ⚠️ IMPORTANT : Différence de déploiement API vs Dashboard
+
+Les services ont des méthodes de déploiement **différentes** :
+
+| Service | Méthode | Après modification du code |
+|---------|---------|---------------------------|
+| **API** | Volume monté | `docker restart ogmit-api-server` suffit |
+| **Dashboard** | Image compilée | Doit être **rebuild** (voir ci-dessous) |
+| **PWA** | Volume monté | `docker restart ogmit-pwa-server` suffit |
+
+**Pour déployer des modifications du Dashboard React :**
+
+```bash
+# 1. Build le code React (sur le Mac via SMB)
+cd /Volumes/O-GMIT_Server/dashboard && npm run build
+
+# 2. Reconstruire l'image Docker (sur le NAS)
+ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build dashboard"
+
+# 3. Relancer avec la nouvelle image
+ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose up -d dashboard"
+```
+
+Un simple `docker restart` ne suffit PAS pour le Dashboard car les fichiers sont copiés dans l'image au moment du build, pas montés en volume.
+
 ### Token API Admin
 
 ```bash
