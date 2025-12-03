@@ -1,6 +1,6 @@
 # O-GMIT - Guide Claude Code
 
-**Version actuelle:** v11.1.1
+**Version actuelle:** v11.1.2
 **Date de mise à jour:** 2025-12-03
 
 ---
@@ -459,7 +459,8 @@ python3 src/main.py
 
 | Date | Version | Changements majeurs |
 |------|---------|---------------------|
-| 2025-12-03 | **v11.1.1** | PWA transferred_size réel (scan dossier assembled/), jobs en pause scannés, interface "Aujourd'hui" unifiée, corrections bugs archived/disconnected |
+| 2025-12-03 | **v11.1.2** | PWA REPAIR ciblé (feature parity macOS), optimisation rsync RESUME (--partial), REPAIR batch (--files-from), fix icônes agents web dans HistoryPanel |
+| 2025-12-03 | v11.1.1 | PWA transferred_size réel (scan dossier assembled/), jobs en pause scannés, interface "Aujourd'hui" unifiée, corrections bugs archived/disconnected |
 | 2025-12-03 | v11.1.0 | Heartbeat PWA (agents web visibles même sans transfert), Historique repliable avec conservation filtres, cohérence icônes (Globe/Monitor/Disc) |
 | 2025-12-03 | v11.0.0 | Suppression Streamlit, React devient le dashboard principal, restructuration complète |
 | 2025-12-02 | v10.19.7 | Calcul final_path côté serveur, correction bugs dashboard |
@@ -491,7 +492,7 @@ docs/
 
 ### Contexte
 
-La Brique 1 (Rushes Backup) est stable en v11.1.1. La prochaine étape est la Brique 2 qui comprend :
+La Brique 1 (Rushes Backup) est stable en v11.1.2. La prochaine étape est la Brique 2 qui comprend :
 
 1. **Rush Detection** : Distinguer les vrais rushes des fichiers système/metadata
 2. **Organization** : Structure propre par jour/cadreur/caméra (liens symboliques)
