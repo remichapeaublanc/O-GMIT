@@ -204,24 +204,6 @@ export function Sidebar({
         {systemStats?.files && (
           <div className="mt-4 pt-4 border-t border-ogmit-border space-y-1.5">
             <div className="flex justify-between text-xs">
-              <span className="text-ogmit-text-muted">Fichiers indexés</span>
-              <span className="text-ogmit-text">
-                {systemStats.files.total_files?.toLocaleString() ?? '-'}
-              </span>
-            </div>
-            <div className="flex justify-between text-xs">
-              <span className="text-ogmit-text-muted">Données indexées</span>
-              <span className="text-ogmit-text">
-                {formatBytesRound(systemStats.files.total_size)}
-              </span>
-            </div>
-            <div className="flex justify-between text-xs">
-              <span className="text-ogmit-text-muted">Données réelles</span>
-              <span className="text-ogmit-text">
-                {formatBytesRound(systemStats.files.real_size)}
-              </span>
-            </div>
-            <div className="flex justify-between text-xs pt-1 border-t border-ogmit-border/50">
               <span className="text-ogmit-text-muted">Fichiers aujourd'hui</span>
               <span className="text-emerald-400">
                 {systemStats.files.today_files?.toLocaleString() ?? '0'}
@@ -231,6 +213,24 @@ export function Sidebar({
               <span className="text-ogmit-text-muted">Données aujourd'hui</span>
               <span className="text-emerald-400">
                 {formatBytesRound(systemStats.files.today_size)}
+              </span>
+            </div>
+            <div className="flex justify-between text-xs pt-1 border-t border-ogmit-border/50">
+              <span className="text-ogmit-text-muted">Données réelles</span>
+              <span className="text-ogmit-text">
+                {formatBytesRound(systemStats.files.real_size)}
+              </span>
+            </div>
+            <div className="flex justify-between text-xs">
+              <span className="text-ogmit-text-muted">Fichiers indexés</span>
+              <span className="text-ogmit-text">
+                {systemStats.files.total_files?.toLocaleString() ?? '-'}
+              </span>
+            </div>
+            <div className="flex justify-between text-xs">
+              <span className="text-ogmit-text-muted">Données indexées</span>
+              <span className="text-ogmit-text">
+                {formatBytesRound(systemStats.files.total_size)}
               </span>
             </div>
           </div>
