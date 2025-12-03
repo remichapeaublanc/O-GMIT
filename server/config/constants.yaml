@@ -150,3 +150,12 @@ cache:
 
   # Durée de vie du cache état (secondes)
   state_ttl: 5
+
+# -----------------------------------------------------------------------------
+# TRANSFER SCAN - Scan des transferts en cours (v10.19)
+# -----------------------------------------------------------------------------
+transfer_scan:
+  # Intervalle entre les scans des dossiers de destination (secondes)
+  # Plus petit = plus réactif mais plus de charge I/O
+  # Plus grand = moins de charge mais données moins fraîches
+  interval_seconds: 10

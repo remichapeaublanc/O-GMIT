@@ -2,7 +2,7 @@
 
 **Date de création**: 28 novembre 2025
 **Dernière mise à jour**: 3 décembre 2025
-**Version actuelle**: v10.19.7
+**Version actuelle**: v11.0.0
 
 Ce document liste les fonctionnalités à développer ou améliorer, classées par priorité.
 
@@ -114,7 +114,7 @@ Ce document liste les fonctionnalités à développer ou améliorer, classées p
 
 **Description**: Essayer de régler le problème du compte des fichiers et taille déjà transférés. Les compteurs ne reflètent pas toujours la réalité.
 
-**Note**: Partiellement corrigé en v10.19.7 (total_files envoyé au démarrage).
+**Note**: Partiellement corrigé en v11.0.0 (total_files envoyé au démarrage).
 
 ---
 
@@ -245,7 +245,7 @@ config/
 
 ## Terminé
 
-### v10.19.7 (3 décembre 2025)
+### v11.0.0 (3 décembre 2025)
 
 #### Calcul chemin destination côté serveur ✅
 **Description**: Le serveur calcule maintenant `final_path` avec incrément automatique, conformément à "Le Serveur décide, l'Agent obéit".

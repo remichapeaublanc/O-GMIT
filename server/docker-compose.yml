@@ -1,63 +1,62 @@
+# O-GMIT v11.0.0 - Docker Compose Configuration
+# Orchestrator - Global Media Ingest Tool
+#
+# Services:
+#   - api: FastAPI backend (port 9000)
+#   - dashboard: React frontend (port 8501)
+#   - pwa: PWA Agent Web (port 8080)
+
 version: '3.8'
 
 services:
-  # SERVICE 1: Le "Cerveau" API (FastAPI)
+  # ============================================================
+  # SERVICE 1: API (FastAPI)
+  # Le "cerveau" - gère toute la logique métier
+  # ============================================================
   api:
     build:
       context: ./api
     container_name: ogmit-api-server
     restart: unless-stopped
     ports:
-      - "${API_PORT}:9000"
+      - "${API_PORT:-9000}:9000"
     volumes:
-      # v10.15.1: Utiliser type: bind avec création automatique si manquant
+      # Configuration partagée
       - type: bind
         source: ./config
         target: /app/config
         bind:
           create_host_path: true
+      # Données persistantes
       - type: bind
         source: ./data
         target: /app/data
         bind:
           create_host_path: true
-      # Montage du code source pour le Hot-Reload
+      # Code source (hot-reload en dev)
       - ./api/src:/app
-      # Montage du fichier tokens (v9.0 Beta Auth)
+      # Tokens d'authentification
       - ./api/tokens.yaml:/app/tokens.yaml:ro
-      # Montage du volume de données NAS (lecture/écriture pour uploads PWA)
+      # Volume de données NAS
       - /volume1/O-GMIT_Data:/app/mnt_data:rw
-      # v10.17: Montage /proc du host pour stats système réelles (lecture seule)
+      # Stats système (lecture seule)
       - /proc:/host/proc:ro
     environment:
-      - LOG_LEVEL=${LOG_LEVEL}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - STATE_FILE_PATH=/app/data/tasks.json
       - CONFIG_FILE_PATH=/app/config/settings.yaml
-      # Variable pour indiquer au code où chercher les fichiers
       - NAS_ROOT_MOUNT_POINT=/app/mnt_data
-      # Variable pour le dossier temporaire des uploads PWA (v10.0)
       - UPLOADS_DIR=/app/mnt_data/.uploads_temp
-      # Variable pour l'index des fichiers (v10.15)
       - DATA_DIR=/app/data
       - API_TOKEN=${API_TOKEN}
-      # v10.17: Credentials API Synology DSM pour stats système réelles
+      # Synology DSM API
       - SYNOLOGY_HOST=192.168.1.200
       - SYNOLOGY_PORT=65010
       - SYNOLOGY_USER=ogmit_service
-      - SYNOLOGY_PASS=Ogmit014789!
+      - SYNOLOGY_PASS=${SYNOLOGY_PASS}
       - TZ=Europe/Paris
-
-    # Force le DNS (pour le build et l'accès internet)
-    dns: [ "1.1.1.1" ]
-
-    # On ajoute --log-level warning pour uvicorn (accès HTTP)
-    # Mais l'application (Python) gardera son niveau INFO défini par la variable d'env
-    # --timeout-keep-alive 300: garde les connexions ouvertes 5 min pour gros uploads
-    # --limit-concurrency 50: limite les connexions simultanées
+    dns: ["1.1.1.1"]
     command: uvicorn main:app --host 0.0.0.0 --port 9000 --reload --log-level warning --timeout-keep-alive 300
-
-    # v10.14.2: Healthcheck pour détecter si l'API est fonctionnelle
-    # Note: utilise python car curl n'est pas installé dans l'image
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/api/health')"]
       interval: 30s
@@ -65,31 +64,26 @@ services:
       retries: 3
       start_period: 10s
 
-  # SERVICE 2: Le "Visage" UI (Streamlit)
-  ui:
+  # ============================================================
+  # SERVICE 2: Dashboard (React)
+  # Interface principale - remplace Streamlit depuis v11.0.0
+  # ============================================================
+  dashboard:
     build:
-      context: ./ui
-    container_name: ogmit-ui-server
+      context: ./dashboard
+    container_name: ogmit-dashboard
     restart: unless-stopped
     ports:
-      - "${UI_PORT}:8501"
-    volumes:
-      - ./ui/src:/app
-      # v10.17: Montage NAS en lecture seule pour monitoring stockage
-      - /volume1/O-GMIT_Data:/data:ro
+      - "${DASHBOARD_PORT:-8501}:80"
     environment:
-      - LOG_LEVEL=${LOG_LEVEL}
-      - API_URL=http://api:9000
-      # API_TOKEN retiré volontairement (v10.2 Sécurité)
-      # Force l'authentification manuelle via le formulaire de login
-      - NAS_MOUNT_PATH=/data
       - TZ=Europe/Paris
+    depends_on:
+      - api
 
-    # Force le DNS
-    dns: [ "1.1.1.1" ]
-
-  # SERVICE 3: PWA Static Files (v10.0)
-  # Sert les fichiers statiques de la PWA (index.html, manifest.json)
+  # ============================================================
+  # SERVICE 3: PWA Agent Web
+  # Application mobile pour transferts depuis téléphone/tablette
+  # ============================================================
   pwa:
     image: nginx:alpine
     container_name: ogmit-pwa-server
@@ -97,24 +91,10 @@ services:
     ports:
       - "${PWA_PORT:-8080}:80"
     volumes:
-      - ./ui/pwa:/usr/share/nginx/html:ro
-      - ./ui/pwa/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./pwa:/usr/share/nginx/html:ro
+      - ./pwa/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     environment:
       - TZ=Europe/Paris
-
-  # SERVICE 4: Dashboard React (v10.19 - Prototype)
-  # Nouvelle interface React en parallèle de Streamlit pour comparaison
-  ui-react:
-    build:
-      context: ./ui-react
-    container_name: ogmit-react-server
-    restart: unless-stopped
-    ports:
-      - "${REACT_PORT:-8502}:80"
-    environment:
-      - TZ=Europe/Paris
-    depends_on:
-      - api
 
 networks:
   default:

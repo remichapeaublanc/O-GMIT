@@ -389,7 +389,7 @@ O-GMIT est un écosystème de 4 briques logicielles :
 
 | Brique | Nom | Statut | Description |
 |--------|-----|--------|-------------|
-| 1 | **Rushes Backup** | En développement (v10.19.x) | Sauvegarde sécurisée des cartes vers le NAS |
+| 1 | **Rushes Backup** | En développement (v11.0.0x) | Sauvegarde sécurisée des cartes vers le NAS |
 | 2 | Rushes Preparation | Planifié | Organisation des rushes pour le montage (liens symboliques) |
 | 3 | Operators Notes | Planifié | Annotations des cadreurs liées aux fichiers |
 | 4 | Editor Assistant | Planifié | Génération automatique de projets Premiere Pro |
