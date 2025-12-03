@@ -1,5 +1,5 @@
         // O-GMIT PWA Uploader - Client JavaScript
-        // Version 10.17.16 - Fix: masquer status message avant modal pour éviter confusion
+        // Version 11.0.0 - Major restructuration projet (suppression Streamlit)
         // ============================================================
 
         // Configuration
@@ -1760,6 +1760,9 @@
 
             // Fichiers explicitement ignores
             if (IGNORED_FILES.includes(fileName)) return true;
+
+            // v11.0.0: Exclure les fichiers MHL JSON (manifestes générés)
+            if (fileName.endsWith('.mhl.json')) return true;
 
             // Prefixes ignores (fichiers caches, resource forks)
             for (const prefix of IGNORED_PREFIXES) {

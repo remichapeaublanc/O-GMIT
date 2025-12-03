@@ -151,11 +151,15 @@ def _save_state(state: dict):
 def get_full_state() -> dict:
     """
     Retourne l'état complet avec nettoyage automatique des jobs bloqués.
+    v11.0.0 BUG01: Filtre les jobs masqués (visible: false) pour qu'ils
+    disparaissent effectivement de l'interface.
     """
     with STATE_LOCK:
         state = _read_state()
         # v10.17.23: Auto-timeout des jobs CANCELLING sans réponse agent
         _timeout_cancelling_jobs(state)
+        # v11.0.0 BUG01: Filtrer les jobs masqués (visible: false)
+        state["jobs"] = [j for j in state.get("jobs", []) if j.get("visible", True)]
         return state
 
 

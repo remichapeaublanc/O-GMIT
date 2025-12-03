@@ -47,6 +47,28 @@ function cleanAgentName(raw: string): string {
   return raw.replace(/-[a-fA-F0-9]{4,6}$/, '').trim() || 'Inconnu';
 }
 
+// v11.0.0 DATE02: Helper pour obtenir la date locale au format YYYY-MM-DD
+// Évite le problème de toISOString() qui utilise UTC et peut décaler d'un jour
+function getLocalDateString(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+// v11.0.0 DATE01: Valide qu'une date est dans la plage autorisée
+function isValidDate(dateStr: string, minDate: string, maxDate: string): boolean {
+  if (!dateStr || dateStr.length !== 10) return false;
+  // Vérifier le format YYYY-MM-DD
+  const regex = /^\d{4}-\d{2}-\d{2}$/;
+  if (!regex.test(dateStr)) return false;
+  // Vérifier que la date est parseable
+  const date = new Date(dateStr);
+  if (isNaN(date.getTime())) return false;
+  // Vérifier la plage
+  return dateStr >= minDate && dateStr <= maxDate;
+}
+
 export function CreateJobForm({
   drives,
   heartbeats,
@@ -68,7 +90,7 @@ export function CreateJobForm({
   const [camera, setCamera] = useState('');
   const [customCamera, setCustomCamera] = useState('');
   const [shootDate, setShootDate] = useState(() => {
-    return new Date().toISOString().split('T')[0];
+    return getLocalDateString();  // v11.0.0 DATE02: Utiliser date locale
   });
   const [project, setProject] = useState('');
 
@@ -173,6 +195,11 @@ export function CreateJobForm({
       showToast('Veuillez entrer un nom de caméra', 'warning');
       return;
     }
+    // v11.0.0 DATE01: Validation de la date
+    if (!isValidDate(shootDate, minDateStr, todayStr)) {
+      showToast(`Date invalide (doit être entre ${minDateStr} et ${todayStr})`, 'warning');
+      return;
+    }
 
     const params: CreateJobParams = {
       agent_id: drive.agentId,
@@ -252,10 +279,11 @@ export function CreateJobForm({
   const projects = configLists?.projects || [];
   const maxDaysPast = configLists?.date_config?.max_days_past || 14;
 
+  // v11.0.0 DATE02: Utiliser date locale pour éviter décalage UTC
   const minDate = new Date();
   minDate.setDate(minDate.getDate() - maxDaysPast);
-  const minDateStr = minDate.toISOString().split('T')[0];
-  const todayStr = new Date().toISOString().split('T')[0];
+  const minDateStr = getLocalDateString(minDate);
+  const todayStr = getLocalDateString();
 
   return (
     <div className="bg-ogmit-card rounded-lg border border-ogmit-border">
@@ -318,8 +346,18 @@ export function CreateJobForm({
                   min={minDateStr}
                   max={todayStr}
                   onChange={(e) => setShootDate(e.target.value)}
-                  className="w-full bg-ogmit-bg border border-ogmit-border rounded-lg px-3 py-2 text-ogmit-text focus:outline-none focus:ring-2 focus:ring-ogmit-accent"
+                  className={`w-full bg-ogmit-bg border rounded-lg px-3 py-2 text-ogmit-text focus:outline-none focus:ring-2 focus:ring-ogmit-accent ${
+                    isValidDate(shootDate, minDateStr, todayStr)
+                      ? 'border-ogmit-border'
+                      : 'border-red-500/50 ring-1 ring-red-500/30'
+                  }`}
                 />
+                {/* v11.0.0 DATE01: Message d'erreur si date invalide */}
+                {!isValidDate(shootDate, minDateStr, todayStr) && shootDate && (
+                  <p className="text-xs text-red-400 mt-1">
+                    Date hors plage ({minDateStr} à {todayStr})
+                  </p>
+                )}
               </div>
 
               {/* Projet (si plusieurs) */}

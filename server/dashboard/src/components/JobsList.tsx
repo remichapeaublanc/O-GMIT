@@ -53,10 +53,20 @@ function formatStats(stats: SectionStats, section: 'today' | 'history'): string 
 export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, onDeleteConfirm }: JobsListProps) {
   const [historyExpanded, setHistoryExpanded] = useState(false);
 
-  // Séparer les jobs: Aujourd'hui (non-archivés) et Historique (archivés + anciens)
+  // v11.0.0 H04: Statuts actifs qui ne doivent JAMAIS aller en historique
+  // Même après minuit, ces jobs restent dans "Aujourd'hui"
+  const ACTIVE_STATUSES = [
+    'PENDING', 'RUNNING', 'PAUSED', 'PAUSING', 'RESUMING',
+    'CANCELLING', 'VERIFYING_SERVER', 'REVERIFY', 'REPAIR_NEEDED'
+  ];
+
+  // Séparer les jobs: Aujourd'hui (non-archivés + actifs) et Historique (archivés + terminés anciens)
   const { todayJobs, historyJobs } = useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
     const sortedJobs = [...jobs].sort((a, b) => b.created_at - a.created_at);
+
+    // H04: Un job est "actif" s'il est dans un statut actif (peu importe sa date)
+    const isActiveJob = (j: Job) => ACTIVE_STATUSES.includes(j.status);
 
     const todayAll = sortedJobs.filter((j) => {
       const jobDate = new Date(j.created_at * 1000).toISOString().split('T')[0];
@@ -64,12 +74,18 @@ export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, 
     });
 
     // Aujourd'hui: jobs d'aujourd'hui ET non archivés
+    // + jobs ACTIFS d'hier qui n'ont pas encore terminé (H04)
     const todayActive = todayAll.filter((j) => !j.archived);
+    const oldButActive = sortedJobs.filter((j) => {
+      const jobDate = new Date(j.created_at * 1000).toISOString().split('T')[0];
+      return jobDate !== today && isActiveJob(j) && !j.archived;
+    });
 
-    // Historique: jobs anciens OU archivés (y compris archivés d'aujourd'hui)
+    // Historique: jobs anciens terminés OU archivés (y compris archivés d'aujourd'hui)
     const oldJobs = sortedJobs.filter((j) => {
       const jobDate = new Date(j.created_at * 1000).toISOString().split('T')[0];
-      return jobDate !== today;
+      // Exclure les jobs actifs (ils vont dans Aujourd'hui)
+      return jobDate !== today && !isActiveJob(j);
     });
     const archivedToday = todayAll.filter((j) => j.archived);
 
@@ -77,7 +93,7 @@ export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, 
     const history = [...oldJobs, ...archivedToday].sort((a, b) => b.created_at - a.created_at);
 
     return {
-      todayJobs: todayActive,
+      todayJobs: [...todayActive, ...oldButActive].sort((a, b) => b.created_at - a.created_at),
       historyJobs: history,
     };
   }, [jobs]);
