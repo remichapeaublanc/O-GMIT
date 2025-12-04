@@ -18,7 +18,8 @@ from state import (
     clean_inactive_agents,
     unarchive_all_jobs,
     unarchive_specific_job,
-    delete_job_permanently
+    delete_job_permanently,
+    add_history_entry  # v11.2: Traçabilité
 )
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,15 @@ def admin_clean_history(
 def admin_archive_job_endpoint(job_id: str, token_info: Dict = Depends(verify_token)):
     """Archive un job spécifique."""
     logger.info(f"Admin archive job {job_id} by {token_info['name']}")
+
+    # v11.2: Traçabilité - Archivage
+    add_history_entry(
+        job_id=job_id,
+        action="JOB_ARCHIVED",
+        actor_type="user",
+        actor_name=token_info.get("name", "Inconnu")
+    )
+
     success = archive_specific_job(job_id)
     if success:
         return {"status": "success"}
@@ -88,6 +98,15 @@ def admin_unarchive_job(job_id: str, token_info: Dict = Depends(verify_token)):
     Remet archived: false pour faire remonter le job dans "Aujourd'hui".
     """
     logger.info(f"🔄 Dé-archivage job {job_id} par {token_info['name']}")
+
+    # v11.2: Traçabilité - Dé-archivage
+    add_history_entry(
+        job_id=job_id,
+        action="JOB_UNARCHIVED",
+        actor_type="user",
+        actor_name=token_info.get("name", "Inconnu")
+    )
+
     success = unarchive_specific_job(job_id)
     if success:
         return {"status": "success", "job_id": job_id, "message": "Job dé-archivé"}
@@ -127,6 +146,16 @@ def admin_delete_job(job_id: str, token_info: Dict = Depends(verify_token)):
         )
 
     logger.warning(f"🗑️ Demande de suppression job {job_id} par {token_info['name']}")
+
+    # v11.2: Traçabilité - Suppression définitive
+    # Note: On ajoute l'entrée AVANT la suppression, car après le job n'existe plus
+    add_history_entry(
+        job_id=job_id,
+        action="JOB_DELETED",
+        actor_type="user",
+        actor_name=token_info.get("name", "Inconnu"),
+        details={"reason": "Suppression définitive demandée par admin"}
+    )
 
     result = delete_job_permanently(job_id)
 

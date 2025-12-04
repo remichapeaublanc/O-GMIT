@@ -5,7 +5,33 @@ import logging
 import time
 import shutil
 import datetime
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Literal
+
+# v11.2: Types pour le système de traçabilité
+HistoryActionType = Literal[
+    # Authentification
+    "LOGIN", "LOGOUT", "SESSION_EXPIRED",
+    # Cycle de vie du job
+    "JOB_CREATED", "JOB_CLAIMED", "JOB_STARTED",
+    "JOB_PAUSED", "JOB_RESUMED", "JOB_CANCELLED",
+    # Transfert et vérification
+    "TRANSFER_COMPLETE", "VERIFICATION_STARTED", "VERIFIED_OK", "CORRUPTED",
+    "REVERIFY_REQUESTED", "REPAIR_REQUESTED", "REPAIR_COMPLETE",
+    # Archivage et suppression
+    "JOB_ARCHIVED", "JOB_UNARCHIVED", "JOB_DELETED",
+    # Métadonnées
+    "METADATA_UPDATED",
+    # Éjection
+    "EJECT_REQUESTED", "EJECTED",
+    # Cartes
+    "CARD_DETECTED", "CARD_REMOVED",
+    # Agent
+    "AGENT_CONNECTED", "AGENT_DISCONNECTED",
+    # Erreurs
+    "ERROR", "STATUS_CHANGED"
+]
+
+ActorType = Literal["user", "agent", "system", "pwa"]
 
 log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(level=log_level, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -976,3 +1002,131 @@ def get_active_pwa_sessions() -> List[Dict[str, Any]]:
     active.sort(key=lambda x: x["last_seen_ago"])
 
     return active
+
+
+# =============================================================================
+# v11.2: SYSTÈME DE TRAÇABILITÉ - HISTORIQUE DES ACTIONS
+# =============================================================================
+
+def add_history_entry(
+    job_id: str,
+    action: str,
+    actor_type: str = "system",
+    actor_name: str = None,
+    actor_id: str = None,
+    session_id: str = None,
+    details: Dict[str, Any] = None
+) -> bool:
+    """
+    v11.2: Ajoute une entrée dans l'historique d'un job.
+
+    Cette fonction est le point central de traçabilité. Chaque action
+    importante sur un job doit passer par ici.
+
+    Args:
+        job_id: ID du job concerné
+        action: Type d'action (voir HistoryActionType)
+        actor_type: "user", "agent", "system", ou "pwa"
+        actor_name: Nom de l'acteur (token_name pour user, agent_id pour agent)
+        actor_id: ID technique de l'acteur (optionnel)
+        session_id: ID de session Dashboard/PWA (optionnel)
+        details: Dictionnaire avec des détails supplémentaires (optionnel)
+
+    Returns:
+        True si l'entrée a été ajoutée, False sinon
+
+    Example:
+        add_history_entry(
+            job_id="job_xxx",
+            action="JOB_PAUSED",
+            actor_type="user",
+            actor_name="Rémi",
+            session_id="abc123",
+            details={"progress": 45}
+        )
+    """
+    entry = {
+        "timestamp": datetime.datetime.now().isoformat(),
+        "action": action,
+        "actor": {
+            "type": actor_type
+        }
+    }
+
+    # Ajouter les infos de l'acteur selon le type
+    if actor_name:
+        if actor_type == "user" or actor_type == "pwa":
+            entry["actor"]["token_name"] = actor_name
+        elif actor_type == "agent":
+            entry["actor"]["agent_id"] = actor_name
+
+    if actor_id:
+        entry["actor"]["id"] = actor_id
+
+    if session_id:
+        entry["actor"]["session_id"] = session_id[:8] if len(session_id) > 8 else session_id
+
+    # Ajouter les détails si présents
+    if details:
+        entry["details"] = details
+
+    with STATE_LOCK:
+        state = _read_state()
+        for job in state.get("jobs", []):
+            if job.get("id") == job_id:
+                # Initialiser l'historique si absent
+                if "history" not in job:
+                    job["history"] = []
+
+                # Ajouter l'entrée
+                job["history"].append(entry)
+
+                # Limiter la taille de l'historique (garder les 100 dernières entrées)
+                if len(job["history"]) > 100:
+                    job["history"] = job["history"][-100:]
+
+                _save_state(state)
+                logger.debug(f"📝 Historique {job_id}: {action} par {actor_type}:{actor_name}")
+                return True
+
+        logger.warning(f"⚠️ add_history_entry: job {job_id} non trouvé")
+        return False
+
+
+def get_job_history(job_id: str) -> List[Dict[str, Any]]:
+    """
+    v11.2: Récupère l'historique complet d'un job.
+
+    Args:
+        job_id: ID du job
+
+    Returns:
+        Liste des entrées d'historique (plus récent en dernier)
+    """
+    with STATE_LOCK:
+        state = _read_state()
+        for job in state.get("jobs", []):
+            if job.get("id") == job_id:
+                return job.get("history", [])
+    return []
+
+
+def create_history_actor_from_token(token_info: Dict[str, Any], session_id: str = None) -> Dict[str, Any]:
+    """
+    v11.2: Crée un dictionnaire actor à partir d'un token_info.
+
+    Fonction utilitaire pour extraire les infos d'acteur depuis le token_info
+    retourné par verify_token().
+
+    Args:
+        token_info: Dict avec name, role, permissions
+        session_id: ID de session optionnel
+
+    Returns:
+        Dict avec actor_type, actor_name, session_id
+    """
+    return {
+        "actor_type": "user",
+        "actor_name": token_info.get("name", "Unknown"),
+        "session_id": session_id
+    }

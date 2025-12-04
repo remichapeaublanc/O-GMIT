@@ -25,7 +25,8 @@ from state import (
     check_duplicate_signature,
     update_agent_drives,
     handle_agent_disconnect,
-    clear_source_card_for_old_jobs  # v10.19.7
+    clear_source_card_for_old_jobs,  # v10.19.7
+    add_history_entry  # v11.2: Traçabilité
 )
 from config_lists import validate_shoot_date
 from models import (
@@ -270,6 +271,22 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
     # v10.19.7: Log avec final_path complet
     logger.info(f"🆕 Nouveau Job créé{mode_info} : {job_id} -> {final_path}")
 
+    # v11.2: Traçabilité - Ajouter l'entrée dans l'historique du job
+    add_history_entry(
+        job_id=job_id,
+        action="JOB_CREATED",
+        actor_type="user",
+        actor_name=token_info.get("name", "Inconnu"),
+        details={
+            "project_name": req.project_name,
+            "cadreur": req.cadreur,
+            "camera": req.camera,
+            "shoot_date": req.shoot_date,
+            "delta_mode": req.delta_mode,
+            "final_path": final_path
+        }
+    )
+
     # v10.19.7: Réinitialiser source_card_available sur les anciens jobs de cette carte
     # Évite que les anciens jobs affichent "Carte détectée" alors qu'un nouveau job est en cours
     cleared = clear_source_card_for_old_jobs(req.agent_id, req.drive_mountpoint, exclude_job_id=job_id)
@@ -307,6 +324,14 @@ def claim_job_endpoint(job_id: str, token_info: Dict = Depends(verify_token)):
     logger.debug(f"Claim job {job_id} by {token_info['name']}")
     job = get_job(job_id)
     if job:
+        # v11.2: Traçabilité - Agent claim le job
+        add_history_entry(
+            job_id=job_id,
+            action="JOB_CLAIMED",
+            actor_type="agent",
+            actor_name=token_info.get("name", "Inconnu"),
+            details={"agent_id": job.get("agent_id")}
+        )
         return {"status": "success", "job": job}
     return {"status": "not_found"}
 
@@ -354,6 +379,35 @@ def update_job(
             updates["cancelled_by"] = "admin"
             logger.info(f"🛑 Job {job_id} annulé par admin: {token_info.get('name')}")
 
+        # v11.2: Traçabilité - Annulation
+        add_history_entry(
+            job_id=job_id,
+            action="JOB_CANCELLED",
+            actor_type="user",
+            actor_name=token_info.get("name", "Inconnu"),
+            details={"progress": job.get("progress", 0), "previous_status": job.get("status")}
+        )
+
+    # v11.2: Traçabilité - Pause
+    if req.status in ["PAUSE", "PAUSING", "PAUSED"]:
+        add_history_entry(
+            job_id=job_id,
+            action="JOB_PAUSED",
+            actor_type="user",
+            actor_name=token_info.get("name", "Inconnu"),
+            details={"progress": job.get("progress", 0)}
+        )
+
+    # v11.2: Traçabilité - Reprise
+    if req.status in ["RESUME", "RESUMING"]:
+        add_history_entry(
+            job_id=job_id,
+            action="JOB_RESUMED",
+            actor_type="user",
+            actor_name=token_info.get("name", "Inconnu"),
+            details={"progress": job.get("progress", 0)}
+        )
+
     # Détecter les changements de statut importants pour le log d'activité
     old_status = job.get("status", "")
     new_status = req.status
@@ -375,6 +429,14 @@ def update_job(
             # v10.18: Log centralisé
             log_job("INFO", source, f"Job terminé et vérifié: {job.get('project_name')}/{job.get('cadreur')}",
                     actor=actor, job_id=job_id, details={"final_path": job.get("destination_path", "")})
+            # v11.2: Traçabilité
+            add_history_entry(
+                job_id=job_id,
+                action="VERIFIED_OK",
+                actor_type="agent" if source == "agent_macos" else "pwa",
+                actor_name=actor,
+                details={"final_path": job.get("final_path") or job.get("destination_path")}
+            )
 
         elif new_status in ["FAILED", "CORRUPTED", "TRANSFER_ERROR"]:
             # Ne pas logger comme erreur si c'était une annulation volontaire
@@ -390,6 +452,20 @@ def update_job(
                 log_job("ERROR", source, f"Job échoué ({new_status}): {req.error_message or 'Erreur inconnue'}",
                         actor=actor, job_id=job_id, details={"status": new_status})
 
+            # v11.2: Traçabilité - Échec ou Corruption
+            action = "CORRUPTED" if new_status == "CORRUPTED" else "ERROR"
+            add_history_entry(
+                job_id=job_id,
+                action=action,
+                actor_type="agent" if source == "agent_macos" else "pwa",
+                actor_name=actor,
+                details={
+                    "status": new_status,
+                    "error_message": req.error_message,
+                    "progress": job.get("progress", 0)
+                }
+            )
+
         elif new_status in ["CANCELLED", "CANCELLING"]:
             # v10.18: Log centralisé pour annulation (WARNING, pas ERROR)
             cancelled_by = updates.get("cancelled_by", "agent")
@@ -402,10 +478,25 @@ def update_job(
             if old_status == "PENDING":
                 log_job("INFO", source, f"Transfert démarré: {job.get('project_name')}/{job.get('cadreur')}/{job.get('camera')}",
                         actor=actor, job_id=job_id)
+                # v11.2: Traçabilité - Démarrage
+                add_history_entry(
+                    job_id=job_id,
+                    action="JOB_STARTED",
+                    actor_type="agent" if source == "agent_macos" else "pwa",
+                    actor_name=actor
+                )
             # v10.18.2: Ajout de REPAIR_AVAILABLE pour les jobs CORRUPTED
             elif old_status in ["RESUME_AVAILABLE", "REPAIR_AVAILABLE", "FAILED", "PAUSED"]:
                 log_job("INFO", source, f"Transfert repris: {job.get('project_name')}/{job.get('cadreur')}/{job.get('camera')}",
                         actor=actor, job_id=job_id)
+                # v11.2: Traçabilité - Reprise auto par agent
+                add_history_entry(
+                    job_id=job_id,
+                    action="JOB_RESUMED",
+                    actor_type="agent" if source == "agent_macos" else "pwa",
+                    actor_name=actor,
+                    details={"previous_status": old_status}
+                )
 
         elif new_status == "REVERIFY":
             # v10.19: Lancer automatiquement la re-vérification depuis le NAS
@@ -416,6 +507,13 @@ def update_job(
             background_tasks.add_task(reverify_from_nas, job_id)
             log_job("INFO", source, f"Re-vérification lancée depuis le NAS",
                     actor=actor, job_id=job_id)
+            # v11.2: Traçabilité - Re-vérification demandée
+            add_history_entry(
+                job_id=job_id,
+                action="REVERIFY_REQUESTED",
+                actor_type="user",
+                actor_name=actor
+            )
 
     return {"status": "updated" if success else "error"}
 

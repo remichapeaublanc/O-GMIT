@@ -1,0 +1,34 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(*)",
+      "Edit(*)",
+      "Write(/Volumes/O-GMIT_Server/*)",
+      "Write(/Users/example/Documents/O-GMIT_Master/*)",
+      "Bash(git:*)",
+      "Bash(npm:*)",
+      "Bash(npx:*)",
+      "Bash(ssh nas-ogmit:*)",
+      "Bash(rsync:*)",
+      "Bash(curl:*)",
+      "Bash(python3:*)",
+      "Bash(pip:*)",
+      "Bash(docker:*)",
+      "Bash(docker-compose:*)",
+      "Bash(pytest:*)",
+      "Bash(ls:*)",
+      "Bash(mkdir:*)",
+      "Bash(rm:*)",
+      "Bash(cp:*)",
+      "Bash(mv:*)",
+      "Bash(cat:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(grep:*)",
+      "Bash(find:*)",
+      "Bash(chmod:*)",
+      "Bash(touch:*)",
+      "Bash(cd:*)"
+    ]
+  }
+}

@@ -12,7 +12,7 @@ import logging
 import unicodedata
 import xxhash
 
-from state import get_job, update_job_status
+from state import get_job, update_job_status, add_history_entry
 from unified_logs import log_job
 
 logger = logging.getLogger(__name__)
@@ -103,6 +103,14 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
         return
 
     update_job_status(job_id, {"status": "VERIFYING_SERVER", "verification_progress": 0})
+
+    # v11.2: Traçabilité - Démarrage vérification
+    add_history_entry(
+        job_id=job_id,
+        action="VERIFICATION_STARTED",
+        actor_type="system",
+        details={"total_files": len(manifest.get("files", []))}
+    )
 
     files_list = manifest.get("files", [])
     total_files = len(files_list)
