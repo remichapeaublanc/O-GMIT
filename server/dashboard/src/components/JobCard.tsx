@@ -598,23 +598,39 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
             </div>
           )}
 
-          {/* Message carte disponible pour jobs en erreur (sauf CANCELLED qui a son propre message) */}
-          {isError && hasSourceCardAvailable && job.status !== 'CANCELLED' && (
+          {/* v11.1.3: Messages carte disponible adaptés selon le statut */}
+          {/* CORRUPTED : Réparation possible */}
+          {(job.status === 'CORRUPTED' || isRepairAvailable) && hasSourceCardAvailable && (
             <div className="mt-2 bg-blue-500/10 border border-blue-500/30 rounded-lg p-2">
               <span className="text-blue-400 text-sm">
-                {job.status === 'CORRUPTED' || isRepairAvailable
-                  ? '🔧 Carte détectée — Réparation possible depuis la zone d\'import'
-                  : `💡 Carte détectée — Reprise possible depuis la zone d'import${job.progress > 0 ? ` (${job.progress}%)` : ''}`
-                }
+                🔧 Carte détectée — Réparation possible depuis la zone d'import
               </span>
             </div>
           )}
 
-          {/* Message pour statut CANCELLED avec carte disponible */}
+          {/* CANCELLED : Reprise possible (arrêt volontaire) - afficher le pourcentage */}
           {job.status === 'CANCELLED' && hasSourceCardAvailable && (
             <div className="mt-2 bg-blue-500/10 border border-blue-500/30 rounded-lg p-2">
               <span className="text-blue-400 text-sm">
-                💡 Carte détectée — Nouvelle copie possible depuis la zone d'import
+                💡 Carte détectée — Reprise possible depuis la zone d'import{job.progress > 0 ? ` (${job.progress}%)` : ''}
+              </span>
+            </div>
+          )}
+
+          {/* FAILED : Reprise sur erreur (interruption inattendue) */}
+          {job.status === 'FAILED' && hasSourceCardAvailable && (
+            <div className="mt-2 bg-blue-500/10 border border-blue-500/30 rounded-lg p-2">
+              <span className="text-blue-400 text-sm">
+                💡 Carte détectée — Reprise sur erreur possible depuis la zone d'import
+              </span>
+            </div>
+          )}
+
+          {/* Autres erreurs (TRANSFER_ERROR, DISCONNECTED) : message générique */}
+          {isError && hasSourceCardAvailable && !['CORRUPTED', 'CANCELLED', 'FAILED'].includes(job.status) && !isRepairAvailable && (
+            <div className="mt-2 bg-blue-500/10 border border-blue-500/30 rounded-lg p-2">
+              <span className="text-blue-400 text-sm">
+                💡 Carte détectée — Reprise possible depuis la zone d'import{job.progress > 0 ? ` (${job.progress}%)` : ''}
               </span>
             </div>
           )}

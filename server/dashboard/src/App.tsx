@@ -31,10 +31,17 @@ interface CreateJobParams {
 function Dashboard({ userName, userRole, onLogout }: {
   userName: string | null;
   userRole: string | null;
-  onLogout: () => void;
+  onLogout: (message?: string) => void;
 }) {
   // Hook API - ne s'exécute que quand le Dashboard est monté (donc authentifié)
-  const { jobs, agents, drives, heartbeats, pwaSessions, dashboardSessions, isLoading, error, systemStats, refresh } = useApi();
+  const { jobs, agents, drives, heartbeats, pwaSessions, dashboardSessions, isLoading, error, systemStats, authError, refresh } = useApi();
+
+  // v11.1.3: Si erreur d'authentification, rediriger vers login avec message
+  useEffect(() => {
+    if (authError) {
+      onLogout('Session expirée. Veuillez vous reconnecter.');
+    }
+  }, [authError, onLogout]);
 
   // État des dialogs
   const [resumeDialog, setResumeDialog] = useState<{ job: Job; params: CreateJobParams } | null>(null);
@@ -109,7 +116,7 @@ function Dashboard({ userName, userRole, onLogout }: {
 
               {/* Bouton logout */}
               <button
-                onClick={onLogout}
+                onClick={() => onLogout()}
                 className="p-2 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors"
                 title="Déconnexion"
               >
@@ -225,6 +232,8 @@ function App() {
   const [userName, setUserName] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<string | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  // v11.1.3: Message de déconnexion à afficher sur la page de login
+  const [logoutMessage, setLogoutMessage] = useState<string | null>(null);
 
   // Vérifier si un token existe au chargement
   useEffect(() => {
@@ -240,13 +249,16 @@ function App() {
     setIsAuthenticated(true);
     setUserName(name);
     setUserRole(role);
+    setLogoutMessage(null); // Effacer le message après login réussi
   };
 
-  const handleLogout = () => {
+  const handleLogout = (message?: string) => {
     clearApiToken();
     setIsAuthenticated(false);
     setUserName(null);
     setUserRole(null);
+    // v11.1.3: Stocker le message de déconnexion pour l'afficher sur la page de login
+    setLogoutMessage(message || null);
   };
 
   // Écran de chargement pendant la vérification du token
@@ -262,7 +274,7 @@ function App() {
   if (!isAuthenticated) {
     return (
       <ToastProvider>
-        <LoginForm onLogin={handleLogin} />
+        <LoginForm onLogin={handleLogin} sessionExpiredMessage={logoutMessage} />
       </ToastProvider>
     );
   }

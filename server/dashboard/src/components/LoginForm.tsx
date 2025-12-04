@@ -1,13 +1,15 @@
-// Formulaire de connexion
+// Formulaire de connexion - v11.1.3: ajout message session expirée et navigation privée
 import { useState } from 'react';
 import { verifyToken, setApiToken } from '../services/api';
-import { Lock, Loader2 } from 'lucide-react';
+import { Lock, Loader2, AlertTriangle } from 'lucide-react';
 
 interface LoginFormProps {
   onLogin: (name: string, role: string) => void;
+  // v11.1.3: Message optionnel affiché quand la session a expiré
+  sessionExpiredMessage?: string | null;
 }
 
-export function LoginForm({ onLogin }: LoginFormProps) {
+export function LoginForm({ onLogin, sessionExpiredMessage }: LoginFormProps) {
   const [token, setToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +50,14 @@ export function LoginForm({ onLogin }: LoginFormProps) {
           <h1 className="text-2xl font-bold text-ogmit-text">O-GMIT Dashboard</h1>
           <p className="text-ogmit-text-muted mt-1">Version React (Prototype)</p>
         </div>
+
+        {/* v11.1.3: Message de session expirée */}
+        {sessionExpiredMessage && (
+          <div className="mb-4 p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-400 text-sm flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+            <span>{sessionExpiredMessage}</span>
+          </div>
+        )}
 
         {/* Formulaire */}
         <form onSubmit={handleSubmit} className="bg-ogmit-card rounded-xl p-6 border border-ogmit-border">
@@ -99,6 +109,11 @@ export function LoginForm({ onLogin }: LoginFormProps) {
         {/* Aide */}
         <p className="text-center text-xs text-ogmit-text-muted mt-6">
           Contactez l'administrateur pour obtenir un token d'accès
+        </p>
+
+        {/* v11.1.3: Note sur la navigation privée */}
+        <p className="text-center text-xs text-ogmit-text-muted mt-2 opacity-60">
+          ⚠️ Navigation privée : votre session ne sera pas conservée à la fermeture du navigateur
         </p>
       </div>
     </div>

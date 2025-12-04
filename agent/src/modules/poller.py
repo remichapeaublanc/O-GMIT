@@ -86,14 +86,18 @@ async def poll_server(agent_id: str, available_drives: list):
                 elif server_status == "CANCELLING":
                     if not worker.stop_waiting_event.is_set():
                         logger.info(f"🛑 Ordre de CANCEL reçu pour {job_id}. Arrêt immédiat (Sans éjection).")
+                        # v11.1.3: Marquer l'arrêt comme volontaire AVANT d'appeler stop()
+                        # Cela permet au worker de reporter CANCELLED au lieu de FAILED
+                        worker.cancelled_by_user = True
                         await worker.stop()
 
                         # CORRECTIF v9.1.2 : Pas d'éjection automatique sur annulation !
-                        # On force le statut CANCELLED pour confirmer l'arrêt à l'UI.
                         # La carte reste montée pour permettre une nouvelle tentative.
                         worker.stop_waiting_event.set()
+                        # v11.1.3: Le worker reportera lui-même CANCELLED grâce au flag
+                        # On garde ce fallback au cas où le worker n'a pas eu le temps de reporter
                         await loop.run_in_executor(None, lambda: update_job_status(job_id, "CANCELLED",
-                                                                                   error="Arrêt manuel utilisateur"))
+                                                                                   error="Annulé par l'utilisateur"))
 
                 elif server_status == "EJECT_REQUESTED":
                     await worker.eject_source_secured(silent=False)

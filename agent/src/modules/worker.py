@@ -187,6 +187,9 @@ class AsyncRsyncWorker:
         # v10.17.2: Tracker la dernière progression connue pour l'envoyer en cas d'erreur
         self.last_known_progress = 0
 
+        # v11.1.3: Flag pour distinguer arrêt volontaire (CANCELLED) vs interruption (FAILED)
+        self.cancelled_by_user = False
+
         # v10.18: Offset pour reprise - taille des fichiers déjà copiés
         self.bytes_already_copied = 0
 
@@ -889,13 +892,19 @@ class AsyncRsyncWorker:
                     break
 
                 elif return_code in [20, -15, -2, -9]:
-                    # v10.18: Distinguer arrêt utilisateur vs carte arrachée
+                    # v11.1.3: Distinguer arrêt volontaire (CANCELLED) vs interruption (FAILED)
                     # Si la source n'existe plus, c'est que la carte a été retirée
                     if not os.path.exists(self.source):
                         logger.warning(f"⚠️ Source disparue: {self.source} - carte retirée?")
                         await self._report_status("FAILED", error="Carte retirée pendant le transfert")
+                    elif self.cancelled_by_user:
+                        # Arrêt volontaire via bouton "Annuler" du dashboard
+                        logger.info(f"🛑 Transfert annulé volontairement par l'utilisateur")
+                        await self._report_status("CANCELLED", error="Annulé par l'utilisateur")
                     else:
-                        await self._report_status("FAILED", error="Arrêt utilisateur")
+                        # Interruption inattendue (signal externe, crash, etc.)
+                        logger.warning(f"⚠️ Transfert interrompu de manière inattendue (code {return_code})")
+                        await self._report_status("FAILED", error="Transfert interrompu")
                     return
 
                 else:

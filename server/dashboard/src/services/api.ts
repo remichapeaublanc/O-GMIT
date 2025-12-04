@@ -42,20 +42,52 @@ const getHeaders = (): HeadersInit => {
   return headers;
 };
 
+// v11.1.3: Erreurs typées pour distinguer auth vs réseau
+export class AuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuthError';
+  }
+}
+
+export class NetworkError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NetworkError';
+  }
+}
+
+// v11.1.3: Vérifier si le token existe dans localStorage
+export const hasToken = (): boolean => {
+  return !!localStorage.getItem('ogmit_token');
+};
+
 // Fetch wrapper avec gestion d'erreurs
 async function apiFetch<T>(endpoint: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    ...options,
-    headers: {
-      ...getHeaders(),
-      ...options?.headers,
-    },
-  });
+  // v11.1.3: Vérifier si on a un token avant de faire la requête
+  const token = getApiToken();
+  if (!token) {
+    throw new AuthError('Session expirée. Veuillez vous reconnecter.');
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
+      headers: {
+        ...getHeaders(),
+        ...options?.headers,
+      },
+    });
+  } catch (err) {
+    // Erreur réseau (pas de connexion, timeout, etc.)
+    throw new NetworkError('Connexion au serveur perdue. Nouvelle tentative...');
+  }
 
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) {
       clearApiToken();
-      throw new Error('Non autorisé');
+      throw new AuthError('Session expirée. Veuillez vous reconnecter.');
     }
     const error = await response.json().catch(() => ({ detail: 'Erreur serveur' }));
     throw new Error(error.detail || `Erreur ${response.status}`);
