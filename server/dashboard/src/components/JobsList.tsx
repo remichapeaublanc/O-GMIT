@@ -1,4 +1,5 @@
-// Liste des jobs groupés (Aujourd'hui + Historique) - v11.1 Historique repliée par défaut
+// Liste des jobs groupés (Aujourd'hui + Archives) - v11.2.1 Refonte logique archivage
+// v11.2.1: Renommage "Historique" → "Archives", logique simplifiée basée sur flag archived
 import { useMemo, useState } from 'react';
 import type { Job } from '../types/api';
 import { JobCard } from './JobCard';
@@ -39,17 +40,17 @@ function computeStats(jobs: Job[]): SectionStats {
 
 // v11.1.1: formatStats supprimée - affichage simplifié avec badges uniquement
 
-// v11.1: Composant wrapper pour la section Historique (repliée par défaut)
-function HistorySection({
-  historyJobs,
-  todayJobs,
+// v11.2.1: Composant wrapper pour la section Archives (anciennement "Historique")
+function ArchivesSection({
+  archivedJobs,
+  activeJobs,
   onJobAction,
   onEditMetadata,
   onArchiveConfirm,
   onDeleteConfirm,
 }: {
-  historyJobs: Job[];
-  todayJobs: Job[];
+  archivedJobs: Job[];
+  activeJobs: Job[];
   onJobAction?: () => void;
   onEditMetadata?: (job: Job) => void;
   onArchiveConfirm?: (job: Job, action: 'archive' | 'delete') => void;
@@ -57,13 +58,13 @@ function HistorySection({
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
 
-  // Calculer les stats globales de l'historique
-  const historyStats = useMemo(() => {
-    const successCount = historyJobs.filter((j) => isSuccessStatus(j.status)).length;
-    const errorCount = historyJobs.filter((j) => isErrorStatus(j.status)).length;
-    const totalSize = historyJobs.reduce((sum, j) => sum + (j.total_size || 0), 0);
-    return { count: historyJobs.length, successCount, errorCount, totalSize };
-  }, [historyJobs]);
+  // Calculer les stats globales des archives
+  const archiveStats = useMemo(() => {
+    const successCount = archivedJobs.filter((j) => isSuccessStatus(j.status)).length;
+    const errorCount = archivedJobs.filter((j) => isErrorStatus(j.status)).length;
+    const totalSize = archivedJobs.reduce((sum, j) => sum + (j.total_size || 0), 0);
+    return { count: archivedJobs.length, successCount, errorCount, totalSize };
+  }, [archivedJobs]);
 
   return (
     <div className="border border-ogmit-border rounded-lg overflow-hidden">
@@ -79,25 +80,25 @@ function HistorySection({
             <ChevronRight className="w-5 h-5 text-ogmit-text-muted" />
           )}
           <Archive className="w-5 h-5 text-ogmit-accent" />
-          <span className="text-lg font-semibold text-ogmit-text">Historique</span>
+          <span className="text-lg font-semibold text-ogmit-text">Archives</span>
           <span className="text-sm font-normal text-ogmit-text-muted">
-            ({historyStats.count} tâche{historyStats.count > 1 ? 's' : ''})
+            ({archiveStats.count} tâche{archiveStats.count > 1 ? 's' : ''})
           </span>
         </div>
 
         {/* Stats rapides */}
         <div className="flex items-center gap-3 text-xs">
           <span className="px-2 py-0.5 rounded bg-ogmit-bg text-ogmit-text-muted">
-            {formatBytes(historyStats.totalSize)}
+            {formatBytes(archiveStats.totalSize)}
           </span>
-          {historyStats.successCount > 0 && (
+          {archiveStats.successCount > 0 && (
             <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">
-              {historyStats.successCount} ✓
+              {archiveStats.successCount} ✓
             </span>
           )}
-          {historyStats.errorCount > 0 && (
+          {archiveStats.errorCount > 0 && (
             <span className="px-2 py-0.5 rounded bg-red-500/20 text-red-400">
-              {historyStats.errorCount} ✗
+              {archiveStats.errorCount} ✗
             </span>
           )}
         </div>
@@ -106,8 +107,8 @@ function HistorySection({
       {/* Contenu (HistoryPanel) - v11.1: Garder monté mais caché pour préserver l'état des filtres */}
       <div className={`p-4 pt-0 bg-ogmit-bg/30 ${isExpanded ? '' : 'hidden'}`}>
         <HistoryPanel
-          jobs={historyJobs}
-          todayJobs={todayJobs}
+          jobs={archivedJobs}
+          todayJobs={activeJobs}
           onJobAction={onJobAction}
           onEditMetadata={onEditMetadata}
           onArchiveConfirm={onArchiveConfirm}
@@ -120,52 +121,23 @@ function HistorySection({
 
 export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, onDeleteConfirm }: JobsListProps) {
 
-  // v11.0.0 H04: Statuts actifs qui ne doivent JAMAIS aller en historique
-  // Même après minuit, ces jobs restent dans "Aujourd'hui"
-  const ACTIVE_STATUSES = [
-    'PENDING', 'RUNNING', 'PAUSED', 'PAUSING', 'RESUMING',
-    'CANCELLING', 'VERIFYING_SERVER', 'REVERIFY', 'REPAIR_NEEDED'
-  ];
-
-  // Séparer les jobs: Aujourd'hui (non-archivés + actifs) et Historique (archivés + terminés anciens)
-  const { todayJobs, historyJobs } = useMemo(() => {
-    const today = new Date().toISOString().split('T')[0];
+  // v11.2.1: Logique simplifiée basée uniquement sur le flag "archived"
+  // - Aujourd'hui = tous les jobs non archivés (quelle que soit leur date)
+  // - Archives = tous les jobs archivés (manuellement ou automatiquement)
+  const { activeJobs, archivedJobs } = useMemo(() => {
     const sortedJobs = [...jobs].sort((a, b) => b.created_at - a.created_at);
 
-    // H04: Un job est "actif" s'il est dans un statut actif (peu importe sa date)
-    const isActiveJob = (j: Job) => ACTIVE_STATUSES.includes(j.status);
-
-    const todayAll = sortedJobs.filter((j) => {
-      const jobDate = new Date(j.created_at * 1000).toISOString().split('T')[0];
-      return jobDate === today;
-    });
-
-    // Aujourd'hui: jobs d'aujourd'hui ET non archivés
-    // + jobs ACTIFS d'hier qui n'ont pas encore terminé (H04)
-    const todayActive = todayAll.filter((j) => !j.archived);
-    const oldButActive = sortedJobs.filter((j) => {
-      const jobDate = new Date(j.created_at * 1000).toISOString().split('T')[0];
-      return jobDate !== today && isActiveJob(j) && !j.archived;
-    });
-
-    // Historique: jobs anciens terminés OU archivés (y compris archivés d'aujourd'hui)
-    const oldJobs = sortedJobs.filter((j) => {
-      const jobDate = new Date(j.created_at * 1000).toISOString().split('T')[0];
-      // Exclure les jobs actifs (ils vont dans Aujourd'hui)
-      return jobDate !== today && !isActiveJob(j);
-    });
-    const archivedToday = todayAll.filter((j) => j.archived);
-
-    // Fusionner et re-trier
-    const history = [...oldJobs, ...archivedToday].sort((a, b) => b.created_at - a.created_at);
+    // Séparation simple : archivé ou non
+    const active = sortedJobs.filter((j) => !j.archived);
+    const archived = sortedJobs.filter((j) => j.archived);
 
     return {
-      todayJobs: [...todayActive, ...oldButActive].sort((a, b) => b.created_at - a.created_at),
-      historyJobs: history,
+      activeJobs: active,
+      archivedJobs: archived,
     };
   }, [jobs]);
 
-  const todayStats = useMemo(() => computeStats(todayJobs), [todayJobs]);
+  const activeStats = useMemo(() => computeStats(activeJobs), [activeJobs]);
 
   if (jobs.length === 0) {
     return (
@@ -191,44 +163,44 @@ export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, 
 
   return (
     <div className="space-y-6">
-      {/* Section Aujourd'hui - v11.1.1: Format aligné sur Historique */}
+      {/* Section Aujourd'hui - v11.2.1: Tous les jobs non archivés */}
       <div>
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-lg font-semibold text-ogmit-text flex items-center gap-2">
             <span className="text-xl">📅</span>
             Aujourd'hui
             <span className="text-sm font-normal text-ogmit-text-muted">
-              ({todayJobs.length} tâche{todayJobs.length > 1 ? 's' : ''})
+              ({activeJobs.length} tâche{activeJobs.length > 1 ? 's' : ''})
             </span>
           </h2>
 
-          {/* Stats rapides - même style que Historique */}
+          {/* Stats rapides */}
           <div className="flex items-center gap-3 text-xs">
-            {todayStats.running > 0 && (
+            {activeStats.running > 0 && (
               <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-400">
-                {todayStats.running} ⟳
+                {activeStats.running} ⟳
               </span>
             )}
-            {todayStats.success > 0 && (
+            {activeStats.success > 0 && (
               <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">
-                {todayStats.success} ✓
+                {activeStats.success} ✓
               </span>
             )}
-            {todayStats.error > 0 && (
+            {activeStats.error > 0 && (
               <span className="px-2 py-0.5 rounded bg-red-500/20 text-red-400">
-                {todayStats.error} ✗
+                {activeStats.error} ✗
               </span>
             )}
           </div>
         </div>
 
-        {todayJobs.length === 0 ? (
+        {activeJobs.length === 0 ? (
           <div className="text-sm text-ogmit-text-muted py-4 text-center bg-ogmit-card rounded-lg border border-ogmit-border">
-            Aucune activité aujourd'hui
+            Aucune tâche active
           </div>
         ) : (
           <div className="space-y-3">
-            {todayJobs.map((job) => (
+            {activeJobs.map((job) => (
               <JobCard
                 key={job.id}
                 job={job}
@@ -242,11 +214,11 @@ export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, 
         )}
       </div>
 
-      {/* Section Historique - v11.1 repliée par défaut */}
-      {historyJobs.length > 0 && (
-        <HistorySection
-          historyJobs={historyJobs}
-          todayJobs={todayJobs}
+      {/* Section Archives - v11.2.1: Tous les jobs archivés */}
+      {archivedJobs.length > 0 && (
+        <ArchivesSection
+          archivedJobs={archivedJobs}
+          activeJobs={activeJobs}
           onJobAction={onJobAction}
           onEditMetadata={onEditMetadata}
           onArchiveConfirm={onArchiveConfirm}

@@ -1,4 +1,4 @@
-// Carte d'affichage d'un job - Version compacte
+// Carte d'affichage d'un job - v11.2.1: Refonte boutons archivage
 import { useState, useEffect, useRef } from 'react';
 import type { Job } from '../types/api';
 import { formatBytes, formatDate, isRunningStatus, isErrorStatus, isSuccessStatus } from '../types/api';
@@ -108,7 +108,7 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
   const isRetrying = false; // RETRYING supprimé
   const isResumeAvailable = job.status === 'RESUME_AVAILABLE'; // @deprecated - à supprimer après migration
   const isRepairAvailable = job.status === 'REPAIR_AVAILABLE'; // @deprecated - à supprimer après migration
-  const isDelta = job.status === 'DELTA'; // @deprecated - à supprimer après migration
+  // v11.2.1: isDelta supprimé (non utilisé)
 
   // v10.19.5: Carte source disponible via le flag moderne (source_card_available)
   // Les statuts legacy RESUME_AVAILABLE/REPAIR_AVAILABLE sont aussi traités pour rétrocompat
@@ -451,10 +451,10 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
               </button>
             )}
 
-            {/* Boutons pour jobs archivés : Dé-archiver + Supprimer */}
-            {isArchived && (isSuccess || isError || isResumeAvailable || isRepairAvailable || isDelta) && (
+            {/* v11.2.1: Boutons pour jobs ARCHIVÉS : Restaurer + Supprimer */}
+            {isArchived && (
               <>
-                {/* v11.0.1: Bouton dé-archiver */}
+                {/* Bouton restaurer (ramène dans Aujourd'hui) */}
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
@@ -481,8 +481,8 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
               </>
             )}
 
-            {/* Bouton archiver pour jobs NON archivés */}
-            {!isArchived && (isSuccess || isError || isResumeAvailable || isRepairAvailable || isDelta) && (
+            {/* v11.2.1: Bouton archiver pour jobs NON archivés et terminés (succès ou erreur) */}
+            {!isArchived && !isRunning && !isPaused && job.status !== 'PENDING' && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();

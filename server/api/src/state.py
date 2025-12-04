@@ -244,8 +244,16 @@ def trigger_manual_backup(label: str = "user_req") -> bool:
 
 def archive_old_jobs(hours: int = 24, force_all_success: bool = False) -> int:
     """
-    Archive les jobs VERIFIED_OK (les déplace vers l'Historique).
-    Si force_all_success=True, ignore le délai de 24h (Clean immédiat).
+    v11.2.1: Archive UNIQUEMENT les jobs VERIFIED_OK (succès complet).
+
+    Les jobs en erreur (FAILED, CANCELLED, CORRUPTED, DISCONNECTED),
+    en pause (PAUSED), ou nécessitant une action (REPAIR_NEEDED)
+    ne sont JAMAIS archivés automatiquement - ils doivent être
+    traités manuellement par l'utilisateur.
+
+    Args:
+        hours: Délai minimum avant archivage (défaut 24h)
+        force_all_success: Si True, archive tous les VERIFIED_OK immédiatement
     """
     count = 0
     now = time.time()
