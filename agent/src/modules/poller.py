@@ -210,7 +210,17 @@ async def poll_server(agent_id: str, available_drives: list):
             # v10.18: Reprise automatique des jobs RUNNING orphelins
             # Cas: agent redémarré alors qu'un transfert était en cours
             # Le job est RUNNING sur le serveur mais il n'y a plus de worker local
+            #
+            # v11.2.2: PROTECTION CONTRE LES REPRISES NON VOULUES
+            # Ne PAS reprendre si le job a été volontairement annulé (cancelled_by = "admin")
+            # Cela évite le "feu d'artifice" quand on annule plusieurs jobs rapidement
             elif job_status == "RUNNING":
+                # v11.2.2: Vérifier si le job a été annulé volontairement
+                # Si cancelled_by est défini, c'est une race condition - ignorer
+                if job.get("cancelled_by"):
+                    logger.debug(f"⏭️ Job {job_id} ignoré: marqué comme annulé (cancelled_by={job.get('cancelled_by')})")
+                    continue
+
                 mountpoint = job.get("drive_mountpoint")
                 if mountpoint in drive_map:
                     # Carte présente → reprise automatique

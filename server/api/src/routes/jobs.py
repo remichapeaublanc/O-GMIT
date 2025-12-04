@@ -373,11 +373,16 @@ def update_job(
         logger.info(f"📡 Commande PWA envoyée: {job_id} -> {req.status}")
 
     # v10.17.23: Tracer qui annule le job (admin vs agent)
+    # v11.2.2: TOUJOURS définir cancelled_by pour empêcher les reprises automatiques
     if req.status in ["CANCEL", "CANCELLING", "CANCELLED"]:
         # Si le token est admin (dashboard), marquer comme annulé par admin
         if token_info.get("role") == "admin":
             updates["cancelled_by"] = "admin"
             logger.info(f"🛑 Job {job_id} annulé par admin: {token_info.get('name')}")
+        else:
+            # v11.2.2: Même pour les agents, marquer l'annulation pour éviter les reprises auto
+            updates["cancelled_by"] = token_info.get("name", "agent")
+            logger.info(f"🛑 Job {job_id} annulé par: {token_info.get('name')}")
 
         # v11.2: Traçabilité - Annulation
         add_history_entry(
