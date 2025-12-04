@@ -317,7 +317,8 @@ def init_upload(
     token_role: str = "team",
     device_id: str = None,
     local_ip: str = None,
-    session_id: str = None
+    session_id: str = None,
+    signature: str = None  # v11.3.5: Signature carte pour détection RESUMABLE
 ) -> Dict[str, Any]:
     """
     Initialise un nouvel upload multi-fichiers.
@@ -448,7 +449,7 @@ def init_upload(
         "drive_mountpoint": "Agent Web",
         "destination_path": dest_base,
         "final_path": "",
-        "signature": "",  # Sera mis à jour après calcul de signature
+        "signature": signature or "",  # v11.3.5: Enregistrée dès le début pour RESUMABLE
         "error_message": "",
         "verification_progress": 0,
         "command": None,  # v10.10 - Ordres: PAUSE, RESUME, CANCEL
@@ -1113,6 +1114,24 @@ def resume_upload(upload_id: str, token_name: str) -> Dict[str, Any]:
 
         # Mettre à jour le job dans tasks.json
         if job_id:
+            # v11.3: Vérifier si le job a été annulé par un admin
+            # Si oui, refuser la reprise pour éviter l'incohérence RUNNING + error_message
+            # v11.3.1: Vérifier aussi si le job existe encore (peut avoir été supprimé)
+            job = get_job(job_id)
+            if not job:
+                logger.warning(f"❌ Reprise refusée: job {job_id} n'existe plus (supprimé?)")
+                return {
+                    "status": "not_found",
+                    "upload_id": upload_id,
+                    "job_id": job_id,
+                    "message": "Le job associé à ce transfert n'existe plus. Veuillez relancer un nouveau transfert."
+                }
+
+            # v11.5.2: Suppression du blocage cancelled_by
+            # Désormais PWA peut reprendre les jobs CANCELLED (alignement sur agent macOS)
+            # La protection se fait via le blocage de device si nécessaire
+            job_status = job.get("status", "")
+
             update_job_status(job_id, {
                 "status": "RUNNING",
                 "speed": "Reprise en cours...",

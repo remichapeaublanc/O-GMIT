@@ -175,6 +175,7 @@ def identify_card(
             anchor_hash=anchor_hash,
             previous_card={
                 "job_id": failed_job.get("id"),
+                "upload_id": failed_job.get("upload_id"),  # v11.5.1: Nécessaire pour reprise PWA
                 "project_name": failed_job.get("project_name"),
                 "cadreur": failed_job.get("cadreur"),
                 "camera": failed_job.get("camera"),

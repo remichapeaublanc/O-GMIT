@@ -89,6 +89,7 @@ class UploadInitRequest(BaseModel):
     total_size: int
     client_id: str
     files_manifest: List[FileManifestItem]
+    signature: Optional[str] = None  # v11.3.5: Signature carte pour détection RESUMABLE
 
 
 class FileCompleteRequest(BaseModel):

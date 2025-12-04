@@ -1,11 +1,25 @@
-# Configuration métier (sera chargée par l'API)
-# Version mise à jour pour la Bêta-test v10.0
+# O-GMIT - Configuration Centralisée
+# ===================================
+# Ce fichier est la source de vérité pour toutes les URLs et paramètres métier.
+# Modifiez ces valeurs lors du déploiement en production.
 
+# --- URLs externes (accessibles depuis Internet/clients) ---
+# Ces URLs sont utilisées par la PWA et les agents pour contacter les services.
+# IMPORTANT: Modifier ces valeurs selon l'environnement (dev/staging/prod)
+urls:
+  # URL de l'API (utilisée par PWA et agents pour les appels API)
+  api: "https://api-ingest.example.com"
+  # URL de la PWA (pour les liens dans les emails, QR codes, etc.)
+  pwa: "https://ingest.example.com"
+  # URL du Dashboard (pour les admins)
+  dashboard: "https://dashboard-ingest.example.com"
+
+# --- Projet ---
 project:
   name: "O-GMIT v10.0 Beta - DEMO-PROJECT"
   location: "Maroc"
 
-# Configuration de la date de tournage
+# --- Configuration de la date de tournage ---
 # max_shoot_date_days_past: Nombre maximum de jours dans le passé autorisés
 # (ex: 14 = on peut choisir une date jusqu'à 14 jours avant aujourd'hui)
 date_validation:

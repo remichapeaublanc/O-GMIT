@@ -66,6 +66,18 @@ def pwa_upload_init(req: UploadInitRequest, token_info: Dict = Depends(verify_to
     if not date_validation["valid"]:
         raise HTTPException(status_code=400, detail=date_validation["error"])
 
+    # v11.5.2: Vérifier si le device est bloqué
+    if req.client_id:
+        from blocked_devices import is_device_blocked
+        is_blocked, block_info = is_device_blocked(device_id=req.client_id, local_ip=None)
+        if is_blocked:
+            logger.warning(f"🚫 Tentative upload par device bloqué: {req.client_id}")
+            reason = block_info.get("reason", "Aucune raison fournie") if block_info else "Aucune raison fournie"
+            raise HTTPException(
+                status_code=403,
+                detail=f"Votre appareil a été bloqué par un administrateur. Raison: {reason}"
+            )
+
     try:
         result = init_upload(
             project_name=req.project_name,
@@ -77,7 +89,8 @@ def pwa_upload_init(req: UploadInitRequest, token_info: Dict = Depends(verify_to
             client_id=req.client_id,
             files_manifest=[f.dict() for f in req.files_manifest],
             token_name=token_info.get('name', 'Anonyme'),
-            token_role=token_info.get('role', 'team')
+            token_role=token_info.get('role', 'team'),
+            signature=req.signature  # v11.3.5: Pour détection RESUMABLE
         )
 
         # v10.18: Log centralisé
@@ -256,6 +269,7 @@ def pwa_acknowledge_command(upload_id: str, token_info: Dict = Depends(verify_to
 @router.post("/{upload_id}/update-status")
 def pwa_update_status(upload_id: str, req: PWAStatusUpdate, token_info: Dict = Depends(verify_token)):
     """Met à jour le statut du job depuis la PWA."""
+    logger.info(f"📥 PWA update-status reçu: {upload_id} -> {req.status} (by {token_info['name']})")
     success = update_job_from_pwa(
         upload_id,
         req.status,
@@ -264,7 +278,9 @@ def pwa_update_status(upload_id: str, req: PWAStatusUpdate, token_info: Dict = D
         eta=req.eta
     )
     if not success:
+        logger.warning(f"❌ PWA update-status échoué: upload {upload_id} introuvable")
         raise HTTPException(status_code=404, detail=f"Upload {upload_id} introuvable")
+    logger.info(f"✅ PWA update-status OK: {upload_id} -> {req.status}")
     return {"status": "updated", "upload_id": upload_id, "new_status": req.status}
 
 

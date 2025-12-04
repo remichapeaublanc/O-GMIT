@@ -345,6 +345,141 @@ def api_list_log_files(token_info: Dict = Depends(verify_token)):
     }
 
 
+# ============================================================
+# ENDPOINTS BLOCAGE DE DEVICES (v11.5.2)
+# ============================================================
+
+from pydantic import BaseModel
+
+
+class BlockDeviceRequest(BaseModel):
+    """Requête pour bloquer un device."""
+    device_id: str
+    local_ip: Optional[str] = None
+    reason: Optional[str] = "Bloqué par l'administrateur"
+
+
+@router.post("/devices/block")
+def admin_block_device(
+    req: BlockDeviceRequest,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    v11.5.2: Bloque un device (PWA ou macOS) pour empêcher les uploads futurs.
+
+    Utilisation:
+    - Bloquer un utilisateur abusif
+    - Bloquer un device compromis
+    - Option "nucléaire" pour admin
+
+    Le device_id peut être:
+    - Pour PWA: device_id (fingerprint du navigateur)
+    - Pour macOS: session_id ou agent_id
+
+    Requires: Permission can_reload_config (admin)
+    """
+    from blocked_devices import block_device
+
+    if not check_permission(token_info, "can_reload_config"):
+        logger.warning(f"❌ {token_info['name']} a tenté de bloquer un device sans permission")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission admin requise pour bloquer un device"
+        )
+
+    logger.warning(f"🚫 Blocage device {req.device_id} par {token_info['name']}")
+
+    try:
+        block_device(
+            device_id=req.device_id,
+            local_ip=req.local_ip,
+            reason=req.reason,
+            blocked_by=token_info.get("name", "Inconnu")
+        )
+
+        return {
+            "status": "blocked",
+            "device_id": req.device_id,
+            "reason": req.reason,
+            "blocked_by": token_info["name"],
+            "message": f"Device {req.device_id} bloqué avec succès"
+        }
+
+    except Exception as e:
+        logger.error(f"❌ Erreur blocage device: {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur lors du blocage: {str(e)}")
+
+
+@router.post("/devices/unblock/{device_id}")
+def admin_unblock_device(
+    device_id: str,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    v11.5.2: Débloque un device précédemment bloqué.
+
+    Requires: Permission can_reload_config (admin)
+    """
+    from blocked_devices import unblock_device
+
+    if not check_permission(token_info, "can_reload_config"):
+        logger.warning(f"❌ {token_info['name']} a tenté de débloquer un device sans permission")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission admin requise pour débloquer un device"
+        )
+
+    logger.info(f"✅ Déblocage device {device_id} par {token_info['name']}")
+
+    try:
+        success = unblock_device(device_id, unblocked_by=token_info.get("name", "Inconnu"))
+
+        if not success:
+            raise HTTPException(status_code=404, detail="Device non trouvé dans la liste des bloqués")
+
+        return {
+            "status": "unblocked",
+            "device_id": device_id,
+            "unblocked_by": token_info["name"],
+            "message": f"Device {device_id} débloqué avec succès"
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"❌ Erreur déblocage device: {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur lors du déblocage: {str(e)}")
+
+
+@router.get("/devices/blocked")
+def admin_list_blocked_devices(token_info: Dict = Depends(verify_token)):
+    """
+    v11.5.2: Liste tous les devices bloqués.
+
+    Requires: Permission can_view_debug (admin)
+    """
+    from blocked_devices import get_all_blocked
+
+    if not check_permission(token_info, "can_view_debug"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission requise: can_view_debug"
+        )
+
+    try:
+        blocked_devices = get_all_blocked()
+
+        return {
+            "status": "ok",
+            "blocked_devices": blocked_devices,
+            "total_blocked": len(blocked_devices)
+        }
+
+    except Exception as e:
+        logger.error(f"❌ Erreur listage devices bloqués: {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur lors de la récupération: {str(e)}")
+
+
 def _format_size(size_bytes: int) -> str:
     """Formate une taille en bytes en format lisible."""
     if size_bytes < 1024:

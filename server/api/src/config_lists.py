@@ -472,20 +472,47 @@ def get_date_config() -> Dict[str, Any]:
 # CONFIGURATION CLIENT (PWA, UI)
 # ============================================================
 
+def get_urls_config() -> Dict[str, str]:
+    """
+    Retourne les URLs configurées dans settings.yaml.
+    Source de vérité unique pour toutes les URLs externes.
+
+    Returns:
+        {
+            "api": "https://api-ingest.example.com",
+            "pwa": "https://ingest.example.com",
+            "dashboard": "https://dashboard.example.com"
+        }
+    """
+    settings = _load_settings()
+    urls = settings.get("urls", {})
+
+    # Valeurs par défaut si non configuré
+    return {
+        "api": urls.get("api", "http://192.168.1.200:9000"),
+        "pwa": urls.get("pwa", "http://192.168.1.200:8080"),
+        "dashboard": urls.get("dashboard", "http://192.168.1.200:8501")
+    }
+
+
 def get_client_config() -> Dict[str, Any]:
     """
     Retourne la configuration pour les clients (PWA, Streamlit UI).
 
     Cette config contient:
+    - urls: URLs des services (depuis settings.yaml - source de verite)
     - project_name: Nom du projet par defaut (retro-compatibilite)
     - projects: Liste des projets disponibles (v10.17)
-    - server_urls: Liste des URLs serveur possibles
+    - server_urls: Liste des URLs serveur possibles (deprecated, utiliser urls.api)
     - pwa_settings: Parametres specifiques PWA
     - streamlit_settings: Parametres specifiques Streamlit
 
     Returns:
         Dict avec la configuration client
     """
+    # Charger les URLs depuis settings.yaml (source de verite)
+    urls = get_urls_config()
+
     default_config = {
         "project_name": "DEMO-PROJECT",
         "projects": [],  # v10.17: Liste des projets (si vide, utilise project_name)
@@ -515,5 +542,8 @@ def get_client_config() -> Dict[str, Any]:
     # Si projects est vide, utiliser project_name comme seul projet
     if not data.get("projects"):
         data["projects"] = [data.get("project_name", "DEMO-PROJECT")]
+
+    # v11.4.0: Ajouter les URLs depuis settings.yaml (source de verite unique)
+    data["urls"] = urls
 
     return data

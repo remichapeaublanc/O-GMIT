@@ -79,6 +79,9 @@ export interface Job {
   source_card_available?: boolean;
   source_card_agent_id?: string;
   source_card_mountpoint?: string;
+  // v11.5.2: Identifiants device pour blocage PWA
+  device_id?: string;
+  local_ip?: string;
 }
 
 export interface Drive {

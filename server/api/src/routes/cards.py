@@ -275,8 +275,11 @@ def api_identify_card(
 
                 # v10.17.2: Envoyer BOTH formats pour compatibilité agent macOS
                 # L'agent lit "previous_card" avec "job_id" et "final_path"
+                # v11.3.5: Ajouter upload_id pour la PWA
+                upload_id = result.previous_card.get("upload_id")
                 response["previous_card"] = {
                     "job_id": job_id,
+                    "upload_id": upload_id,  # v11.3.5: Nécessaire pour reprise PWA
                     "project_name": result.previous_card.get("project_name"),
                     "cadreur": result.previous_card.get("cadreur"),
                     "camera": result.previous_card.get("camera"),

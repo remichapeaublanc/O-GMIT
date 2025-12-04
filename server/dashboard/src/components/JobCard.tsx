@@ -4,7 +4,7 @@ import type { Job } from '../types/api';
 import { formatBytes, formatDate, isRunningStatus, isErrorStatus, isSuccessStatus } from '../types/api';
 import { StatusBadge } from './StatusBadge';
 import { ProgressBar } from './ProgressBar';
-import { pauseJob, resumeJob, cancelJob, archiveJob, unarchiveJob, updateJobStatus } from '../services/api';
+import { pauseJob, resumeJob, cancelJob, archiveJob, unarchiveJob, updateJobStatus, blockDevice } from '../services/api';
 import { useToast } from '../contexts/ToastContext';
 import {
   Pause,
@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Globe,
   Monitor,
+  Shield,
 } from 'lucide-react';
 
 interface JobCardProps {
@@ -405,6 +406,38 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
                 title="Re-vérifier"
               >
                 <RefreshCw className="w-4 h-4" />
+              </button>
+            )}
+
+            {/* v11.5.2: Bouton bloquer device pour agents Web (PWA) */}
+            {isWebAgent && job.device_id && (
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  const deviceId = job.device_id!; // Non-null assertion car vérifié dans la condition
+                  if (confirm(`Bloquer définitivement ce device ?\n\nDevice ID: ${deviceId}\n\nCette action empêchera tout futur upload depuis cet appareil.`)) {
+                    setLoading('block');
+                    try {
+                      await blockDevice({
+                        device_id: deviceId,
+                        local_ip: job.local_ip || null,
+                        reason: `Bloqué depuis job ${job.id} - ${job.cadreur} (${job.status})`
+                      });
+                      showToast('🚫 Device bloqué avec succès', 'success');
+                      onAction?.();
+                    } catch (error: any) {
+                      console.error('Erreur blocage device:', error);
+                      showToast(error.message || 'Erreur lors du blocage', 'error');
+                    } finally {
+                      setLoading(null);
+                    }
+                  }
+                }}
+                disabled={loading === 'block'}
+                className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
+                title="Bloquer ce device (admin)"
+              >
+                <Shield className="w-4 h-4" />
               </button>
             )}
 

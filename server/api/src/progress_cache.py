@@ -29,6 +29,20 @@ from constants import (
     PROGRESS_UPDATE_THRESHOLD
 )
 
+# v11.3: Import lazy du SSE manager
+_sse_manager = None
+
+def _get_sse_manager():
+    """Import lazy du SSE manager."""
+    global _sse_manager
+    if _sse_manager is None:
+        try:
+            from sse_manager import get_sse_manager
+            _sse_manager = get_sse_manager
+        except ImportError:
+            _sse_manager = lambda: None
+    return _sse_manager
+
 # Configuration chemins (reste en variable d'environnement)
 WAL_FILE = os.environ.get("WAL_FILE_PATH", "/app/data/tasks_wal.log")
 
@@ -130,7 +144,32 @@ class ProgressCacheManager:
             # Mettre à jour le hash/version pour heartbeat
             self._update_state_hash()
 
+            # v11.3: Broadcast SSE pour les progressions
+            # Envoie uniquement pour les changements significatifs
+            if should_persist:
+                self._broadcast_progress_sse(job_id, cache)
+
             return should_persist
+
+    def _broadcast_progress_sse(self, job_id: str, cache: 'JobProgressCache'):
+        """v11.3: Broadcast une progression via SSE."""
+        try:
+            manager = _get_sse_manager()()
+            if manager:
+                from sse_manager import EventType
+                manager.broadcast_sync(
+                    event_type=EventType.JOB_PROGRESS,
+                    data={
+                        "job_id": job_id,
+                        "progress": cache.progress,
+                        "speed": cache.speed,
+                        "eta": cache.eta,
+                        "status": cache.status,
+                        "timestamp": time.time()
+                    }
+                )
+        except Exception as e:
+            pass  # Silencieux pour ne pas impacter les perfs
 
     def get_progress(self, job_id: str) -> Optional[JobProgressCache]:
         """Récupère les données de progression depuis le cache."""

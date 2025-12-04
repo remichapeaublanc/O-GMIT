@@ -26,6 +26,8 @@ from routes.activity import router as activity_router
 from routes.system import router as system_router
 from routes.logs import router as logs_router
 from routes.pwa import router as pwa_router
+from routes.sse import router as sse_router
+from routes.auth import router as auth_router
 
 # Import du nettoyage upload (tâche de fond)
 from upload import cleanup_old_uploads
@@ -133,6 +135,8 @@ app.include_router(activity_router)
 app.include_router(system_router)
 app.include_router(logs_router)
 app.include_router(pwa_router)
+app.include_router(sse_router)
+app.include_router(auth_router)
 
 
 # --- TÂCHES DE FOND ---

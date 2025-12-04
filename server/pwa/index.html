@@ -234,6 +234,24 @@
         </div>
     </div>
 
-    <script src="js/app.js?v=11.1"></script>
+    <!-- Modules PWA (ordre de chargement important) -->
+    <!-- 1. Loader xxhash local (initialise window.OGMIT et xxhash) -->
+    <script src="lib/xxhash-loader.js?v=11.5"></script>
+    <!-- 2. Configuration et état -->
+    <script src="js/config.js?v=11.5"></script>
+    <!-- 3. Fonctions HTTP -->
+    <script src="js/http.js?v=11.5"></script>
+    <!-- 4. Fonctions UI -->
+    <script src="js/ui.js?v=11.5"></script>
+    <!-- 5. Hash (dépend de xxhash) -->
+    <script src="js/hash.js?v=11.5"></script>
+    <!-- 6. Device identification -->
+    <script src="js/device.js?v=11.5"></script>
+    <!-- 7. Upload logic -->
+    <script src="js/upload.js?v=11.5"></script>
+    <!-- 8. Commands (SSE, heartbeat) -->
+    <script src="js/commands.js?v=11.5"></script>
+    <!-- 9. Point d'entrée (initialise l'application) -->
+    <script src="js/app.js?v=11.5"></script>
 </body>
 </html>

@@ -28,6 +28,14 @@ from state import (
     clear_source_card_for_old_jobs,  # v10.19.7
     add_history_entry  # v11.2: Traçabilité
 )
+
+# v11.3: Import SSE manager pour les commandes instantanées
+try:
+    from sse_manager import get_sse_manager, EventType
+    SSE_AVAILABLE = True
+except ImportError:
+    SSE_AVAILABLE = False
+    get_sse_manager = None
 from config_lists import validate_shoot_date
 from models import (
     DriveInfo,
@@ -379,6 +387,29 @@ def update_job(
         if token_info.get("role") == "admin":
             updates["cancelled_by"] = "admin"
             logger.info(f"🛑 Job {job_id} annulé par admin: {token_info.get('name')}")
+
+            # v11.3: Envoyer commande SSE immédiate
+            if SSE_AVAILABLE and get_sse_manager:
+                try:
+                    manager = get_sse_manager()
+                    # Pour les jobs PWA: broadcast à tous (la PWA filtre par job_id)
+                    # Pour les agents macOS: cibler l'agent spécifique
+                    is_pwa_job = job.get("_pwa_upload", False)
+                    agent_id = job.get("agent_id") if not is_pwa_job else None
+
+                    manager.broadcast_sync(
+                        event_type=EventType.COMMAND,
+                        data={
+                            "command": "CANCELLING",
+                            "job_id": job_id,
+                            "timestamp": time.time()
+                        },
+                        target_agent_id=agent_id  # None pour PWA = broadcast à tous
+                    )
+                    target_info = agent_id if agent_id else "tous (PWA)"
+                    logger.info(f"📡 SSE: Commande CANCELLING envoyée à {target_info}")
+                except Exception as e:
+                    logger.debug(f"⚠️ Erreur envoi SSE: {e}")
         else:
             # v11.2.2: Même pour les agents, marquer l'annulation pour éviter les reprises auto
             updates["cancelled_by"] = token_info.get("name", "agent")
@@ -403,6 +434,29 @@ def update_job(
             details={"progress": job.get("progress", 0)}
         )
 
+        # v11.3: Envoyer commande SSE immédiate
+        if SSE_AVAILABLE and get_sse_manager:
+            try:
+                manager = get_sse_manager()
+                # Pour les jobs PWA: broadcast à tous (la PWA filtre par job_id)
+                # Pour les agents macOS: cibler l'agent spécifique
+                is_pwa_job = job.get("_pwa_upload", False)
+                agent_id = job.get("agent_id") if not is_pwa_job else None
+
+                manager.broadcast_sync(
+                    event_type=EventType.COMMAND,
+                    data={
+                        "command": "PAUSING",
+                        "job_id": job_id,
+                        "timestamp": time.time()
+                    },
+                    target_agent_id=agent_id  # None pour PWA = broadcast à tous
+                )
+                target_info = agent_id if agent_id else "tous (PWA)"
+                logger.info(f"📡 SSE: Commande PAUSING envoyée à {target_info}")
+            except Exception as e:
+                logger.debug(f"⚠️ Erreur envoi SSE PAUSE: {e}")
+
     # v11.2: Traçabilité - Reprise
     if req.status in ["RESUME", "RESUMING"]:
         add_history_entry(
@@ -412,6 +466,29 @@ def update_job(
             actor_name=token_info.get("name", "Inconnu"),
             details={"progress": job.get("progress", 0)}
         )
+
+        # v11.3: Envoyer commande SSE immédiate
+        if SSE_AVAILABLE and get_sse_manager:
+            try:
+                manager = get_sse_manager()
+                # Pour les jobs PWA: broadcast à tous (la PWA filtre par job_id)
+                # Pour les agents macOS: cibler l'agent spécifique
+                is_pwa_job = job.get("_pwa_upload", False)
+                agent_id = job.get("agent_id") if not is_pwa_job else None
+
+                manager.broadcast_sync(
+                    event_type=EventType.COMMAND,
+                    data={
+                        "command": "RESUMING",
+                        "job_id": job_id,
+                        "timestamp": time.time()
+                    },
+                    target_agent_id=agent_id  # None pour PWA = broadcast à tous
+                )
+                target_info = agent_id if agent_id else "tous (PWA)"
+                logger.info(f"📡 SSE: Commande RESUMING envoyée à {target_info}")
+            except Exception as e:
+                logger.debug(f"⚠️ Erreur envoi SSE RESUME: {e}")
 
     # Détecter les changements de statut importants pour le log d'activité
     old_status = job.get("status", "")

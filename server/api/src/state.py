@@ -47,6 +47,51 @@ except ImportError:
 # Import lazy du cache pour éviter import circulaire
 _progress_cache = None
 
+# v11.3: Import lazy du SSE manager pour éviter import circulaire
+_sse_manager = None
+
+def _get_sse_manager():
+    """Import lazy du SSE manager."""
+    global _sse_manager
+    if _sse_manager is None:
+        try:
+            from sse_manager import get_sse_manager, EventType
+            _sse_manager = {
+                'manager': get_sse_manager,
+                'EventType': EventType
+            }
+        except ImportError as e:
+            logger.warning(f"⚠️ SSE Manager non disponible: {e}")
+            _sse_manager = {'manager': None, 'EventType': None}
+    return _sse_manager
+
+
+def _broadcast_sse(event_type_name: str, data: Dict[str, Any], target_agent_id: str = None):
+    """
+    v11.3: Broadcast un événement SSE de manière thread-safe.
+
+    Appelé depuis le code synchrone de state.py.
+    """
+    sse = _get_sse_manager()
+    if not sse['manager']:
+        return
+
+    try:
+        manager = sse['manager']()
+        EventType = sse['EventType']
+
+        # Convertir le nom en EventType
+        try:
+            event_type = EventType(event_type_name)
+        except ValueError:
+            event_type = EventType.JOB_UPDATED
+
+        # Utiliser la version synchrone du broadcast
+        manager.broadcast_sync(event_type, data, target_agent_id)
+    except Exception as e:
+        logger.debug(f"⚠️ Erreur broadcast SSE: {e}")
+
+
 def _get_cache():
     """Import lazy du cache manager."""
     global _progress_cache
@@ -417,6 +462,9 @@ def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
     volatile_updates = {k: v for k, v in updates.items() if k in volatile_keys and v is not None}
     persistent_updates = {k: v for k, v in updates.items() if k not in volatile_keys and v is not None}
 
+    # v11.3.4: Debug logging pour tracer le flux
+    logger.debug(f"update_job_status({job_id}): updates={updates}, volatile={volatile_updates}, persistent={persistent_updates}")
+
     # v10.13.1: Toujours mettre à jour le cache mémoire pour les données volatiles
     should_persist = False
     cache_manager = cache.get('manager')
@@ -454,10 +502,13 @@ def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
                 # (Logique Anti-Zombie inchangée)
                 current_status = job.get("status")
                 new_status = updates.get("status")
+                logger.info(f"🔄 update_job_status: {job_id} current={current_status} -> new={new_status}")
                 if current_status == "CANCELLING" and new_status in ["RUNNING", "PAUSED"]:
+                    logger.info(f"🚫 Anti-zombie: blocking {new_status} while CANCELLING")
                     updates.pop("status", None)
                     persistent_updates.pop("status", None)
                 if current_status == "PAUSING" and new_status == "RUNNING":
+                    logger.info(f"🚫 Anti-zombie: blocking RUNNING while PAUSING")
                     updates.pop("status", None)
                     persistent_updates.pop("status", None)
 
@@ -507,6 +558,17 @@ def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
                     signature = job.get("signature")
                     if signature:
                         _auto_archive_failed_duplicates(state, job_id, signature, job.get("created_at", 0))
+
+                # v11.3: Broadcast SSE pour les changements de statut
+                if new_status and new_status != current_status:
+                    _broadcast_sse("job_updated", {
+                        "id": job_id,
+                        "status": new_status,
+                        "previous_status": current_status,
+                        "progress": job.get("progress", 0),
+                        "error_message": job.get("error_message"),
+                        "updated_at": job.get("updated_at")
+                    })
 
                 break
 

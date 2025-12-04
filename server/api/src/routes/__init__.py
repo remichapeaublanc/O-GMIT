@@ -1,5 +1,5 @@
 """
-Routes API O-GMIT v11.1
+Routes API O-GMIT v11.4
 
 Ce module expose tous les routers FastAPI.
 """
@@ -15,6 +15,7 @@ from .cards import router as cards_router
 from .activity import router as activity_router
 from .system import router as system_router
 from .pwa import router as pwa_router
+from .auth import router as auth_router
 
 __all__ = [
     "health_router",
@@ -27,4 +28,5 @@ __all__ = [
     "activity_router",
     "system_router",
     "pwa_router",
+    "auth_router",
 ]

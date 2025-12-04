@@ -289,3 +289,29 @@ export const verifyToken = async (token: string): Promise<{ valid: boolean; name
     throw new Error('Erreur de connexion au serveur');
   }
 };
+
+// ============================================================
+// BLOCAGE DE DEVICES (v11.5.2)
+// ============================================================
+
+export interface BlockDeviceRequest {
+  device_id: string;
+  local_ip?: string | null;
+  reason?: string;
+}
+
+export const blockDevice = (data: BlockDeviceRequest): Promise<{ status: string; message: string }> =>
+  apiFetch('/admin/devices/block', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+
+export const unblockDevice = (device_id: string): Promise<{ status: string; message: string }> =>
+  apiFetch(`/admin/devices/unblock/${device_id}`, {
+    method: 'POST',
+  });
+
+export const getBlockedDevices = (): Promise<{ status: string; blocked_devices: any[]; total_blocked: number }> =>
+  apiFetch('/admin/devices/blocked', {
+    method: 'GET',
+  });
