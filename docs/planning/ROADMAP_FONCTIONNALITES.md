@@ -1,14 +1,71 @@
 # Roadmap des Fonctionnalités O-GMIT
 
 **Date de création**: 28 novembre 2025
-**Dernière mise à jour**: 3 décembre 2025
-**Version actuelle**: v11.0.0
+**Dernière mise à jour**: 5 décembre 2025
+**Version actuelle**: v11.5.4
 
 Ce document liste les fonctionnalités à développer ou améliorer, classées par priorité.
 
 ---
 
 ## À Faire
+
+### Optimisations Communication (POST-PRODUCTION)
+
+> **Référence technique**: Voir `docs/architecture/ARCHITECTURE_COMMUNICATION_ET_CHARGE.md`
+
+#### OPT-01 - Fusionner sync et heartbeat PWA
+**Priorité**: P2 (post-production)
+**Effort**: 2-4h
+**Gain**: -32% requêtes PWA
+**Composants**: PWA (commands.js), API
+
+**Description**: Actuellement la PWA envoie 2 requêtes distinctes toutes les 5 secondes :
+1. `syncStatusToServer()` → POST `/api/uploads/{id}/update-status` (métriques)
+2. `sendPwaHeartbeat()` → POST `/api/pwa/heartbeat` (présence)
+
+Ces deux appels peuvent être fusionnés en un seul endpoint `/api/pwa/sync` qui accepte à la fois les métriques et la présence.
+
+**Fichiers à modifier**:
+- `pwa/js/commands.js` lignes 31-60 et 335-461
+- `api/src/routes/uploads.py` ou nouveau fichier routes/pwa.py
+
+---
+
+#### OPT-02 - Activer SSE pour Agent macOS
+**Priorité**: P3 (amélioration future)
+**Effort**: 4-8h
+**Gain**: Latence commandes instantanée (<100ms vs 2s actuel)
+**Composants**: Agent macOS (main.py)
+
+**Description**: Le fichier `agent/src/modules/sse_client.py` implémente un client SSE complet mais il n'est pas utilisé. L'activer permettrait de recevoir les commandes PAUSE/CANCEL/RESUME instantanément au lieu d'attendre le prochain poll.
+
+**Fichiers à modifier**:
+- `agent/src/main.py` (importer et initialiser sse_client)
+- `agent/src/modules/poller.py` (réduire polling 2s → 10s)
+
+---
+
+#### OPT-03 - Polling adaptatif dynamique PWA
+**Priorité**: P4 (nice to have)
+**Effort**: 1-2h
+**Gain**: Meilleure réactivité si SSE tombe
+**Composants**: PWA (commands.js)
+
+**Description**: L'intervalle du polling PWA est fixé au démarrage et ne change pas si SSE se connecte/déconnecte pendant l'upload. Rendre cet intervalle dynamique.
+
+---
+
+#### OPT-04 - Compression gzip pour /api/state
+**Priorité**: P4 (nice to have)
+**Effort**: 0.5h
+**Gain**: -70% bande passante pour gros états
+**Composants**: API (main.py)
+
+**Description**: Activer le middleware GZip de FastAPI pour compresser automatiquement les réponses volumineuses.
+
+---
+
 
 ### Dashboard - Interface
 
