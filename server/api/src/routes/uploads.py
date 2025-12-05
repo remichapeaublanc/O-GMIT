@@ -90,6 +90,9 @@ def pwa_upload_init(req: UploadInitRequest, token_info: Dict = Depends(verify_to
             files_manifest=[f.dict() for f in req.files_manifest],
             token_name=token_info.get('name', 'Anonyme'),
             token_role=token_info.get('role', 'team'),
+            device_id=req.device_id,  # v11.5.3
+            local_ip=req.local_ip,    # v11.5.3
+            session_id=req.session_id,  # v11.5.3
             signature=req.signature  # v11.3.5: Pour détection RESUMABLE
         )
 
@@ -287,6 +290,38 @@ def pwa_update_status(upload_id: str, req: PWAStatusUpdate, token_info: Dict = D
 @router.post("/{upload_id}/resume")
 def pwa_resume_upload(upload_id: str, token_info: Dict = Depends(verify_token)):
     """Reprend un upload existant au lieu d'en créer un nouveau."""
+
+    # ============================================================
+    # v11.5.3: CORRECTION API-02 - Vérifier device bloqué
+    # Un device bloqué ne peut pas reprendre un upload existant
+    # ============================================================
+    from upload import _load_uploads_state
+    state = _load_uploads_state()
+    upload_info = state["uploads"].get(upload_id)
+
+    if upload_info and upload_info.get("client_id"):
+        from blocked_devices import is_device_blocked
+        is_blocked, block_info = is_device_blocked(
+            device_id=upload_info["client_id"],
+            local_ip=upload_info.get("local_ip")
+        )
+
+        if is_blocked:
+            reason = block_info.get("reason", "Aucune raison fournie") if block_info else "Aucune raison fournie"
+            blocked_by = block_info.get("blocked_by", "admin") if block_info else "admin"
+
+            logger.warning(
+                f"🚫 [SECURITY] Device bloqué tente reprise upload: "
+                f"device={upload_info['client_id']}, upload={upload_id}, "
+                f"blocked_by={blocked_by}, reason={reason}"
+            )
+
+            raise HTTPException(
+                status_code=403,
+                detail=f"Votre appareil a été bloqué par un administrateur. Raison: {reason}"
+            )
+    # ============================================================
+
     result = resume_upload(upload_id, token_info["name"])
 
     if result["status"] == "not_found":

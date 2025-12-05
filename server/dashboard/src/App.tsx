@@ -1,7 +1,7 @@
 // Application principale O-GMIT Dashboard React
 import { useState, useEffect, useMemo } from 'react';
 import { useApi } from './hooks/useApi';
-import { getApiToken, clearApiToken } from './services/api';
+import { getApiToken, clearApiToken, getBlockedDevices } from './services/api';
 import { isRunningStatus } from './types/api';
 import type { Job, AvailableCard } from './types/api';
 import { ToastProvider } from './contexts/ToastContext';
@@ -36,12 +36,36 @@ function Dashboard({ userName, userRole, onLogout }: {
   // Hook API - ne s'exécute que quand le Dashboard est monté (donc authentifié)
   const { jobs, agents, drives, heartbeats, pwaSessions, dashboardSessions, isLoading, error, systemStats, authError, refresh } = useApi();
 
+  // v11.5.3: Liste des device IDs bloqués
+  const [blockedDeviceIds, setBlockedDeviceIds] = useState<Set<string>>(new Set());
+
+  // v11.5.3: Charger les devices bloqués
+  const loadBlockedDevices = async () => {
+    try {
+      const response = await getBlockedDevices();
+      const ids = new Set(response.blocked_devices.map((d: any) => d.device_id));
+      setBlockedDeviceIds(ids);
+    } catch (error) {
+      console.error('Erreur chargement devices bloqués:', error);
+    }
+  };
+
   // v11.1.3: Si erreur d'authentification, rediriger vers login avec message
   useEffect(() => {
     if (authError) {
       onLogout('Session expirée. Veuillez vous reconnecter.');
     }
   }, [authError, onLogout]);
+
+  // v11.5.3: Charger les devices bloqués au montage
+  useEffect(() => {
+    loadBlockedDevices();
+  }, []);
+
+  // v11.5.3: Callback pour recharger à la fois les jobs ET les devices bloqués
+  const handleJobAction = async () => {
+    await Promise.all([refresh(), loadBlockedDevices()]);
+  };
 
   // État des dialogs
   const [resumeDialog, setResumeDialog] = useState<{ job: Job; params: CreateJobParams } | null>(null);
@@ -161,7 +185,8 @@ function Dashboard({ userName, userRole, onLogout }: {
           {/* Liste des jobs */}
           <JobsList
             jobs={jobs}
-            onJobAction={refresh}
+            blockedDeviceIds={blockedDeviceIds}
+            onJobAction={handleJobAction}
             onEditMetadata={(job) => setEditMetadataJob(job)}
             onArchiveConfirm={(job, action) => setArchiveDialog({ job, action })}
             onDeleteConfirm={(job) => setDeleteJobDialog(job)}

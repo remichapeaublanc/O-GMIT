@@ -105,6 +105,18 @@ async function handleServerCommand(command) {
                     console.error('[PWA] Erreur sync PAUSED:', e);
                 }
             }
+            // v11.5.4: Toujours acquitter la commande pour éviter la boucle
+            if (uploadState.uploadId) {
+                try {
+                    await fetch(
+                        `${config.serverUrl}/api/uploads/${uploadState.uploadId}/ack-command`,
+                        { method: 'POST', headers: { 'X-API-Token': config.apiToken } }
+                    );
+                    console.log('[PWA] ✅ Commande PAUSE acquittée');
+                } catch (e) {
+                    console.warn('[PWA] Erreur ack-command PAUSE:', e);
+                }
+            }
             break;
 
         case 'RESUME':
@@ -120,6 +132,18 @@ async function handleServerCommand(command) {
                     await syncStatusToServer('RUNNING');
                 } catch (e) {
                     console.error('[PWA] Erreur sync RUNNING:', e);
+                }
+            }
+            // v11.5.4: Toujours acquitter la commande pour éviter la boucle
+            if (uploadState.uploadId) {
+                try {
+                    await fetch(
+                        `${config.serverUrl}/api/uploads/${uploadState.uploadId}/ack-command`,
+                        { method: 'POST', headers: { 'X-API-Token': config.apiToken } }
+                    );
+                    console.log('[PWA] ✅ Commande RESUME acquittée');
+                } catch (e) {
+                    console.warn('[PWA] Erreur ack-command RESUME:', e);
                 }
             }
             break;
@@ -304,28 +328,124 @@ async function syncStatusToServer(status, includeMetrics = false, retryCount = 0
 // ============================================================
 
 /**
+ * v11.5.3: SECURITY-01 - Heartbeat vérifie device bloqué
  * Envoie un heartbeat au serveur pour signaler la présence de l'agent web.
+ * Si le serveur répond que le device est bloqué, arrête immédiatement l'upload.
  */
 async function sendPwaHeartbeat() {
-    const { config, PWA_SESSION_ID } = OGMIT;
+    const { config, PWA_SESSION_ID, deviceInfo, uploadState } = OGMIT;
 
     if (!config.apiToken || !config.serverUrl) {
         return;
     }
 
     try {
-        const response = await fetch(`${config.serverUrl}/api/pwa/heartbeat`, {
+        const headers = {
+            'Content-Type': 'application/json',
+            'X-API-Token': config.apiToken,
+            'X-PWA-Session': PWA_SESSION_ID
+        };
+
+        // v11.5.3: Ajouter le fingerprint si disponible
+        if (deviceInfo && deviceInfo.device_id) {
+            headers['X-Device-Fingerprint'] = deviceInfo.device_id;
+        }
+
+        // v11.5.3: Toujours utiliser URL relative pour éviter CORS
+        // Le proxy Nginx (local) ou Caddy (public) route /api/* vers le backend
+        const heartbeatUrl = '/api/pwa/heartbeat';
+
+        const response = await fetch(heartbeatUrl, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-API-Token': config.apiToken,
-                'X-PWA-Session': PWA_SESSION_ID
-            }
+            headers: headers
         });
 
         if (!response.ok) {
             console.warn('PWA heartbeat failed:', response.status);
+            return;
         }
+
+        // v11.5.3: SECURITY-01 - Vérifier si device bloqué
+        const data = await response.json();
+
+        // v11.5.4: Gérer le déblocage via heartbeat
+        if (data.blocked === false && OGMIT.isDeviceBlocked) {
+            console.log('✅ [HEARTBEAT] Device débloqué détecté !');
+            OGMIT.isDeviceBlocked = false;
+            uploadState.cancelledByAdmin = false;
+            uploadState.isCancelled = false;
+
+            // Cacher les bannières
+            OGMIT.hideBlockedUI();
+            OGMIT.hidePersistentAdminMessage();
+            document.body.classList.remove('device-blocked');
+
+            // Réactiver les boutons
+            const pauseBtn = document.getElementById('pauseBtn');
+            const cancelBtn = document.getElementById('cancelBtn');
+            const retryBtn = document.getElementById('retryBtn');
+            if (pauseBtn) pauseBtn.disabled = false;
+            if (cancelBtn) cancelBtn.disabled = false;
+            if (retryBtn) retryBtn.disabled = false;
+
+            // Arrêter le polling de déblocage si actif
+            stopUnblockPolling();
+
+            OGMIT.showStatus('✅ Vous avez été débloqué ! Vous pouvez reprendre votre transfert.', 'success');
+            return;
+        }
+
+        if (data.blocked === true) {
+            const reason = data.block_reason || 'Bloqué par un administrateur';
+
+            console.error(`🚫 [SECURITY] Device bloqué détecté via heartbeat: ${reason}`);
+
+            // v11.5.3: Marquer comme bloqué IMMÉDIATEMENT (avant d'aborter)
+            OGMIT.isDeviceBlocked = true;
+
+            // Arrêter immédiatement l'upload en cours si présent
+            if (uploadState.isUploading) {
+                console.warn('⏹️ Arrêt immédiat de l\'upload suite au blocage');
+
+                // v11.5.3: Marquer comme annulé pour que la boucle d'upload s'arrête
+                uploadState.isCancelled = true;
+
+                // Arrêter le transfert en cours (abort fetch)
+                if (uploadState.abortController) {
+                    uploadState.abortController.abort();
+                }
+
+                // Réinitialiser l'état
+                uploadState.isUploading = false;
+                uploadState.isPaused = false;
+
+                // Arrêter le heartbeat
+                stopPwaHeartbeat();
+
+                // Afficher erreur utilisateur
+                OGMIT.showStatus(
+                    `🚫 Upload arrêté - ${reason}`,
+                    'error'
+                );
+
+                // Afficher message bloquant
+                alert(
+                    `UPLOAD ARRÊTÉ\n\n` +
+                    `Votre appareil a été bloqué par un administrateur.\n\n` +
+                    `Raison: ${reason}\n\n` +
+                    `Vous ne pouvez plus uploader de fichiers tant que vous êtes bloqué.`
+                );
+
+                // Marquer UI comme bloquée
+                document.body.classList.add('device-blocked');
+
+                // Démarrer polling de déblocage
+                startUnblockPolling();
+            }
+
+            return;
+        }
+
     } catch (error) {
         console.debug('PWA heartbeat error:', error.message);
     }
@@ -363,15 +483,41 @@ let unblockCheckInterval = null;
 function startUnblockPolling() {
     if (unblockCheckInterval) return;
 
-    console.log('🔄 Démarrage polling de déblocage (toutes les 5s)');
+    console.log('🔄 Démarrage polling de déblocage (toutes les 3s)');
     unblockCheckInterval = setInterval(async () => {
         const stillBlocked = await checkDeviceBlocked();
         if (!stillBlocked) {
             console.log('✅ Device débloqué !');
             stopUnblockPolling();
-            OGMIT.showStatus('✅ Vous avez été débloqué par l\'administrateur', 'success');
+
+            // v11.5.4: Restaurer complètement l'interface après déblocage
+            const { uploadState, showStatus, hideBlockedUI, hidePersistentAdminMessage } = OGMIT;
+
+            // Réinitialiser les flags de blocage
+            OGMIT.isDeviceBlocked = false;
+            uploadState.cancelledByAdmin = false;
+            uploadState.isCancelled = false;
+
+            // Cacher les bannières
+            hideBlockedUI();
+            hidePersistentAdminMessage();
+            document.body.classList.remove('device-blocked');
+
+            // Réactiver les boutons
+            const pauseBtn = document.getElementById('pauseBtn');
+            const cancelBtn = document.getElementById('cancelBtn');
+            const retryBtn = document.getElementById('retryBtn');
+            if (pauseBtn) pauseBtn.disabled = false;
+            if (cancelBtn) cancelBtn.disabled = false;
+            if (retryBtn) retryBtn.disabled = false;
+
+            // Redémarrer le heartbeat (arrêté lors du blocage)
+            startPwaHeartbeat();
+
+            // Message de confirmation
+            showStatus('✅ Vous avez été débloqué ! Vous pouvez reprendre votre transfert.', 'success');
         }
-    }, 5000);
+    }, 3000);  // Vérifier toutes les 3s pour réactivité
 }
 
 function stopUnblockPolling() {

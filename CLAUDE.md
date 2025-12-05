@@ -1,7 +1,82 @@
 # O-GMIT - Guide Claude Code
 
-**Version actuelle:** v11.1.3
-**Date de mise à jour:** 2025-12-04
+**Version actuelle:** v11.5.3
+**Date de mise à jour:** 2025-12-05
+
+---
+
+## 🚨 MÉTHODOLOGIE DE DEBUGGING OBLIGATOIRE 🚨
+
+### RÈGLE ABSOLUE : DATA-FIRST, JAMAIS UI-FIRST
+
+Quand un élément UI ne s'affiche pas, **TOUJOURS** suivre cet ordre :
+
+#### ✅ ÉTAPE 1 : Vérifier les DONNÉES (5 min max)
+
+```bash
+# 1. Vérifier le fichier de données backend
+cat /Volumes/O-GMIT_Server/data/tasks.json | jq '.jobs[0] | {id, device_id, status}'
+
+# 2. Vérifier les logs Docker API IMMÉDIATEMENT
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-api-server --tail 100 | grep 'device_id\|DEBUG\|ERROR'"
+
+# 3. Vérifier ce que l'API renvoie réellement
+curl -H "X-API-Token: ..." http://192.168.1.200:9000/api/jobs | jq '.[0].device_id'
+```
+
+**Si les données sont NULL → Le problème est dans le BACKEND, pas l'UI !**
+
+#### ✅ ÉTAPE 2 : Tracer le flux de données (si NULL)
+
+```
+Frontend (PWA/Agent)
+  ↓ Donnée envoyée ? → Vérifier console.log()
+API Endpoint
+  ↓ Donnée reçue ? → Vérifier logs Docker
+API Model (Pydantic)
+  ↓ Champ existe ? → Vérifier models/*.py
+API Business Logic
+  ↓ Donnée stockée ? → Vérifier tasks.json / DB
+API Response
+  ↓ Donnée renvoyée ? → Vérifier curl
+Frontend Reception
+  ↓ Donnée reçue ? → Vérifier Network tab
+```
+
+**Identifier EXACTEMENT où la donnée disparaît.**
+
+#### ✅ ÉTAPE 3 : Seulement si données OK → Debug UI
+
+Si et SEULEMENT SI les données arrivent correctement au frontend :
+- Vérifier la condition d'affichage (logs console)
+- Vérifier le code du composant
+- Vérifier le cache navigateur
+
+#### ❌ CE QU'IL NE FAUT JAMAIS FAIRE
+
+- ❌ Modifier l'UI sans vérifier les données
+- ❌ Rebuild/redéployer avant de vérifier les logs
+- ❌ Demander les logs navigateur avant les logs Docker
+- ❌ Supposer qu'un champ existe sans vérifier
+- ❌ Passer plus de 30min sans diagnostic → STOP et revoir la méthode
+
+### Checklist Debug Anti-Tourner-En-Rond
+
+Avant toute modification de code UI :
+- [ ] `cat tasks.json | grep <champ>` → Le champ existe ?
+- [ ] `docker logs api-server | grep <champ>` → L'API reçoit/renvoie ?
+- [ ] `curl /api/endpoint | jq .<champ>` → La donnée est présente ?
+- [ ] Console navigateur → La donnée arrive au frontend ?
+- [ ] **Seulement maintenant** : Debug du composant UI
+
+### Temps Maximum par Étape
+
+- **Vérification données backend** : 5 min max
+- **Trace du flux** : 10 min max
+- **Fix backend si nécessaire** : variable
+- **Rebuild/test** : 5 min max
+
+**Si après 30min aucun progrès → ARRÊTER et revoir méthodologie**
 
 ---
 
@@ -36,6 +111,61 @@ Ce document est la **source de vérité absolue** pour toute la logique Agent/Se
 - ✅ Type de transfert (NEW, DELTA, RESUME)
 - ✅ Création des jobs avec tous les paramètres
 - ✅ Gestion des flags (`source_card_available`, `delta_mode`, etc.)
+
+---
+
+## 🔄 RÈGLE DE COHÉRENCE INTER-AGENTS (CRITIQUE)
+
+### Vérification Obligatoire Multi-Agents
+
+O-GMIT dispose de **deux agents** avec des fonctionnements légèrement différents :
+
+| Agent | Technologie | Spécificité |
+|-------|-------------|-------------|
+| **Agent macOS** | Python | Application native, accès fichiers local |
+| **Agent Web (PWA)** | JavaScript | Fonctionne dans le navigateur |
+
+**Les deux agents interagissent avec la même API et le même Dashboard.**
+
+### Règle Obligatoire
+
+**Pour TOUTE modification sur l'un des deux agents, il est OBLIGATOIRE de :**
+
+1. **Vérifier l'impact sur l'autre agent** avant de valider la modification
+2. **S'assurer que la logique reste cohérente** entre les deux agents
+3. **Tester ou simuler mentalement le scénario** sur les deux agents
+
+### Objectif de Cohérence
+
+Dans l'idéal, les deux agents doivent avoir :
+- ✅ **La même logique métier** (identification cartes, gestion statuts, etc.)
+- ✅ **Les mêmes appels API** (endpoints, paramètres, format de données)
+- ✅ **Le même comportement utilisateur** (messages, feedbacks, erreurs)
+
+### Exceptions Documentées
+
+Pour certains cas particuliers seulement, les agents peuvent avoir une logique ou un fonctionnement propre. **Toute exception DOIT être :**
+
+1. **Justifiée techniquement** (contrainte navigateur, limitation Python, etc.)
+2. **Documentée explicitement** dans le code avec un commentaire `// EXCEPTION AGENT: ...`
+3. **Listée dans ce document** (section ci-dessous)
+
+#### Exceptions Actuelles
+
+| Fonctionnalité | Agent macOS | Agent PWA | Raison |
+|----------------|-------------|-----------|--------|
+| Scan système fichiers | `os.walk()` natif | FileSystem API navigateur | Contrainte technique navigateur |
+| rsync pour transfert | Appel rsync natif | Upload chunk par chunk | Pas de rsync dans navigateur |
+| Heartbeat | via API polling | via API + localStorage | Persistance session navigateur |
+
+### Checklist Modification Agent
+
+Avant de valider une modification sur un agent :
+
+- [ ] Est-ce que l'autre agent fait la même chose ?
+- [ ] Est-ce que les appels API sont identiques ?
+- [ ] Est-ce que le comportement utilisateur est cohérent ?
+- [ ] Si exception : est-elle documentée et justifiée ?
 
 ---
 

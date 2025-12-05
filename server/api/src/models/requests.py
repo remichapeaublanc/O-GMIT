@@ -90,6 +90,10 @@ class UploadInitRequest(BaseModel):
     client_id: str
     files_manifest: List[FileManifestItem]
     signature: Optional[str] = None  # v11.3.5: Signature carte pour détection RESUMABLE
+    # v11.5.3: Identification device PWA
+    device_id: Optional[str] = None
+    local_ip: Optional[str] = None
+    session_id: Optional[str] = None
 
 
 class FileCompleteRequest(BaseModel):

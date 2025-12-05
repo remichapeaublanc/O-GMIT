@@ -184,10 +184,28 @@ async function startUpload() {
                 showStatus(`${uploadState.files.length} nouveaux fichiers à uploader`, 'warning');
             }
 
+            // v11.5.3: Mode FORCE = nouvelle copie complète
+            // Réinitialiser l'état pour créer un nouvel upload (cohérence avec agent macOS)
+            if (userChoice === 'FORCE') {
+                console.log('[PWA] 🆕 Mode FORCE: réinitialisation pour nouvelle copie complète');
+                uploadState.uploadId = null;
+                uploadState.jobId = null;
+                uploadState.isResuming = false;
+                uploadState.completedFiles = [];
+                uploadState.currentFileIndex = 0;
+                uploadState.uploadedBytes = 0;
+                uploadState.skippedBytes = 0;
+                // Les fichiers et manifest restent intacts (on veut tout recopier)
+                showStatus('Nouvelle copie complète...', 'warning');
+            }
+
             if (userChoice === 'RESUME') {
                 console.log(`[PWA] Mode RESUME: reprise upload ${uploadState.uploadId}`);
                 showStatus('Reprise du transfert précédent...', 'warning');
             }
+
+            // v11.5.3: Sauvegarder l'état après le choix utilisateur
+            OGMIT.saveUploadState();
         }
 
         // ============================================================
@@ -486,7 +504,15 @@ async function uploadChunkWithRetry(chunk, filePath, chunkIndex, totalChunks) {
     const CHUNK_TIMEOUT_MS = 300000;  // 5 minutes par chunk
 
     for (let attempt = 0; attempt < OGMIT.RETRY_ATTEMPTS; attempt++) {
+        // v11.5.3: Vérifier si annulé/bloqué AVANT chaque tentative
+        if (uploadState.isCancelled || OGMIT.isDeviceBlocked) {
+            console.log(`[PWA] ⏹️ Upload interrompu (cancelled=${uploadState.isCancelled}, blocked=${OGMIT.isDeviceBlocked})`);
+            throw new Error('Upload interrompu');
+        }
+
         const controller = new AbortController();
+        // v11.5.3: Stocker le controller pour pouvoir l'aborter depuis le heartbeat
+        uploadState.abortController = controller;
         const timeoutId = setTimeout(() => controller.abort(), CHUNK_TIMEOUT_MS);
 
         try {
@@ -507,6 +533,7 @@ async function uploadChunkWithRetry(chunk, filePath, chunkIndex, totalChunks) {
             );
 
             clearTimeout(timeoutId);
+            uploadState.abortController = null;  // Nettoyer après succès
 
             if (!response.ok) {
                 const errorText = await response.text().catch(() => '');
@@ -517,9 +544,20 @@ async function uploadChunkWithRetry(chunk, filePath, chunkIndex, totalChunks) {
 
         } catch (error) {
             clearTimeout(timeoutId);
+            uploadState.abortController = null;  // Nettoyer après erreur
+
+            // v11.5.3: Si bloqué ou annulé pendant le fetch, sortir immédiatement
+            if (uploadState.isCancelled || OGMIT.isDeviceBlocked) {
+                console.log(`[PWA] ⏹️ Upload interrompu pendant fetch`);
+                throw new Error('Upload interrompu');
+            }
 
             let errorMsg = error.message;
             if (error.name === 'AbortError') {
+                // Vérifier si c'est un abort dû au blocage
+                if (OGMIT.isDeviceBlocked) {
+                    throw new Error('Upload interrompu - device bloqué');
+                }
                 errorMsg = `Timeout (${CHUNK_TIMEOUT_MS / 1000}s) - connexion trop lente`;
             } else if (error.message.includes('fetch')) {
                 errorMsg = 'Connexion perdue - vérifiez votre réseau';
@@ -675,6 +713,21 @@ async function retryUpload() {
     const { config, uploadState, initXXHash, computeQuickManifest,
             showStatus, startCommandPolling, stopCommandPolling, saveUploadState } = OGMIT;
 
+    // v11.5.3: Si pas d'uploadId valide, recommencer un nouvel upload complet
+    if (!uploadState.uploadId) {
+        console.log('[PWA] ⚠️ Pas d\'uploadId - redémarrage complet de l\'upload');
+        showStatus('Redémarrage du transfert...', 'warning');
+
+        // Reset l'état pour un nouvel upload
+        uploadState.currentFileIndex = 0;
+        uploadState.uploadedBytes = 0;
+        uploadState.isResuming = false;
+
+        // Relancer startUpload qui va créer un nouvel uploadId
+        await startUpload();
+        return;
+    }
+
     console.log('Reprise upload depuis fichier', uploadState.currentFileIndex);
 
     uploadState.isUploading = true;
@@ -758,7 +811,17 @@ async function retryUpload() {
 // ============================================================
 
 function togglePause() {
-    const { uploadState, showPersistentAdminMessage, syncStatusToServer } = OGMIT;
+    // v11.5.4: Accès direct à OGMIT pour éviter problèmes de référence
+    const uploadState = OGMIT.uploadState;
+    const syncStatusToServer = OGMIT.syncStatusToServer;
+    const showPersistentAdminMessage = OGMIT.showPersistentAdminMessage;
+
+    console.log('[PWA] togglePause appelé:', {
+        uploadId: uploadState.uploadId,
+        isPaused: uploadState.isPaused,
+        isUploading: uploadState.isUploading,
+        pausedByAdmin: uploadState.pausedByAdmin
+    });
 
     // Vérifier si pause admin
     if (uploadState.pausedByAdmin && uploadState.isPaused) {
@@ -766,13 +829,21 @@ function togglePause() {
         return;
     }
 
-    uploadState.isPaused = !uploadState.isPaused;
-    document.getElementById('pauseBtn').textContent =
-        uploadState.isPaused ? 'Reprendre' : 'Pause';
+    // Basculer l'état de pause
+    OGMIT.uploadState.isPaused = !OGMIT.uploadState.isPaused;
+    const newPauseState = OGMIT.uploadState.isPaused;
 
+    console.log('[PWA] Nouvel état isPaused:', newPauseState);
+
+    document.getElementById('pauseBtn').textContent = newPauseState ? 'Reprendre' : 'Pause';
+
+    // Synchroniser avec le serveur si on a un uploadId
     if (uploadState.uploadId) {
-        const newStatus = uploadState.isPaused ? 'PAUSED' : 'RUNNING';
+        const newStatus = newPauseState ? 'PAUSED' : 'RUNNING';
+        console.log('[PWA] Envoi syncStatusToServer:', newStatus);
         syncStatusToServer(newStatus);
+    } else {
+        console.warn('[PWA] ⚠️ togglePause: pas d\'uploadId, sync ignorée');
     }
 }
 
@@ -801,17 +872,17 @@ async function cancelUpload() {
 }
 
 function resetUploader() {
-    const { uploadState, showPersistentAdminMessage, stopCommandPolling, showSection } = OGMIT;
+    const { stopCommandPolling, showSection, showStatus, clearUploadState } = OGMIT;
 
-    // Si annulé par admin, ne pas autoriser le reset
-    if (uploadState.cancelledByAdmin) {
-        showPersistentAdminMessage('Transfert annulé par un administrateur. Veuillez réessayer plus tard.');
-        return;
+    // v11.5.3: Toujours autoriser le reset, même après annulation admin
+    // L'utilisateur doit pouvoir relancer un nouvel upload
+    if (OGMIT.uploadState.cancelledByAdmin) {
+        console.log('[PWA] Reset après annulation admin - autorisé pour nouvel upload');
     }
 
     stopCommandPolling();
 
-    // Reset l'état
+    // Reset COMPLET de l'état (y compris tous les flags admin)
     OGMIT.uploadState = {
         files: [],
         uploadId: null,
@@ -820,16 +891,31 @@ function resetUploader() {
         isCancelled: false,
         isUploading: false,
         pausedByAdmin: false,
-        cancelledByAdmin: false,
+        cancelledByAdmin: false,  // v11.5.3: Réinitialiser pour permettre nouvel upload
         totalBytes: 0,
         uploadedBytes: 0,
         startTime: null,
         currentFileIndex: 0,
         cardSignature: null,
         quickManifest: null,
-        pollingInterval: null
+        pollingInterval: null,
+        isResuming: false,
+        completedFiles: [],
+        skippedBytes: 0,
+        resumeStartTime: null,
+        currentSpeed: 0,
+        status: null,
+        corruptedFiles: null,
+        isRepairing: false,
+        abortController: null
     };
 
+    // Nettoyer le localStorage
+    if (clearUploadState) {
+        clearUploadState();
+    }
+
+    // Reset UI
     document.getElementById('fileList').innerHTML = '';
     document.getElementById('fileSummary').textContent = '';
     document.getElementById('startUploadBtn').disabled = true;
@@ -837,7 +923,17 @@ function resetUploader() {
     document.getElementById('folderInput').value = '';
     document.getElementById('filesInput').value = '';
 
+    // Reset barre de progression
+    const progressBar = document.getElementById('progressBar');
+    if (progressBar) {
+        progressBar.style.width = '0%';
+        progressBar.textContent = '0%';
+        progressBar.style.backgroundColor = '';
+        progressBar.classList.remove('verifying');
+    }
+
     showSection('uploadSection');
+    showStatus('Prêt pour un nouvel upload', 'info');
 }
 
 function abandonUpload() {

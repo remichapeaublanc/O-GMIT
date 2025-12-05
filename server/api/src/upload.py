@@ -31,6 +31,9 @@ from blocked_devices import is_device_blocked, block_device
 # v11.1.1: Import scanner pour mesurer la taille réelle transférée
 from transfer_scanner import _scan_destination
 
+# v11.5.3: Import config pour validation project_name (principe "Le Serveur décide")
+from config_lists import get_client_config
+
 logger = logging.getLogger(__name__)
 
 # v10.14.2: Import des constantes centralisées
@@ -71,6 +74,63 @@ def _release_file_lock(file_key: str):
     with _file_locks_lock:
         if file_key in _file_locks:
             del _file_locks[file_key]
+
+
+# ============================================================
+# v11.5.3: VALIDATION PROJECT_NAME (Principe "Le Serveur décide")
+# ============================================================
+
+def validate_project_name(client_project_name: str) -> str:
+    """
+    Valide et normalise le project_name selon le principe "Le Serveur décide".
+
+    Logique:
+    1. Si un seul projet configuré → utiliser ce projet (ignorer ce que l'agent envoie)
+    2. Si plusieurs projets configurés:
+       - Si client_project_name est dans la liste → OK, utiliser celui-ci
+       - Si client_project_name est vide/invalide → utiliser le projet par défaut
+    3. Le serveur logge toujours quand il corrige une valeur
+
+    Args:
+        client_project_name: Le project_name envoyé par l'agent/PWA (peut être vide)
+
+    Returns:
+        Le project_name validé à utiliser
+    """
+    config = get_client_config()
+
+    default_project = config.get("project_name", "UNKNOWN_PROJECT")
+    available_projects = config.get("projects", [default_project])
+
+    # Normaliser la valeur reçue
+    client_value = (client_project_name or "").strip()
+
+    # Cas 1: Un seul projet configuré → toujours utiliser celui-ci
+    if len(available_projects) == 1:
+        server_project = available_projects[0]
+        if client_value and client_value != server_project:
+            logger.info(f"📋 [SERVER_DECIDES] Un seul projet configuré. "
+                       f"Ignoré valeur client '{client_value}', utilisation: '{server_project}'")
+        elif not client_value:
+            logger.info(f"📋 [SERVER_DECIDES] project_name vide, utilisation projet unique: '{server_project}'")
+        return server_project
+
+    # Cas 2: Plusieurs projets configurés
+    if client_value:
+        # Vérifier si le projet demandé existe dans la liste
+        if client_value in available_projects:
+            logger.debug(f"✅ project_name '{client_value}' validé (dans la liste autorisée)")
+            return client_value
+        else:
+            # Projet demandé n'existe pas → fallback sur défaut
+            logger.warning(f"⚠️ [SERVER_DECIDES] project_name '{client_value}' non autorisé. "
+                          f"Projets disponibles: {available_projects}. "
+                          f"Utilisation du projet par défaut: '{default_project}'")
+            return default_project
+    else:
+        # Pas de projet spécifié → utiliser le défaut
+        logger.info(f"📋 [SERVER_DECIDES] project_name vide, utilisation défaut: '{default_project}'")
+        return default_project
 
 # Cache des uploads en cours (persisté en fichier pour survie au redémarrage)
 UPLOADS_STATE_FILE = os.path.join(os.path.dirname(UPLOADS_DIR), ".uploads_state.json")
@@ -344,6 +404,10 @@ def init_upload(
     """
     _ensure_uploads_dir()
 
+    # v11.5.3: Valider et normaliser le project_name (principe "Le Serveur décide")
+    # Le serveur ne fait pas confiance à ce que l'agent envoie - il valide/corrige
+    validated_project_name = validate_project_name(project_name)
+
     # v10.14: Vérifier si le device est bloqué
     blocked, block_info = is_device_blocked(device_id, local_ip)
     if blocked:
@@ -383,7 +447,8 @@ def init_upload(
 
     # Construire le chemin de destination finale (même logique que l'agent Python)
     # Format: /nas/{PROJECT}/RUSHES/{DATE}/{CADREUR}/{CARD_NAME}_{IDX}_{CAM}_{CADREUR}_{DATE}
-    dest_base = f"/nas/{project_name}/RUSHES/{shoot_date}/{cadreur}"
+    # v11.5.3: Utilise validated_project_name (pas la valeur client)
+    dest_base = f"/nas/{validated_project_name}/RUSHES/{shoot_date}/{cadreur}"
 
     # Générer un job_id pour tasks.json (v10.10)
     job_id = f"job_{int(time.time())}_{uuid.uuid4().hex[:8]}"
@@ -392,7 +457,7 @@ def init_upload(
     upload_info = {
         "upload_id": upload_id,
         "job_id": job_id,  # v10.10 - Lien vers tasks.json
-        "project_name": project_name,
+        "project_name": validated_project_name,  # v11.5.3: Utilise la valeur validée
         "cadreur": cadreur,
         "camera": camera,
         "shoot_date": shoot_date,
@@ -432,7 +497,7 @@ def init_upload(
     job_data = {
         "id": job_id,
         "upload_id": upload_id,  # Lien vers uploads_state.json pour les chunks
-        "project_name": project_name,
+        "project_name": validated_project_name,  # v11.5.3: Utilise la valeur validée
         "cadreur": cadreur,
         "camera": camera,
         "shoot_date": shoot_date,
@@ -997,13 +1062,16 @@ def acknowledge_command(upload_id: str) -> bool:
         upload_info = state["uploads"].get(upload_id)
 
         if not upload_info:
+            logger.warning(f"ack-command: upload {upload_id} introuvable")
             return False
 
         job_id = upload_info.get("job_id")
         if not job_id:
+            logger.warning(f"ack-command: pas de job_id pour upload {upload_id}")
             return False
 
-        # Effacer la commande
+        # v11.5.4: Effacer la commande avec log
+        logger.info(f"✅ ack-command: effacement commande pour job {job_id}")
         update_job_status(job_id, {"command": None})
         return True
 

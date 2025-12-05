@@ -29,6 +29,9 @@ from state import (
     add_history_entry  # v11.2: Traçabilité
 )
 
+# v11.5.3: Import validation project_name (principe "Le Serveur décide")
+from upload import validate_project_name
+
 # v11.3: Import SSE manager pour les commandes instantanées
 try:
     from sse_manager import get_sse_manager, EventType
@@ -210,6 +213,9 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
     """Création d'un nouveau job depuis l'UI ou Agent."""
     logger.debug(f"Create job by {token_info['name']}")
 
+    # v11.5.3: Valider et normaliser le project_name (principe "Le Serveur décide")
+    validated_project_name = validate_project_name(req.project_name)
+
     # Validation date
     date_validation = validate_shoot_date(req.shoot_date)
     if not date_validation["valid"]:
@@ -219,6 +225,8 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
 
     new_job = req.dict()
     new_job["id"] = job_id
+    # v11.5.3: Utiliser le project_name validé
+    new_job["project_name"] = validated_project_name
     # v10.18.1: Stocker le nom de l'utilisateur du token pour traçabilité
     new_job["token_name"] = token_info.get("name", "Inconnu")
     # v10.19.6: Statut initial toujours PENDING
@@ -234,7 +242,8 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
     new_job["eta"] = "N/A"
 
     # Structure canonique - dossier parent
-    dest_path = f"/nas/{req.project_name}/RUSHES/{req.shoot_date}/{req.cadreur}"
+    # v11.5.3: Utilise validated_project_name
+    dest_path = f"/nas/{validated_project_name}/RUSHES/{req.shoot_date}/{req.cadreur}"
     new_job["destination_path"] = dest_path
 
     # v10.19.7: Le serveur calcule final_path (chemin complet avec incrément)
@@ -242,7 +251,7 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
     # L'agent recevra ce chemin et l'utilisera directement, sans le recalculer
     try:
         final_path = _calculate_final_path(
-            project_name=req.project_name,
+            project_name=validated_project_name,  # v11.5.3
             shoot_date=req.shoot_date,
             cadreur=req.cadreur,
             camera=req.camera,
@@ -286,7 +295,7 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
         actor_type="user",
         actor_name=token_info.get("name", "Inconnu"),
         details={
-            "project_name": req.project_name,
+            "project_name": validated_project_name,  # v11.5.3
             "cadreur": req.cadreur,
             "camera": req.camera,
             "shoot_date": req.shoot_date,

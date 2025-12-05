@@ -1,11 +1,13 @@
 // Panneau d'administration (mode debug)
-// Note v10.19.4: Section "Devices Bloqués" supprimée (fonctionnalité reportée)
-import { useState } from 'react';
+// v11.5.3: Ajout section "Devices Bloqués"
+import { useState, useEffect } from 'react';
 import {
   cleanSuccess,
   backupJson,
   cleanAgents,
   unarchiveAll,
+  getBlockedDevices,
+  unblockDevice,
 } from '../services/api';
 import { useToast } from '../contexts/ToastContext';
 import {
@@ -16,6 +18,8 @@ import {
   RefreshCw,
   ChevronDown,
   ChevronUp,
+  Ban,
+  Unlock,
 } from 'lucide-react';
 
 interface AdminPanelProps {
@@ -33,6 +37,23 @@ export function AdminPanel({ heartbeats }: AdminPanelProps) {
   const { showToast } = useToast();
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState<string | null>(null);
+  const [blockedDevices, setBlockedDevices] = useState<any[]>([]);
+
+  // Charger les devices bloqués au montage et quand le panel s'ouvre
+  useEffect(() => {
+    if (expanded) {
+      loadBlockedDevices();
+    }
+  }, [expanded]);
+
+  const loadBlockedDevices = async () => {
+    try {
+      const response = await getBlockedDevices();
+      setBlockedDevices(response.blocked_devices || []);
+    } catch (error) {
+      console.error('Erreur chargement devices bloqués:', error);
+    }
+  };
 
   const handleCleanSuccess = async () => {
     setLoading('clean');
@@ -86,6 +107,20 @@ export function AdminPanel({ heartbeats }: AdminPanelProps) {
     }
   };
 
+  const handleUnblock = async (deviceId: string) => {
+    setLoading(`unblock_${deviceId}`);
+    try {
+      await unblockDevice(deviceId);
+      showToast('Device débloqué avec succès', 'success', '🔓');
+      await loadBlockedDevices(); // Recharger la liste
+    } catch (error: any) {
+      console.error(error);
+      showToast(error.message || 'Erreur lors du déblocage', 'error');
+    } finally {
+      setLoading(null);
+    }
+  };
+
   const now = Date.now() / 1000;
 
   return (
@@ -97,7 +132,7 @@ export function AdminPanel({ heartbeats }: AdminPanelProps) {
       >
         <div className="flex items-center gap-2 text-sm text-ogmit-text-muted">
           <Shield className="w-4 h-4" />
-          Mode Débogage
+          Mode Admin
         </div>
         {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
       </button>
@@ -129,6 +164,62 @@ export function AdminPanel({ heartbeats }: AdminPanelProps) {
                   );
                 })}
             </div>
+          </div>
+
+          {/* Devices Bloqués */}
+          <div>
+            <h3 className="text-xs font-semibold text-ogmit-text-muted uppercase tracking-wide mb-2 flex items-center gap-1">
+              <Ban className="w-3.5 h-3.5" />
+              Devices Bloqués ({blockedDevices.length})
+            </h3>
+
+            {blockedDevices.length === 0 ? (
+              <div className="text-xs text-ogmit-text-muted italic">Aucun device bloqué</div>
+            ) : (
+              <div className="space-y-2">
+                {blockedDevices.map((device) => (
+                  <div
+                    key={device.device_id}
+                    className="bg-ogmit-border/30 rounded p-2 space-y-1"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-medium text-ogmit-text truncate">
+                          {device.device_id}
+                        </div>
+                        {device.local_ip && (
+                          <div className="text-xs text-ogmit-text-muted">
+                            IP: {device.local_ip}
+                          </div>
+                        )}
+                        {device.token_name && (
+                          <div className="text-xs text-ogmit-text-muted">
+                            Token: {device.token_name}
+                          </div>
+                        )}
+                        {device.reason && (
+                          <div className="text-xs text-amber-400 mt-1">
+                            {device.reason}
+                          </div>
+                        )}
+                        <div className="text-xs text-ogmit-text-muted">
+                          Bloqué par {device.blocked_by} le{' '}
+                          {new Date(device.blocked_at * 1000).toLocaleString('fr-FR')}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => handleUnblock(device.device_id)}
+                        disabled={loading === `unblock_${device.device_id}`}
+                        className="ml-2 p-1.5 rounded-lg hover:bg-emerald-500/20 text-emerald-400 transition-colors disabled:opacity-50 flex-shrink-0"
+                        title="Débloquer ce device"
+                      >
+                        <Unlock className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Actions de maintenance */}

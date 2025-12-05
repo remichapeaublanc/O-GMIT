@@ -4,7 +4,7 @@ import type { Job } from '../types/api';
 import { formatBytes, formatDate, isRunningStatus, isErrorStatus, isSuccessStatus } from '../types/api';
 import { StatusBadge } from './StatusBadge';
 import { ProgressBar } from './ProgressBar';
-import { pauseJob, resumeJob, cancelJob, archiveJob, unarchiveJob, updateJobStatus, blockDevice } from '../services/api';
+import { pauseJob, resumeJob, cancelJob, archiveJob, unarchiveJob, updateJobStatus, blockDevice, unblockDevice } from '../services/api';
 import { useToast } from '../contexts/ToastContext';
 import {
   Pause,
@@ -24,11 +24,13 @@ import {
   RefreshCw,
   Globe,
   Monitor,
-  Shield,
+  Ban,
+  Unlock,
 } from 'lucide-react';
 
 interface JobCardProps {
   job: Job;
+  isDeviceBlocked?: boolean;  // v11.5.3
   onAction?: () => void;
   inHistory?: boolean;
   onEditMetadata?: (job: Job) => void;
@@ -55,7 +57,7 @@ const TRANSIENT_STATUSES = new Set(['PAUSING', 'RESUMING', 'CANCELLING', 'VERIFY
 const TRANSIENT_DELETE_DELAY_MS = 30000; // 30 secondes par défaut pour PAUSING/RESUMING/CANCELLING
 const VERIFYING_DELETE_DELAY_MS = 300000; // 5 minutes pour VERIFYING_SERVER
 
-export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onArchiveConfirm, onDeleteConfirm }: JobCardProps) {
+export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = false, onEditMetadata, onArchiveConfirm, onDeleteConfirm }: JobCardProps) {
   const { showToast } = useToast();
   const [expanded, setExpanded] = useState(!inHistory && !isSuccessStatus(job.status) && job.status !== 'EJECTED');
   const [loading, setLoading] = useState<string | null>(null);
@@ -118,6 +120,7 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
   const isBlocked = BLOCKED_STATUSES.has(job.status);
   // Détection agent web: soit source === 'Agent Web', soit drive_mountpoint === 'Agent Web'
   const isWebAgent = job.source === 'Agent Web' || job.drive_mountpoint === 'Agent Web';
+
   const isArchived = job.archived || false;
 
   // Exécuter une action
@@ -312,6 +315,34 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
 
           {/* Boutons d'action */}
           <div className="flex items-center gap-0.5 flex-shrink-0">
+            {/* v11.5.3: Bouton DÉBLOQUER visible en priorité pour TOUS les statuts si device bloqué */}
+            {isWebAgent && job.device_id && isDeviceBlocked && (
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  const deviceId = job.device_id!;
+                  if (confirm(`Débloquer ce device ?\n\nDevice ID: ${deviceId}\n\nCe device pourra à nouveau uploader des fichiers.`)) {
+                    setLoading('unblock');
+                    try {
+                      await unblockDevice(deviceId);
+                      showToast('🔓 Device débloqué avec succès', 'success');
+                      onAction?.();
+                    } catch (error: any) {
+                      console.error('Erreur déblocage device:', error);
+                      showToast(error.message || 'Erreur lors du déblocage', 'error');
+                    } finally {
+                      setLoading(null);
+                    }
+                  }
+                }}
+                disabled={loading === 'unblock'}
+                className="p-1.5 rounded-lg hover:bg-emerald-500/20 text-emerald-400 transition-colors disabled:opacity-50"
+                title="Débloquer ce device (admin)"
+              >
+                <Unlock className="w-4 h-4" />
+              </button>
+            )}
+
             {isRunning && (
               <>
                 <button
@@ -406,38 +437,6 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
                 title="Re-vérifier"
               >
                 <RefreshCw className="w-4 h-4" />
-              </button>
-            )}
-
-            {/* v11.5.2: Bouton bloquer device pour agents Web (PWA) */}
-            {isWebAgent && job.device_id && (
-              <button
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  const deviceId = job.device_id!; // Non-null assertion car vérifié dans la condition
-                  if (confirm(`Bloquer définitivement ce device ?\n\nDevice ID: ${deviceId}\n\nCette action empêchera tout futur upload depuis cet appareil.`)) {
-                    setLoading('block');
-                    try {
-                      await blockDevice({
-                        device_id: deviceId,
-                        local_ip: job.local_ip || null,
-                        reason: `Bloqué depuis job ${job.id} - ${job.cadreur} (${job.status})`
-                      });
-                      showToast('🚫 Device bloqué avec succès', 'success');
-                      onAction?.();
-                    } catch (error: any) {
-                      console.error('Erreur blocage device:', error);
-                      showToast(error.message || 'Erreur lors du blocage', 'error');
-                    } finally {
-                      setLoading(null);
-                    }
-                  }
-                }}
-                disabled={loading === 'block'}
-                className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
-                title="Bloquer ce device (admin)"
-              >
-                <Shield className="w-4 h-4" />
               </button>
             )}
 
@@ -571,47 +570,82 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
       {/* Détails (expandable) */}
       {expanded && (
         <div className="px-3 pb-3 pt-0 border-t border-ogmit-border">
-          <div className="pt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
-            {/* Ligne 1: Projet | Date */}
-            <div className="flex items-baseline gap-1">
-              <Folder className="w-3 h-3 text-ogmit-text-muted flex-shrink-0 mt-0.5" />
-              <span className="text-ogmit-text-muted">Projet:</span>
-              <span className="text-ogmit-text">{getProjectName()}</span>
-            </div>
-            <div className="flex items-baseline gap-1">
-              <Calendar className="w-3 h-3 text-ogmit-text-muted flex-shrink-0 mt-0.5" />
-              <span className="text-ogmit-text-muted">Date:</span>
-              <span className="text-ogmit-text">{job.shoot_date}</span>
+          {/* Container flex pour grille + bouton bloquer */}
+          <div className="pt-3 flex items-start gap-2">
+            <div className="flex-1 grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
+              {/* Ligne 1: Projet | Date */}
+              <div className="flex items-baseline gap-1">
+                <Folder className="w-3 h-3 text-ogmit-text-muted flex-shrink-0 mt-0.5" />
+                <span className="text-ogmit-text-muted">Projet:</span>
+                <span className="text-ogmit-text">{getProjectName()}</span>
+              </div>
+              <div className="flex items-baseline gap-1">
+                <Calendar className="w-3 h-3 text-ogmit-text-muted flex-shrink-0 mt-0.5" />
+                <span className="text-ogmit-text-muted">Date:</span>
+                <span className="text-ogmit-text">{job.shoot_date}</span>
+              </div>
+
+              {/* Ligne 2: Source | Taille */}
+              <div className="flex items-baseline gap-1">
+                <HardDrive className="w-3 h-3 text-ogmit-text-muted flex-shrink-0 mt-0.5" />
+                <span className="text-ogmit-text-muted">Source:</span>
+                <span className="text-ogmit-text truncate" title={`${cleanAgentName(job.agent_id)}/${sourceName}`}>
+                  {cleanAgentName(job.agent_id)}/{sourceName}
+                </span>
+              </div>
+              <div className="flex items-baseline gap-1">
+                <span className="text-ogmit-text-muted">Taille:</span>
+                <span className="text-ogmit-text">
+                  {transferredSize !== null ? formatBytes(transferredSize) : '—'} / {totalSize > 0 ? formatBytes(totalSize) : '—'}
+                </span>
+              </div>
+
+              {/* Ligne 3: Destination | Fichiers */}
+              <div className="flex items-baseline gap-1 min-w-0">
+                <span className="text-ogmit-text-muted flex-shrink-0">Destination:</span>
+                <span className="text-ogmit-text text-xs truncate" title={job.final_path || job.destination_path}>
+                  {job.final_path || job.destination_path}
+                </span>
+              </div>
+              <div className="flex items-baseline gap-1">
+                <span className="text-ogmit-text-muted">Fichiers:</span>
+                <span className="text-ogmit-text">
+                  {transferredFiles !== null ? transferredFiles : '—'} / {job.total_files || '—'}
+                </span>
+              </div>
             </div>
 
-            {/* Ligne 2: Source | Taille */}
-            <div className="flex items-baseline gap-1">
-              <HardDrive className="w-3 h-3 text-ogmit-text-muted flex-shrink-0 mt-0.5" />
-              <span className="text-ogmit-text-muted">Source:</span>
-              <span className="text-ogmit-text truncate" title={`${cleanAgentName(job.agent_id)}/${sourceName}`}>
-                {cleanAgentName(job.agent_id)}/{sourceName}
-              </span>
-            </div>
-            <div className="flex items-baseline gap-1">
-              <span className="text-ogmit-text-muted">Taille:</span>
-              <span className="text-ogmit-text">
-                {transferredSize !== null ? formatBytes(transferredSize) : '—'} / {totalSize > 0 ? formatBytes(totalSize) : '—'}
-              </span>
-            </div>
-
-            {/* Ligne 3: Destination | Fichiers */}
-            <div className="flex items-baseline gap-1 min-w-0">
-              <span className="text-ogmit-text-muted flex-shrink-0">Destination:</span>
-              <span className="text-ogmit-text text-xs truncate" title={job.final_path || job.destination_path}>
-                {job.final_path || job.destination_path}
-              </span>
-            </div>
-            <div className="flex items-baseline gap-1">
-              <span className="text-ogmit-text-muted">Fichiers:</span>
-              <span className="text-ogmit-text">
-                {transferredFiles !== null ? transferredFiles : '—'} / {job.total_files || '—'}
-              </span>
-            </div>
+            {/* v11.5.3: Bouton BLOQUER en haut à droite de la zone détails */}
+            {isWebAgent && job.device_id && !isDeviceBlocked && (
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  const deviceId = job.device_id!;
+                  if (confirm(`Bloquer définitivement ce device ?\n\nDevice ID: ${deviceId}\n\nCette action empêchera tout futur upload depuis cet appareil.`)) {
+                    setLoading('block');
+                    try {
+                      await blockDevice({
+                        device_id: deviceId,
+                        local_ip: job.local_ip || null,
+                        reason: `Bloqué depuis job ${job.id} - ${job.cadreur} (${job.status})`
+                      });
+                      showToast('🚫 Device bloqué avec succès', 'success');
+                      onAction?.();
+                    } catch (error: any) {
+                      console.error('Erreur blocage device:', error);
+                      showToast(error.message || 'Erreur lors du blocage', 'error');
+                    } finally {
+                      setLoading(null);
+                    }
+                  }
+                }}
+                disabled={loading === 'block'}
+                className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50 flex-shrink-0"
+                title="Bloquer ce device (admin)"
+              >
+                <Ban className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
           {/* Erreur */}
@@ -667,6 +701,7 @@ export function JobCard({ job, onAction, inHistory = false, onEditMetadata, onAr
               </span>
             </div>
           )}
+
         </div>
       )}
     </div>

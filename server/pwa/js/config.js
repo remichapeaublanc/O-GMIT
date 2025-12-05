@@ -254,7 +254,21 @@ async function tryGetApiUrlFromConfig(baseUrl) {
             return null;
         }
 
-        // Essayer de récupérer la config client pour avoir l'URL API officielle
+        // v11.5.3: Détection intelligente local vs public
+        // Si on accède à une IP locale (192.168.x.x, 10.x.x.x, localhost),
+        // utiliser directement l'URL locale plutôt que l'URL publique de la config
+        const isLocalNetwork = baseUrl.includes('192.168.') ||
+                               baseUrl.includes('10.') ||
+                               baseUrl.includes('localhost') ||
+                               baseUrl.includes('127.0.0.1');
+
+        if (isLocalNetwork) {
+            console.log(`🏠 Réseau local détecté (${baseUrl}), utilisation URL locale`);
+            clearTimeout(timeoutId);
+            return baseUrl;
+        }
+
+        // Si on est sur internet (domaine public), récupérer l'URL publique de la config
         try {
             const configResponse = await fetch(`${baseUrl}/api/config/client`, {
                 method: 'GET',
@@ -265,6 +279,7 @@ async function tryGetApiUrlFromConfig(baseUrl) {
                 const configData = await configResponse.json();
                 // L'URL API est dans urls.api (définie dans settings.yaml)
                 if (configData.urls && configData.urls.api) {
+                    console.log(`🌐 URL publique utilisée: ${configData.urls.api}`);
                     clearTimeout(timeoutId);
                     return configData.urls.api;
                 }
@@ -344,18 +359,32 @@ async function loadConfigLists() {
         // Restaurer les dernières valeurs sauvegardées
         const lastCadreur = localStorage.getItem('ogmit_last_cadreur');
         const lastCamera = localStorage.getItem('ogmit_last_camera');
+        console.log('[PWA] Restauration sélections:', { lastCadreur, lastCamera });
+
         if (lastCadreur) {
             const cadreurSelect = document.getElementById('cadreur');
             if (cadreurSelect) {
-                cadreurSelect.value = lastCadreur;
-                console.log('Cadreur restauré:', lastCadreur);
+                // Vérifier que l'option existe encore dans le select
+                const optionExists = Array.from(cadreurSelect.options).some(opt => opt.value === lastCadreur);
+                if (optionExists) {
+                    cadreurSelect.value = lastCadreur;
+                    console.log('[PWA] ✅ Cadreur restauré:', lastCadreur);
+                } else {
+                    console.log('[PWA] ⚠️ Cadreur non trouvé dans les options:', lastCadreur);
+                }
             }
         }
         if (lastCamera) {
             const cameraSelect = document.getElementById('camera');
             if (cameraSelect) {
-                cameraSelect.value = lastCamera;
-                console.log('Caméra restaurée:', lastCamera);
+                // Vérifier que l'option existe encore dans le select
+                const optionExists = Array.from(cameraSelect.options).some(opt => opt.value === lastCamera);
+                if (optionExists) {
+                    cameraSelect.value = lastCamera;
+                    console.log('[PWA] ✅ Caméra restaurée:', lastCamera);
+                } else {
+                    console.log('[PWA] ⚠️ Caméra non trouvée dans les options:', lastCamera);
+                }
             }
         }
 
@@ -550,6 +579,12 @@ async function validateToken() {
 
         // Charger les listes de configuration
         await loadConfigLists();
+
+        // v11.5.3: Initialiser deviceInfo (fingerprint + session_id)
+        // IMPORTANT: Doit être fait AVANT startPwaHeartbeat pour que le heartbeat
+        // puisse envoyer le device_id au serveur (SECURITY-01)
+        await initDeviceInfo();
+        console.log('[PWA] Device info initialisé:', OGMIT.deviceInfo);
 
         // Démarrer le heartbeat
         startPwaHeartbeat();

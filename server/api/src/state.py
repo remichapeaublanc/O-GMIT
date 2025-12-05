@@ -44,6 +44,10 @@ except ImportError:
     CANCELLING_AUTO_TIMEOUT = 30
     CLEANUP_INACTIVE_AGENTS_TIMEOUT = 3600
 
+# v11.5.3: Timeout pour considérer un job PWA comme "fantôme"
+# Après ce délai sans heartbeat (updated_at), le job est marqué FAILED
+PWA_JOB_TIMEOUT = int(os.environ.get("PWA_JOB_TIMEOUT", "300"))  # 5 minutes par défaut
+
 # Import lazy du cache pour éviter import circulaire
 _progress_cache = None
 
@@ -139,6 +143,98 @@ def _backup_loop():
 # Daemon=True pour qu'il se coupe quand l'API s'arrête
 backup_thread = threading.Thread(target=_backup_loop, daemon=True)
 backup_thread.start()
+
+
+# --- THREAD DE CLEANUP JOBS PWA FANTÔMES (v11.5.3) ---
+def _cleanup_stale_pwa_jobs_loop():
+    """
+    v11.5.3: CORRECTION INCOH-02 - Nettoie jobs PWA abandonnés.
+
+    Détecte les jobs PWA qui n'ont pas été mis à jour depuis PWA_JOB_TIMEOUT
+    et les marque comme FAILED avec error_message explicite.
+
+    Un job PWA est considéré "fantôme" si:
+    - source == "Agent Web"
+    - status == "RUNNING" ou "PAUSED"
+    - updated_at > PWA_JOB_TIMEOUT secondes
+
+    Boucle infinie qui s'exécute toutes les 60 secondes.
+    """
+    logger.info(f"⏰ Démarrage cleanup jobs PWA (timeout={PWA_JOB_TIMEOUT}s)")
+
+    while True:
+        time.sleep(60)  # Vérifier toutes les minutes
+
+        try:
+            current_time = time.time()
+            jobs_cleaned = 0
+
+            with STATE_LOCK:
+                state = _read_state()
+
+                for job in state["jobs"]:
+                    # Filtrer uniquement jobs PWA en cours
+                    if job.get("source") != "Agent Web":
+                        continue
+
+                    if job["status"] not in ["RUNNING", "PAUSED"]:
+                        continue
+
+                    # Vérifier timeout
+                    last_update = job.get("updated_at", 0)
+                    elapsed = current_time - last_update
+
+                    if elapsed > PWA_JOB_TIMEOUT:
+                        job_id = job["id"]
+                        progress = job.get("progress", 0)
+                        upload_id = job.get("upload_id", "N/A")
+
+                        logger.warning(
+                            f"🧹 [CLEANUP] Job PWA fantôme détecté: {job_id} "
+                            f"(upload={upload_id}, progress={progress}%, "
+                            f"last_update={elapsed:.0f}s ago)"
+                        )
+
+                        # Marquer comme FAILED
+                        job["status"] = "FAILED"
+                        job["error_message"] = (
+                            f"Session PWA expirée (timeout heartbeat: {elapsed:.0f}s). "
+                            f"L'onglet/navigateur a probablement été fermé pendant le transfert."
+                        )
+                        job["updated_at"] = current_time
+
+                        # Ajouter entrée historique
+                        add_history_entry(
+                            job_id=job_id,
+                            action="ERROR",
+                            actor_type="system",
+                            actor_name="cleanup_pwa_jobs",
+                            details={
+                                "reason": "pwa_timeout",
+                                "timeout_seconds": int(elapsed),
+                                "previous_status": "RUNNING" if job["status"] == "RUNNING" else "PAUSED",
+                                "progress": progress
+                            }
+                        )
+
+                        jobs_cleaned += 1
+
+                if jobs_cleaned > 0:
+                    _save_state(state)
+                    logger.info(f"🧹 {jobs_cleaned} job(s) PWA fantôme(s) nettoyé(s)")
+
+                    # Broadcast SSE pour chaque job nettoyé
+                    for job in state["jobs"]:
+                        if job.get("status") == "FAILED" and "Session PWA expirée" in job.get("error_message", ""):
+                            _broadcast_sse("JOB_UPDATED", {"job_id": job["id"]})
+
+        except Exception as e:
+            logger.error(f"❌ Erreur cleanup jobs PWA: {e}", exc_info=True)
+
+
+# Lancement du thread au chargement du module
+_pwa_cleanup_thread = threading.Thread(target=_cleanup_stale_pwa_jobs_loop, daemon=True)
+_pwa_cleanup_thread.start()
 
 
 # -----------------------------------------------
@@ -460,7 +556,8 @@ def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
     volatile_keys = {'progress', 'speed', 'eta'}
 
     volatile_updates = {k: v for k, v in updates.items() if k in volatile_keys and v is not None}
-    persistent_updates = {k: v for k, v in updates.items() if k not in volatile_keys and v is not None}
+    # v11.5.4: Permettre command=None pour effacer la commande (ack-command)
+    persistent_updates = {k: v for k, v in updates.items() if k not in volatile_keys and (v is not None or k == "command")}
 
     # v11.3.4: Debug logging pour tracer le flux
     logger.debug(f"update_job_status({job_id}): updates={updates}, volatile={volatile_updates}, persistent={persistent_updates}")
@@ -512,6 +609,15 @@ def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
                     updates.pop("status", None)
                     persistent_updates.pop("status", None)
 
+                # v11.5.3: Effacer la commande quand le job atteint un statut final
+                # Cela évite que la commande CANCELLING reste active sur un job CANCELLED
+                # et empêche la reprise ultérieure
+                FINAL_STATUSES = {"CANCELLED", "FAILED", "VERIFIED_OK", "CORRUPTED", "TRANSFER_ERROR"}
+                if new_status in FINAL_STATUSES and job.get("command") is not None:
+                    logger.info(f"🧹 Effacement commande '{job.get('command')}' (statut final: {new_status})")
+                    updates["command"] = None
+                    persistent_updates["command"] = None
+
                 # STAB-03: Protection contre race condition sur les commandes
                 # Ne pas ecraser une commande si une plus recente existe deja
                 if "command" in updates and updates["command"] is not None:
@@ -531,7 +637,8 @@ def update_job_status(job_id: str, updates: Dict[str, Any]) -> bool:
 
                 # Appliquer les updates persistants
                 for key, value in persistent_updates.items():
-                    if value is not None:
+                    # v11.5.3: Permettre None pour "command" (effacement)
+                    if value is not None or key == "command":
                         job[key] = value
 
                 # v10.13: Inclure progress dans le JSON seulement si changement significatif
@@ -608,7 +715,8 @@ def find_failed_job_for_card(signature: str = None, anchor_hash: str = None) -> 
     # v10.19.6: Statuts d'erreur uniquement (RESUME_AVAILABLE/REPAIR_AVAILABLE n'existent plus)
     # Les jobs FAILED restent FAILED, les jobs CORRUPTED restent CORRUPTED
     # Le flag source_card_available indique si la carte est disponible pour reprise/réparation
-    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED"}
+    # v11.5.4: Ajouter RUNNING pour les jobs PWA orphelins (onglet fermé pendant transfert)
+    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RUNNING", "DISCONNECTED"}
 
     logger.info(f"🔍 find_failed_job_for_card: signature={signature}, anchor_hash={anchor_hash}")
 

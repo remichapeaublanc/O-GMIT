@@ -20,6 +20,7 @@ import {
 interface HistoryPanelProps {
   jobs: Job[];                    // Jobs historique
   todayJobs?: Job[];              // Jobs d'aujourd'hui (optionnel)
+  blockedDeviceIds: Set<string>;  // v11.5.3
   onJobAction?: () => void;
   onEditMetadata?: (job: Job) => void;
   onArchiveConfirm?: (job: Job, action: 'archive' | 'delete') => void;
@@ -159,6 +160,7 @@ function GroupSection({
   stats,
   isExpanded,
   onToggle,
+  blockedDeviceIds,
   onJobAction,
   onEditMetadata,
   onArchiveConfirm,
@@ -170,6 +172,7 @@ function GroupSection({
   stats: GroupStats;
   isExpanded: boolean;
   onToggle: () => void;
+  blockedDeviceIds: Set<string>;  // v11.5.3
   onJobAction?: () => void;
   onEditMetadata?: (job: Job) => void;
   onArchiveConfirm?: (job: Job, action: 'archive' | 'delete') => void;
@@ -243,6 +246,7 @@ function GroupSection({
             <JobCard
               key={job.id}
               job={job}
+              isDeviceBlocked={job.device_id ? blockedDeviceIds.has(job.device_id) : false}
               onAction={onJobAction}
               onEditMetadata={onEditMetadata}
               onArchiveConfirm={onArchiveConfirm}
@@ -346,6 +350,7 @@ function FilterDropdown({
 export function HistoryPanel({
   jobs,
   todayJobs = [],
+  blockedDeviceIds,
   onJobAction,
   onEditMetadata,
   onArchiveConfirm,
@@ -601,6 +606,7 @@ export function HistoryPanel({
               stats={group.stats}
               isExpanded={expandedGroups.has(group.key)}
               onToggle={() => toggleGroup(group.key)}
+              blockedDeviceIds={blockedDeviceIds}
               onJobAction={onJobAction}
               onEditMetadata={onEditMetadata}
               onArchiveConfirm={onArchiveConfirm}

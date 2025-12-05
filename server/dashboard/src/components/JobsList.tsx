@@ -9,6 +9,7 @@ import { ChevronDown, ChevronRight, Archive } from 'lucide-react';
 
 interface JobsListProps {
   jobs: Job[];
+  blockedDeviceIds: Set<string>; // v11.5.3
   onJobAction?: () => void;
   onEditMetadata?: (job: Job) => void;
   onArchiveConfirm?: (job: Job, action: 'archive' | 'delete') => void;
@@ -44,6 +45,7 @@ function computeStats(jobs: Job[]): SectionStats {
 function ArchivesSection({
   archivedJobs,
   activeJobs,
+  blockedDeviceIds,
   onJobAction,
   onEditMetadata,
   onArchiveConfirm,
@@ -51,6 +53,7 @@ function ArchivesSection({
 }: {
   archivedJobs: Job[];
   activeJobs: Job[];
+  blockedDeviceIds: Set<string>; // v11.5.3
   onJobAction?: () => void;
   onEditMetadata?: (job: Job) => void;
   onArchiveConfirm?: (job: Job, action: 'archive' | 'delete') => void;
@@ -109,6 +112,7 @@ function ArchivesSection({
         <HistoryPanel
           jobs={archivedJobs}
           todayJobs={activeJobs}
+          blockedDeviceIds={blockedDeviceIds}
           onJobAction={onJobAction}
           onEditMetadata={onEditMetadata}
           onArchiveConfirm={onArchiveConfirm}
@@ -119,7 +123,7 @@ function ArchivesSection({
   );
 }
 
-export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, onDeleteConfirm }: JobsListProps) {
+export function JobsList({ jobs, blockedDeviceIds, onJobAction, onEditMetadata, onArchiveConfirm, onDeleteConfirm }: JobsListProps) {
 
   // v11.2.1: Logique simplifiée basée uniquement sur le flag "archived"
   // - Aujourd'hui = tous les jobs non archivés (quelle que soit leur date)
@@ -204,6 +208,7 @@ export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, 
               <JobCard
                 key={job.id}
                 job={job}
+                isDeviceBlocked={job.device_id ? blockedDeviceIds.has(job.device_id) : false}
                 onAction={onJobAction}
                 onEditMetadata={onEditMetadata}
                 onArchiveConfirm={onArchiveConfirm}
@@ -219,6 +224,7 @@ export function JobsList({ jobs, onJobAction, onEditMetadata, onArchiveConfirm, 
         <ArchivesSection
           archivedJobs={archivedJobs}
           activeJobs={activeJobs}
+          blockedDeviceIds={blockedDeviceIds}
           onJobAction={onJobAction}
           onEditMetadata={onEditMetadata}
           onArchiveConfirm={onArchiveConfirm}

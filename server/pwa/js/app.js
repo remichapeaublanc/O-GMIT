@@ -10,7 +10,7 @@
  * - Expose les fonctions globales pour les onclick HTML
  */
 
-const PWA_VERSION = '11.5.0';
+const PWA_VERSION = '11.5.4';
 
 // ============================================================
 // INITIALISATION AU CHARGEMENT
@@ -46,8 +46,16 @@ document.addEventListener('DOMContentLoaded', async function() {
         // Continuer quand même, l'utilisateur pourra entrer le token
     }
 
-    // 4. Restaurer le token sauvegardé si présent
-    restoreSavedToken();
+    // 4. Restaurer le token sauvegardé si présent (et le valider pour récupérer projectName)
+    await restoreSavedToken();
+
+    // v11.5.3: Initialiser deviceInfo et heartbeat TOUJOURS (pas seulement à la validation)
+    // IMPORTANT: Doit être fait au démarrage pour que le device_id soit présent dans les jobs
+    await OGMIT.initDeviceInfo();
+    console.log('[PWA] Device info initialisé:', OGMIT.deviceInfo);
+
+    // Démarrer le heartbeat (même si pas de token, il échouera silencieusement)
+    OGMIT.startPwaHeartbeat();
 
     // 5. Setup des event listeners
     setupEventListeners();
@@ -114,13 +122,27 @@ function initializeDate() {
 // RESTAURER TOKEN SAUVEGARDÉ
 // ============================================================
 
-function restoreSavedToken() {
+async function restoreSavedToken() {
     const savedToken = localStorage.getItem('ogmit_api_token');
     if (savedToken) {
         const tokenInput = document.getElementById('apiToken');
         if (tokenInput) {
             tokenInput.value = savedToken;
             console.log('✓ Token restauré depuis localStorage');
+
+            // v11.5.3: Valider le token automatiquement pour récupérer projectName
+            try {
+                const valid = await OGMIT.validateToken(savedToken);
+                if (valid) {
+                    OGMIT.config.apiToken = savedToken;
+                    console.log('✓ Token validé automatiquement, projectName:', OGMIT.config.projectName);
+                } else {
+                    console.warn('Token sauvegardé invalide');
+                    localStorage.removeItem('ogmit_api_token');
+                }
+            } catch (err) {
+                console.warn('Erreur validation token sauvegardé:', err.message);
+            }
         }
     }
 }
@@ -285,8 +307,28 @@ window.validateConfig = function(mode) {
         return;
     }
 
+    // v11.5.3: Récupérer le projectName depuis le champ hidden (rempli par validateToken)
+    const projectNameInput = document.getElementById('projectName');
+    const projectName = projectNameInput ? projectNameInput.value.trim() : '';
+
+    if (!projectName) {
+        console.warn('[PWA] ⚠️ projectName vide - token peut-être pas encore validé');
+        // Tenter de valider le token maintenant pour récupérer le projectName
+        showStatus('Validation du token en cours...', 'warning');
+        OGMIT.validateToken(token).then(valid => {
+            if (valid) {
+                // Relancer validateConfig après validation
+                validateConfig(mode);
+            } else {
+                showStatus('Token invalide - impossible de récupérer le projet', 'error');
+            }
+        });
+        return;
+    }
+
     // Stocker dans config
     OGMIT.config.apiToken = token;
+    OGMIT.config.projectName = projectName;  // v11.5.3: Ne pas oublier le projectName !
     OGMIT.config.cadreur = cadreur;
     OGMIT.config.camera = camera;
     OGMIT.config.shootDate = shootDate.value;
@@ -372,6 +414,11 @@ window.handleCadreurChange = function() {
             custom.value = '';
         }
     }
+    // v11.5.4: Sauvegarder le choix pour la prochaine session
+    if (select && select.value && select.value !== '__OTHER__') {
+        localStorage.setItem('ogmit_last_cadreur', select.value);
+        console.log('[PWA] 💾 Cadreur sauvegardé:', select.value);
+    }
 };
 
 window.handleCameraChange = function() {
@@ -385,6 +432,11 @@ window.handleCameraChange = function() {
             custom.style.display = 'none';
             custom.value = '';
         }
+    }
+    // v11.5.4: Sauvegarder le choix pour la prochaine session
+    if (select && select.value && select.value !== '__OTHER__') {
+        localStorage.setItem('ogmit_last_camera', select.value);
+        console.log('[PWA] 💾 Caméra sauvegardée:', select.value);
     }
 };
 
@@ -448,33 +500,33 @@ window.repairCorruptedFiles = function() {
 // FONCTIONS UI DE BASE
 // ============================================================
 
-function showSection(sectionId) {
-    document.querySelectorAll('.config-section').forEach(section => {
-        section.classList.remove('active');
-    });
-    const target = document.getElementById(sectionId);
-    if (target) {
-        target.classList.add('active');
+// v11.5.3: showSection et showStatus sont définis dans ui.js
+// On les expose simplement globalement depuis OGMIT
+window.showSection = function(sectionId) {
+    if (OGMIT.showSection) {
+        OGMIT.showSection(sectionId);
+    } else {
+        // Fallback si ui.js pas encore chargé
+        document.querySelectorAll('.config-section').forEach(section => {
+            section.classList.remove('active');
+        });
+        const target = document.getElementById(sectionId);
+        if (target) {
+            target.classList.add('active');
+        }
     }
-}
+};
 
-function showStatus(message, type = 'info') {
-    const statusEl = document.getElementById('statusMessage');
-    if (!statusEl) return;
-
-    statusEl.textContent = message;
-    statusEl.className = `status-message ${type}`;
-    statusEl.style.display = 'block';
-
-    if (type === 'success') {
-        setTimeout(() => {
-            if (statusEl.textContent === message) {
-                statusEl.style.display = 'none';
-            }
-        }, 5000);
+window.showStatus = function(message, type = 'info') {
+    if (OGMIT.showStatus) {
+        OGMIT.showStatus(message, type);
+    } else {
+        // Fallback si ui.js pas encore chargé
+        const statusEl = document.getElementById('statusMessage');
+        if (statusEl) {
+            statusEl.textContent = message;
+            statusEl.className = `status-message ${type}`;
+            statusEl.style.display = 'block';
+        }
     }
-}
-
-// Exposer showSection et showStatus globalement
-window.showSection = showSection;
-window.showStatus = showStatus;
+};

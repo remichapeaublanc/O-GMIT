@@ -236,11 +236,26 @@ async function confirmDuplicateUpload(duplicateInfo) {
 // REPRISE UPLOAD - Sauvegarde et restauration d'état
 // ============================================================
 
+/**
+ * v11.5.3: CORRECTION PWA-02 - Sauvegarde robuste avec fallbacks
+ *
+ * Stratégie de fallback:
+ * 1. Tenter localStorage (persistant entre sessions)
+ * 2. Si échec → tenter sessionStorage (valide jusqu'à fermeture onglet)
+ * 3. Si échec → mode dégradé en RAM uniquement (perte si refresh)
+ *
+ * Gère les cas:
+ * - QuotaExceededError (localStorage plein)
+ * - SyntaxError (données corrompues)
+ * - SecurityError (navigation privée Safari)
+ * - DOMException (autre erreur navigateur)
+ */
 function saveUploadState() {
     const { uploadState, config } = OGMIT;
 
     if (!uploadState.uploadId) return;
 
+    const STORAGE_KEY = 'ogmit_upload_state';
     const stateToSave = {
         uploadId: uploadState.uploadId,
         config: { ...config },
@@ -251,14 +266,90 @@ function saveUploadState() {
         timestamp: Date.now()
     };
 
+    const stateJSON = JSON.stringify(stateToSave);
+
+    // Tentative 1: localStorage (préféré - persistant)
     try {
-        localStorage.setItem('ogmit_upload_state', JSON.stringify(stateToSave));
-        console.log('État upload sauvegardé');
+        localStorage.setItem(STORAGE_KEY, stateJSON);
+        console.log('[PWA] État sauvegardé dans localStorage');
+        return;
     } catch (e) {
-        console.warn('Impossible de sauvegarder l\'état upload:', e);
+        if (e.name === 'QuotaExceededError') {
+            console.warn('[PWA] localStorage plein, tentative nettoyage...');
+
+            // Essayer de libérer de l'espace
+            try {
+                // Supprimer anciennes clés O-GMIT obsolètes
+                const keysToRemove = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const key = localStorage.key(i);
+                    if (key && key.startsWith('ogmit') && key !== STORAGE_KEY) {
+                        keysToRemove.push(key);
+                    }
+                }
+                keysToRemove.forEach(key => localStorage.removeItem(key));
+
+                // Réessayer
+                localStorage.setItem(STORAGE_KEY, stateJSON);
+                console.log('[PWA] État sauvegardé dans localStorage (après nettoyage)');
+                return;
+            } catch (e2) {
+                console.warn('[PWA] Impossible de libérer espace localStorage:', e2);
+            }
+        } else if (e.name === 'SecurityError') {
+            console.warn('[PWA] localStorage bloqué (navigation privée?):', e.message);
+        } else {
+            console.warn('[PWA] Erreur inattendue localStorage:', e.name, e.message);
+        }
+    }
+
+    // Tentative 2: sessionStorage (fallback - valide jusqu'à fermeture onglet)
+    try {
+        sessionStorage.setItem(STORAGE_KEY, stateJSON);
+        console.warn('[PWA] ⚠️ État sauvegardé dans sessionStorage (mode dégradé - perdu si onglet fermé)');
+
+        // Afficher warning utilisateur (une seule fois)
+        const statusDiv = document.getElementById('status');
+        if (statusDiv && !statusDiv.querySelector('.storage-warning')) {
+            const warning = document.createElement('div');
+            warning.className = 'storage-warning';
+            warning.style.cssText = 'background: #ff9800; color: white; padding: 8px; margin: 8px 0; border-radius: 4px; font-size: 0.9em;';
+            warning.textContent = '⚠️ Stockage persistant indisponible. Votre progression sera perdue si vous fermez l\'onglet.';
+            statusDiv.appendChild(warning);
+        }
+        return;
+    } catch (e) {
+        console.error('[PWA] sessionStorage aussi échoué:', e);
+    }
+
+    // Tentative 3: RAM uniquement (mode dégradé maximal)
+    console.error(
+        '[PWA] ❌ Impossible de sauvegarder état (localStorage et sessionStorage échoués). ' +
+        'Mode RAM uniquement - progression perdue si refresh.'
+    );
+
+    // Afficher erreur critique utilisateur
+    const statusDiv = document.getElementById('status');
+    if (statusDiv) {
+        const existingCritical = statusDiv.querySelector('.storage-critical');
+        if (!existingCritical) {
+            const critical = document.createElement('div');
+            critical.className = 'storage-critical';
+            critical.style.cssText = 'background: #d32f2f; color: white; padding: 12px; margin: 8px 0; border-radius: 4px;';
+            critical.innerHTML = `
+                <strong>⚠️ ATTENTION</strong><br>
+                Impossible de sauvegarder votre progression.<br>
+                Ne fermez/rechargez PAS cette page, vous perdriez tout.
+            `;
+            statusDiv.appendChild(critical);
+        }
     }
 }
 
+/**
+ * v11.5.3: CORRECTION PWA-02 - Nettoyage robuste avec fallbacks
+ * Essaie de supprimer de localStorage ET sessionStorage
+ */
 function clearUploadState() {
     const { uploadState } = OGMIT;
 
@@ -274,29 +365,100 @@ function clearUploadState() {
         uploadState.pollingInterval = null;
     }
 
+    const STORAGE_KEY = 'ogmit_upload_state';
+
+    // Nettoyer localStorage
     try {
-        localStorage.removeItem('ogmit_upload_state');
+        localStorage.removeItem(STORAGE_KEY);
     } catch (e) {
-        console.warn('Impossible de supprimer l\'état upload:', e);
+        console.warn('[PWA] Impossible de supprimer état dans localStorage:', e);
+    }
+
+    // Nettoyer sessionStorage aussi
+    try {
+        sessionStorage.removeItem(STORAGE_KEY);
+    } catch (e) {
+        console.warn('[PWA] Impossible de supprimer état dans sessionStorage:', e);
+    }
+
+    // Retirer warnings visuels si présents
+    const statusDiv = document.getElementById('status');
+    if (statusDiv) {
+        const warning = statusDiv.querySelector('.storage-warning');
+        if (warning) warning.remove();
+
+        const critical = statusDiv.querySelector('.storage-critical');
+        if (critical) critical.remove();
     }
 }
 
+/**
+ * v11.5.3: CORRECTION PWA-02 - Restauration robuste avec fallbacks
+ *
+ * Stratégie de fallback:
+ * 1. Tenter localStorage (préféré)
+ * 2. Si échec/vide → tenter sessionStorage
+ * 3. Si échec/vide → retourner null
+ *
+ * Gère aussi:
+ * - Données corrompues (JSON invalide)
+ * - États trop anciens (>4h)
+ * - Erreurs SecurityError
+ */
 function getSavedUploadState() {
-    try {
-        const saved = localStorage.getItem('ogmit_upload_state');
-        if (!saved) return null;
+    const STORAGE_KEY = 'ogmit_upload_state';
+    let savedJSON = null;
+    let storageUsed = null;
 
-        const state = JSON.parse(saved);
+    // Tentative 1: localStorage (préféré)
+    try {
+        savedJSON = localStorage.getItem(STORAGE_KEY);
+        if (savedJSON) {
+            storageUsed = 'localStorage';
+        }
+    } catch (e) {
+        console.warn('[PWA] Impossible de lire localStorage:', e.name, e.message);
+    }
+
+    // Tentative 2: sessionStorage (fallback)
+    if (!savedJSON) {
+        try {
+            savedJSON = sessionStorage.getItem(STORAGE_KEY);
+            if (savedJSON) {
+                storageUsed = 'sessionStorage';
+            }
+        } catch (e) {
+            console.warn('[PWA] Impossible de lire sessionStorage:', e.name, e.message);
+        }
+    }
+
+    // Aucun état sauvegardé trouvé
+    if (!savedJSON) {
+        return null;
+    }
+
+    // Parser l'état sauvegardé
+    try {
+        const state = JSON.parse(savedJSON);
 
         // Vérifier que l'état n'est pas trop ancien (4h max)
         if (Date.now() - state.timestamp > 4 * 60 * 60 * 1000) {
+            console.log('[PWA] État sauvegardé trop ancien (>4h), suppression');
             clearUploadState();
             return null;
         }
 
+        console.log(`[PWA] État upload restauré depuis ${storageUsed}`);
         return state;
     } catch (e) {
-        console.warn('Erreur lecture état upload:', e);
+        // JSON corrompu
+        if (e.name === 'SyntaxError') {
+            console.error('[PWA] État upload corrompu (JSON invalide), suppression:', e);
+            clearUploadState();
+            return null;
+        }
+
+        console.warn('[PWA] Erreur inattendue lecture état upload:', e);
         return null;
     }
 }

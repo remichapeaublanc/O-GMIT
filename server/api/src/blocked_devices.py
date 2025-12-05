@@ -86,7 +86,8 @@ def block_device(
     local_ip: str = None,
     blocked_by: str = "admin",
     job_id: str = None,
-    token_name: str = None
+    token_name: str = None,
+    reason: str = None
 ) -> Dict[str, Any]:
     """
     Bloque un device.
@@ -97,6 +98,7 @@ def block_device(
         blocked_by: Qui a bloqué (pour audit)
         job_id: ID du job qui a déclenché le blocage
         token_name: Nom du token utilisé par le device
+        reason: Raison du blocage (v11.5.3)
 
     Returns:
         Entrée de blocage créée
@@ -120,7 +122,8 @@ def block_device(
             "token_name": token_name,
             "blocked_at": time.time(),
             "blocked_by": blocked_by,
-            "trigger_job_id": job_id
+            "trigger_job_id": job_id,
+            "reason": reason or "Bloqué par l'administrateur"  # v11.5.3
         }
 
         data["blocked"].append(block_entry)
