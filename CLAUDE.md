@@ -1,6 +1,6 @@
 # O-GMIT - Guide Claude Code
 
-**Version actuelle:** v11.5.3
+**Version actuelle:** v11.5.4
 **Date de mise à jour:** 2025-12-05
 
 ---
@@ -589,13 +589,13 @@ python3 src/main.py
 
 | Date | Version | Changements majeurs |
 |------|---------|---------------------|
-| 2025-12-04 | **v11.1.3** | Fix statuts CANCELLED vs FAILED (flag cancelled_by_user), gestion déconnexions Dashboard (AuthError/NetworkError), messages adaptés JobCard, note navigation privée |
-| 2025-12-03 | v11.1.2 | PWA REPAIR ciblé (feature parity macOS), optimisation rsync RESUME (--partial), REPAIR batch (--files-from), fix icônes agents web dans HistoryPanel |
-| 2025-12-03 | v11.1.1 | PWA transferred_size réel (scan dossier assembled/), jobs en pause scannés, interface "Aujourd'hui" unifiée, corrections bugs archived/disconnected |
-| 2025-12-03 | v11.1.0 | Heartbeat PWA (agents web visibles même sans transfert), Historique repliable avec conservation filtres, cohérence icônes (Globe/Monitor/Disc) |
-| 2025-12-03 | v11.0.0 | Suppression Streamlit, React devient le dashboard principal, restructuration complète |
+| 2025-12-05 | **v11.5.4** | Fix acquittement commandes PWA (PAUSE/RESUME avec ack-command), Fix déblocage device automatique PWA, Fix RESUME mode détection jobs RUNNING/DISCONNECTED, Fix persistance cadreur/camera localStorage, Nettoyage automatique dossiers temp orphelins (24h) |
+| 2025-12-04 | v11.5.2 | Fix reprise PWA + Blocage devices + Audit complet |
+| 2025-12-04 | v11.1.3 | Fix statuts CANCELLED vs FAILED (flag cancelled_by_user), gestion déconnexions Dashboard (AuthError/NetworkError) |
+| 2025-12-03 | v11.1.2 | PWA REPAIR ciblé (feature parity macOS), optimisation rsync RESUME (--partial) |
+| 2025-12-03 | v11.1.0 | Heartbeat PWA (agents web visibles même sans transfert), Historique repliable |
+| 2025-12-03 | v11.0.0 | Suppression Streamlit, React devient le dashboard principal |
 | 2025-12-02 | v10.19.7 | Calcul final_path côté serveur, correction bugs dashboard |
-| 2025-12-02 | v10.18.2 | Workflow REVERIFY, statut REPAIR_AVAILABLE |
 | 2025-12-01 | v10.17.12 | Harmonisation agents, algorithme ETA |
 
 ---

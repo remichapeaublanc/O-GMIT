@@ -48,6 +48,10 @@ except ImportError:
 # Après ce délai sans heartbeat (updated_at), le job est marqué FAILED
 PWA_JOB_TIMEOUT = int(os.environ.get("PWA_JOB_TIMEOUT", "300"))  # 5 minutes par défaut
 
+# v11.5.4: Timeout pour nettoyer les dossiers temp orphelins (24h par défaut)
+TEMP_FOLDER_CLEANUP_TIMEOUT = int(os.environ.get("TEMP_FOLDER_CLEANUP_TIMEOUT", "86400"))  # 24h
+TEMP_FOLDER_CLEANUP_INTERVAL = int(os.environ.get("TEMP_FOLDER_CLEANUP_INTERVAL", "3600"))  # Vérifier toutes les heures
+
 # Import lazy du cache pour éviter import circulaire
 _progress_cache = None
 
@@ -235,6 +239,119 @@ def _cleanup_stale_pwa_jobs_loop():
 # Lancement du thread au chargement du module
 _pwa_cleanup_thread = threading.Thread(target=_cleanup_stale_pwa_jobs_loop, daemon=True)
 _pwa_cleanup_thread.start()
+
+
+# --- THREAD DE CLEANUP DOSSIERS TEMP ORPHELINS (v11.5.4) ---
+def _cleanup_orphan_temp_folders_loop():
+    """
+    v11.5.4: Nettoie les dossiers temp orphelins de .uploads_temp/.
+
+    Un dossier est considéré "orphelin" si:
+    - Il existe depuis plus de TEMP_FOLDER_CLEANUP_TIMEOUT secondes
+    - Le job correspondant n'existe plus OU est terminé (VERIFIED_OK, CANCELLED, FAILED, etc.)
+
+    Boucle infinie qui s'exécute toutes les TEMP_FOLDER_CLEANUP_INTERVAL secondes.
+    """
+    import shutil
+
+    # Chemin du dossier temp
+    DATA_DIR = os.environ.get("DATA_DIR", "/volume1/O-GMIT_Data")
+    UPLOADS_TEMP_DIR = os.path.join(DATA_DIR, ".uploads_temp")
+
+    logger.info(f"⏰ Démarrage cleanup dossiers temp (timeout={TEMP_FOLDER_CLEANUP_TIMEOUT}s, interval={TEMP_FOLDER_CLEANUP_INTERVAL}s)")
+
+    while True:
+        time.sleep(TEMP_FOLDER_CLEANUP_INTERVAL)
+
+        try:
+            if not os.path.exists(UPLOADS_TEMP_DIR):
+                continue
+
+            current_time = time.time()
+            folders_cleaned = 0
+            bytes_freed = 0
+
+            # Lister tous les sous-dossiers upl_*
+            for folder_name in os.listdir(UPLOADS_TEMP_DIR):
+                folder_path = os.path.join(UPLOADS_TEMP_DIR, folder_name)
+
+                # Ignorer si ce n'est pas un dossier ou pas un upload
+                if not os.path.isdir(folder_path) or not folder_name.startswith("upl_"):
+                    continue
+
+                # Vérifier l'âge du dossier (basé sur mtime)
+                try:
+                    folder_mtime = os.path.getmtime(folder_path)
+                    folder_age = current_time - folder_mtime
+
+                    if folder_age < TEMP_FOLDER_CLEANUP_TIMEOUT:
+                        continue  # Trop récent, on garde
+
+                    # Vérifier si le job correspondant est encore actif
+                    upload_id = folder_name  # Le dossier s'appelle upl_XXXXX
+                    job_active = _is_upload_job_active(upload_id)
+
+                    if job_active:
+                        continue  # Job encore actif, on garde
+
+                    # Calculer la taille avant suppression
+                    folder_size = _get_folder_size(folder_path)
+
+                    # Supprimer le dossier orphelin
+                    shutil.rmtree(folder_path)
+                    folders_cleaned += 1
+                    bytes_freed += folder_size
+
+                    logger.info(
+                        f"🧹 [CLEANUP] Dossier temp orphelin supprimé: {folder_name} "
+                        f"(âge={folder_age/3600:.1f}h, taille={folder_size/1024/1024:.1f}MB)"
+                    )
+
+                except Exception as e:
+                    logger.warning(f"⚠️ Erreur nettoyage dossier {folder_name}: {e}")
+
+            if folders_cleaned > 0:
+                logger.info(
+                    f"🧹 {folders_cleaned} dossier(s) temp orphelin(s) supprimé(s), "
+                    f"{bytes_freed/1024/1024:.1f} MB libérés"
+                )
+
+        except Exception as e:
+            logger.error(f"❌ Erreur cleanup dossiers temp: {e}", exc_info=True)
+
+
+def _is_upload_job_active(upload_id: str) -> bool:
+    """Vérifie si un job lié à un upload est encore actif (RUNNING/PAUSED)."""
+    try:
+        with STATE_LOCK:
+            state = _read_state()
+            for job in state.get("jobs", []):
+                if job.get("upload_id") == upload_id:
+                    status = job.get("status", "")
+                    # Actif = en cours de transfert
+                    return status in ["RUNNING", "PAUSED", "PENDING"]
+        return False
+    except Exception:
+        return True  # En cas d'erreur, on garde le dossier par précaution
+
+
+def _get_folder_size(folder_path: str) -> int:
+    """Calcule la taille totale d'un dossier en bytes."""
+    total_size = 0
+    try:
+        for dirpath, dirnames, filenames in os.walk(folder_path):
+            for filename in filenames:
+                filepath = os.path.join(dirpath, filename)
+                if os.path.isfile(filepath):
+                    total_size += os.path.getsize(filepath)
+    except Exception:
+        pass
+    return total_size
+
+
+# Lancement du thread de cleanup des dossiers temp
+_temp_cleanup_thread = threading.Thread(target=_cleanup_orphan_temp_folders_loop, daemon=True)
+_temp_cleanup_thread.start()
 
 
 # -----------------------------------------------
