@@ -82,12 +82,15 @@ BRIQUES = {
 
 async def check_brique_health(brique_id: str, brique_config: dict) -> dict:
     """Vérifie la santé d'une brique via son endpoint /health ou /api/health"""
+    # Certaines briques ont dashboard_url, d'autres pwa_url
+    ui_url = brique_config.get("dashboard_url") or brique_config.get("pwa_url", "")
+
     result = {
         "id": brique_id,
         "name": brique_config["name"],
         "description": brique_config["description"],
         "icon": brique_config["icon"],
-        "dashboard_url": brique_config["dashboard_url"],
+        "ui_url": ui_url,
         "port": brique_config["port"],
         "status": "unknown",
         "details": None,
