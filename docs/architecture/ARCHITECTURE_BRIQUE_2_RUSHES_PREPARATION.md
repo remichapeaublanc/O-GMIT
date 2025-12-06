@@ -120,7 +120,7 @@ Il veut :
 ├── DAY_01/
 │   ├── REMI_FX3/
 │   │   ├── 001_C0001.MP4 → (symlink vers original)
-│   │   └── 001_C0001_proxy.mp4
+│   │   └── 001_C0001_Proxy.mov
 │   └── SANDRO_R4D/
 ├── DAY_02/
 └── PROXIES/
@@ -741,7 +741,7 @@ templates:
     name: "Par jour / Cadreur"
     description: "Organisation classique pour multicam"
     structure: "{project}/EDIT/{day}/{cadreur}/{clip_number}_{original_name}"
-    proxy_structure: "{project}/PROXIES/{day}/{cadreur}/{clip_number}_{original_name}_proxy.mp4"
+    proxy_structure: "{project}/PROXIES/{day}/{cadreur}/{clip_number}_{original_name}_Proxy.mov"
 
     # Variables disponibles :
     # {project}       - Nom du projet
@@ -762,7 +762,7 @@ templates:
     name: "Par Cadreur / Jour"
     description: "Pour suivre le travail d'un cadreur"
     structure: "{project}/EDIT/{cadreur}/{day}/{clip_number}_{original_name}"
-    proxy_structure: "{project}/PROXIES/{cadreur}/{day}/{clip_number}_proxy.mp4"
+    proxy_structure: "{project}/PROXIES/{cadreur}/{day}/{clip_number}_Proxy.mov"
 
   # ═══════════════════════════════════════════════════════
   # Structure plate (tous les fichiers au même niveau)
@@ -771,7 +771,7 @@ templates:
     name: "Structure plate"
     description: "Tous les rushes au même niveau (avec préfixe)"
     structure: "{project}/EDIT/{day}_{cadreur}_{clip_number}_{original_name}"
-    proxy_structure: "{project}/PROXIES/{day}_{cadreur}_{clip_number}_proxy.mp4"
+    proxy_structure: "{project}/PROXIES/{day}_{cadreur}_{clip_number}_Proxy.mov"
 
   # ═══════════════════════════════════════════════════════
   # Par caméra (utile pour gros projets multi-format)
@@ -780,7 +780,7 @@ templates:
     name: "Par Caméra / Jour"
     description: "Regroupe par modèle de caméra"
     structure: "{project}/EDIT/{camera_model}/{day}/{cadreur}/{clip_number}_{original_name}"
-    proxy_structure: "{project}/PROXIES/{camera_model}/{clip_number}_proxy.mp4"
+    proxy_structure: "{project}/PROXIES/{camera_model}/{clip_number}_Proxy.mov"
 
   # ═══════════════════════════════════════════════════════
   # Template personnalisé (l'utilisateur peut en créer)
@@ -927,6 +927,25 @@ def validate_organization(base_path: Path) -> ValidationResult:
 
 ## 8. Module 4 : Proxy Factory
 
+### ⚠️ CONTRAINTES CRITIQUES PREMIERE PRO ⚠️
+
+> **Document de référence** : `docs/specs/SPECS_PROXY_PREMIERE_PRO.md`
+
+Avant d'implémenter le Proxy Factory, ces règles sont **OBLIGATOIRES** pour la compatibilité Adobe Premiere Pro :
+
+| Règle | Spécification | Raison |
+|-------|---------------|--------|
+| **Audio** | `-map 0:a -c:a copy` | Copier TOUS les canaux audio (cause #1 d'échec) |
+| **Conteneur** | MOV (pas MP4) | Support multi-canal audio natif |
+| **Suffixe** | `_Proxy` (majuscule P) | Convention Adobe pour batch relinking |
+| **Structure** | Miroir des originaux | Relinking automatique par Premiere |
+| **Tag vidéo** | `-tag:v hvc1` | Compatibilité Apple/QuickTime |
+
+**⛔ NE JAMAIS UTILISER** :
+- `-c:a aac` → Mixe en stéréo, Premiere refuse l'attachement
+- `.mp4` → Support audio limité
+- Noms identiques aux originaux → Collision au relinking
+
 ### 8.1 Architecture du Proxy Factory
 
 Le Proxy Factory est le composant le plus critique pour les performances. Il est conçu pour :
@@ -984,7 +1003,7 @@ Le Proxy Factory est le composant le plus critique pour les performances. Il est
 │   │                        /volume1/O-GMIT_Data/PROJECT/PROXIES/                  │  │
 │   │                                                                               │  │
 │   │  • Mirrors rush structure                                                     │  │
-│   │  • Files: {clip_number}_{original_name}_proxy.mp4                            │  │
+│   │  • Files: {clip_number}_{original_name}_Proxy.mov                            │  │
 │   │  • Metadata: {clip_number}_{original_name}_proxy.json (stats)                │  │
 │   │                                                                               │  │
 │   └──────────────────────────────────────────────────────────────────────────────┘  │
@@ -1146,7 +1165,11 @@ ffmpeg -y -hide_banner \
     -colorspace bt2020nc \
     -color_trc unspecified \
     -tag:v hvc1 \
-    -c:a aac -b:a 128k \
+    \
+    # ⚠️ AUDIO CRITIQUE - Copier tous les canaux (compatibilité Premiere Pro)
+    # Ne JAMAIS utiliser "-c:a aac" qui mixe en stéréo !
+    -map 0:a -c:a copy \
+    \
     -progress "$PROGRESS_FILE" \
     "$OUTPUT"
 
@@ -1316,13 +1339,13 @@ class ProxyFactory:
 
     def _compute_output_path(self, rush: Dict) -> str:
         """Calcule le chemin de sortie du proxy."""
-        # Structure: /PROXIES/{project}/{day}/{cadreur}/{filename}_proxy.mp4
+        # Structure: /PROXIES/{project}/{day}/{cadreur}/{filename}_Proxy.mov
         project = rush.get('project_name', 'default')
         day = rush.get('day_label', 'DAY_00')
         cadreur = rush.get('cadreur', 'unknown')
         original_name = Path(rush['original_path']).stem
 
-        return str(Path(self.config.proxy_output_dir) / project / day / cadreur / f"{original_name}_proxy.mp4")
+        return str(Path(self.config.proxy_output_dir) / project / day / cadreur / f"{original_name}_Proxy.mov")
 
     def get_queue_status(self) -> Dict:
         """Retourne l'état de la queue."""

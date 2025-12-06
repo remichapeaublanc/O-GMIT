@@ -55,6 +55,21 @@ Le monteur ouvre Premiere Pro et trouve un projet **prêt à monter** :
 | **Futur** | Support DaVinci Resolve | Resolve |
 | **Futur** | Support Final Cut Pro | FCPX |
 
+### 1.4 Contraintes critiques Premiere Pro
+
+> **Document de référence** : `docs/specs/SPECS_PROXY_PREMIERE_PRO.md`
+
+Ces contraintes sont **OBLIGATOIRES** pour que la liaison proxy fonctionne :
+
+| Contrainte | Spécification | Impact si non respecté |
+|------------|---------------|------------------------|
+| **Canaux audio** | Proxy = même nombre que l'original | **Echec d'attachement** (cause #1) |
+| **Suffixe fichier** | `_Proxy` (P majuscule) | Relinking automatique cassé |
+| **Conteneur** | MOV (pas MP4) | Problèmes audio multi-canal |
+| **Structure dossiers** | Miroir de RUSHES | Relinking manuel requis |
+
+**API disponible** : `app.project.rootItem.children[i].attachProxy(mediaPath, 0)`
+
 ---
 
 ## 2. Analyse des besoins
