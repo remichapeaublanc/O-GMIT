@@ -1,7 +1,9 @@
 #!/bin/bash
 #
-# O-GMIT v9.0 Beta - Installateur Unifié
+# O-GMIT v12.0 - Installateur Unifié
 # Point d'entrée unique pour toutes les installations
+#
+# MIGRATION: Les paramètres réseau sont lus depuis installer_config.json
 #
 
 cd "$(dirname "$0")"
@@ -22,11 +24,36 @@ CONFIG_FILE="installer_config.json"
 CACHE_FILE="$HOME/.ogmit_installer_cache"
 INSTALLER_DIR="$(cd "$(dirname "$0")" && pwd)"
 
+# --- CHARGEMENT CONFIGURATION CENTRALISÉE ---
+# Lire les valeurs depuis installer_config.json (source de vérité)
+# IMPORTANT: Les fallbacks 'localhost' sont volontairement inutilisables
+# pour forcer la configuration correcte via installer_config.json
+if [[ -f "$CONFIG_FILE" ]]; then
+    NAS_LOCAL_NAME=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('nas_local_name', 'localhost'))" 2>/dev/null || echo "localhost")
+    NAS_LOCAL_IP=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('nas_local_ip', 'localhost'))" 2>/dev/null || echo "localhost")
+    NAS_VPN_NAME=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('nas_vpn_name', 'localhost'))" 2>/dev/null || echo "localhost")
+    API_PORT=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('api_port', '9001'))" 2>/dev/null || echo "9001")
+    SMB_PATH=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('smb_path', '/Volumes/O-GMIT_Data'))" 2>/dev/null || echo "/Volumes/O-GMIT_Data")
+    SMB_SHARE=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('smb_share_name', 'O-GMIT_Data'))" 2>/dev/null || echo "O-GMIT_Data")
+else
+    # Valeurs par défaut si le fichier n'existe pas (échec explicite)
+    echo -e "${RED}⚠️  ATTENTION: installer_config.json non trouvé!${NC}"
+    echo -e "${YELLOW}   Les valeurs réseau par défaut (localhost) ne fonctionneront pas.${NC}"
+    echo -e "${YELLOW}   Veuillez créer installer_config.json avec la configuration correcte.${NC}"
+    echo ""
+    NAS_LOCAL_NAME="localhost"
+    NAS_LOCAL_IP="localhost"
+    NAS_VPN_NAME="localhost"
+    API_PORT="9001"
+    SMB_PATH="/Volumes/O-GMIT_Data"
+    SMB_SHARE="O-GMIT_Data"
+fi
+
 # Variables globales
 API_TOKEN=""
 AGENT_ID=""
 API_BASE_URL=""
-NAS_LOCAL_MOUNT="/Volumes/O-GMIT_Data"
+NAS_LOCAL_MOUNT="$SMB_PATH"
 TRANSFER_MODE="LOCAL"
 
 # Redimensionner fenêtre
@@ -86,7 +113,7 @@ function check_git_installed() {
 
 function check_server_connection() {
     local host=$1
-    local port=${2:-9000}
+    local port=${2:-$API_PORT}
     local url="http://${host}:${port}"
 
     echo -e "   ${CYAN}☕ Test connexion : $url...${NC}"
@@ -259,27 +286,27 @@ function collect_common_info() {
         if [[ $mode_choice == "1" ]]; then
             echo ""
             echo -e "${CYAN}🔍 Test connexion locale...${NC}"
-            if check_server_connection "192.168.1.200"; then
-                API_BASE_URL="http://192.168.1.200:9000"
+            if check_server_connection "$NAS_LOCAL_IP"; then
+                API_BASE_URL="http://${NAS_LOCAL_IP}:${API_PORT}"
                 break
-            elif check_server_connection "nas-wwp.local"; then
-                API_BASE_URL="http://nas-wwp.local:9000"
+            elif check_server_connection "$NAS_LOCAL_NAME"; then
+                API_BASE_URL="http://${NAS_LOCAL_NAME}:${API_PORT}"
                 break
             else
                 echo -e "${RED}❌ Serveur local introuvable.${NC}"
                 if ask_yes_no "Réessayer ?"; then
                     continue
                 else
-                    local manual_host=$(ask_input "Entrez l'adresse IP manuellement" "192.168.1.200")
-                    API_BASE_URL="http://${manual_host}:9000"
+                    local manual_host=$(ask_input "Entrez l'adresse IP manuellement" "$NAS_LOCAL_IP")
+                    API_BASE_URL="http://${manual_host}:${API_PORT}"
                     break
                 fi
             fi
         elif [[ $mode_choice == "2" ]]; then
             echo ""
             echo -e "${CYAN}🔍 Test connexion VPN...${NC}"
-            if check_server_connection "nas-wwp"; then
-                API_BASE_URL="http://nas-wwp:9000"
+            if check_server_connection "$NAS_VPN_NAME"; then
+                API_BASE_URL="http://${NAS_VPN_NAME}:${API_PORT}"
                 break
             else
                 echo -e "${RED}❌ Échec connexion VPN.${NC}"
@@ -288,7 +315,7 @@ function collect_common_info() {
                     continue
                 else
                     echo -e "${YELLOW}⚠️ Configuration forcée.${NC}"
-                    API_BASE_URL="http://nas-wwp:9000"
+                    API_BASE_URL="http://${NAS_VPN_NAME}:${API_PORT}"
                     break
                 fi
             fi
@@ -330,24 +357,24 @@ function collect_common_info() {
             # Déterminer l'adresse selon le mode de connexion
             local nas_host
             if [[ "$MODE_CONNEXION" == "1" ]]; then
-                nas_host="nas-wwp.local"  # Réseau local
+                nas_host="$NAS_LOCAL_NAME"  # Réseau local
             else
-                nas_host="nas-wwp"  # VPN Tailscale
+                nas_host="$NAS_VPN_NAME"  # VPN Tailscale
             fi
 
             if mount_smb_volume "$nas_host"; then
-                NAS_LOCAL_MOUNT="/Volumes/$target_volume"
+                NAS_LOCAL_MOUNT="$SMB_PATH"
             else
                 echo ""
                 echo "Montage automatique échoué."
-                NAS_LOCAL_MOUNT=$(ask_input "Chemin du volume (manuel)" "/Volumes/$target_volume")
+                NAS_LOCAL_MOUNT=$(ask_input "Chemin du volume (manuel)" "$SMB_PATH")
             fi
         else
             echo ""
             echo "Montage manuel requis :"
             echo "  1. Finder → Cmd+K"
-            echo "  2. Adresse : smb://nas-wwp.local (LAN) ou smb://nas-wwp (VPN)"
-            echo "  3. Volume : O-GMIT_Data"
+            echo "  2. Adresse : smb://${NAS_LOCAL_NAME} (LAN) ou smb://${NAS_VPN_NAME} (VPN)"
+            echo "  3. Volume : $SMB_SHARE"
             echo ""
             press_enter
 
@@ -979,20 +1006,20 @@ function reconfigure() {
         else
             local mode=$(ask_input "Mode connexion [1=Local, 2=VPN]" "1")
             if [[ $mode == "1" ]]; then
-                local nas_host=$(ask_input "Adresse NAS" "nas-wwp.local")
-                API_BASE_URL="http://${nas_host}:9000"
+                local nas_host=$(ask_input "Adresse NAS" "$NAS_LOCAL_NAME")
+                API_BASE_URL="http://${nas_host}:${API_PORT}"
             else
-                API_BASE_URL="http://nas-wwp:9000"
+                API_BASE_URL="http://${NAS_VPN_NAME}:${API_PORT}"
             fi
         fi
     else
         # Pas de valeur actuelle
         local mode=$(ask_input "Mode connexion [1=Local, 2=VPN]" "1")
         if [[ $mode == "1" ]]; then
-            local nas_host=$(ask_input "Adresse NAS" "nas-wwp.local")
-            API_BASE_URL="http://${nas_host}:9000"
+            local nas_host=$(ask_input "Adresse NAS" "$NAS_LOCAL_NAME")
+            API_BASE_URL="http://${nas_host}:${API_PORT}"
         else
-            API_BASE_URL="http://nas-wwp:9000"
+            API_BASE_URL="http://${NAS_VPN_NAME}:${API_PORT}"
         fi
     fi
     echo -e "${GREEN}✅ API URL : $API_BASE_URL${NC}"

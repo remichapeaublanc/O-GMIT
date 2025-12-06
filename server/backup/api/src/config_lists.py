@@ -487,11 +487,11 @@ def get_urls_config() -> Dict[str, str]:
     settings = _load_settings()
     urls = settings.get("urls", {})
 
-    # Valeurs par défaut si non configuré
+    # Fallbacks localhost si non configuré (échec explicite)
     return {
-        "api": urls.get("api", "http://192.168.1.200:9000"),
-        "pwa": urls.get("pwa", "http://192.168.1.200:8080"),
-        "dashboard": urls.get("dashboard", "http://192.168.1.200:8501")
+        "api": urls.get("api", "http://localhost:9001"),
+        "pwa": urls.get("pwa", "http://localhost:8010"),
+        "dashboard": urls.get("dashboard", "http://localhost:8501")
     }
 
 
@@ -516,16 +516,13 @@ def get_client_config() -> Dict[str, Any]:
     default_config = {
         "project_name": "DEMO-PROJECT",
         "projects": [],  # v10.17: Liste des projets (si vide, utilise project_name)
-        "server_urls": [
-            "http://192.168.1.200:9000",
-            "http://nas-wwp:9000"
-        ],
+        # Note: server_urls est deprecated, utiliser urls de settings.yaml
         "pwa_settings": {
             "allow_project_edit": False,
             "allow_server_edit": False,
             "auto_detect_server": True
         },
-        "streamlit_settings": {
+        "dashboard_settings": {
             "allow_project_edit": True,
             "project_field_style": "disabled"
         }

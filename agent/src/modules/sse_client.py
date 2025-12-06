@@ -67,7 +67,7 @@ class SSEClient:
 
     Usage:
         client = SSEClient(
-            api_url="http://192.168.1.200:9000",
+            api_url="http://<NAS_IP>:9001",  # Configuré via .env
             api_token="...",
             agent_id="MacBook-Pro-xxx"
         )

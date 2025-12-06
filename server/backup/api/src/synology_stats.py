@@ -18,8 +18,9 @@ from typing import Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# Configuration Synology (depuis variables d'environnement ou valeurs par défaut)
-SYNOLOGY_HOST = os.environ.get("SYNOLOGY_HOST", "192.168.1.200")
+# Configuration Synology (depuis variables d'environnement)
+# Fallback localhost = échec explicite si non configuré
+SYNOLOGY_HOST = os.environ.get("SYNOLOGY_HOST", "localhost")
 SYNOLOGY_PORT = os.environ.get("SYNOLOGY_PORT", "65010")
 SYNOLOGY_USER = os.environ.get("SYNOLOGY_USER", "ogmit_service")
 SYNOLOGY_PASS = os.environ.get("SYNOLOGY_PASS", "")

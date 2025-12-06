@@ -1,7 +1,8 @@
 """
-O-GMIT Orchestrator API v11.1
+O-GMIT Orchestrator API v12.0
 Point d'entrée principal - Architecture modulaire avec routes séparées
 
+v12.0: CORS centralisés dans settings.yaml
 v11.1: Heartbeat PWA pour tracking sessions agents web
 v10.17.9: Fix encodage Unicode NFC/NFD (faux CORRUPTED sur fichiers avec accents)
 v10.17.8: Ajout logging fichier (RotatingFileHandler)
@@ -10,6 +11,7 @@ import os
 import logging
 from logging.handlers import RotatingFileHandler
 import threading
+import yaml
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -72,29 +74,70 @@ logger = logging.getLogger(__name__)
 # Chemin de montage NAS
 NAS_ROOT_MOUNT_POINT = os.environ.get("NAS_MOUNT", "/app/mnt_data")
 
+# --- CHARGEMENT CONFIGURATION CENTRALISÉE ---
+CONFIG_FILE = os.environ.get("CONFIG_FILE_PATH", "/app/config/settings.yaml")
+
+def load_cors_origins():
+    """
+    Charge les origines CORS depuis settings.yaml.
+    Génère automatiquement les origines à partir de network.* et urls.*
+    """
+    origins = []
+
+    try:
+        with open(CONFIG_FILE, 'r') as f:
+            config = yaml.safe_load(f)
+
+        # 1. URLs publiques (HTTPS)
+        urls = config.get('urls', {})
+        if urls.get('api'):
+            origins.append(urls['api'])
+        if urls.get('pwa'):
+            origins.append(urls['pwa'])
+        if urls.get('dashboard'):
+            origins.append(urls['dashboard'])
+
+        # 2. URLs locales générées depuis network.*
+        network = config.get('network', {})
+        nas_ip = network.get('nas_local_ip', 'localhost')
+        nas_name = network.get('nas_local_name', 'localhost')
+        nas_vpn = network.get('nas_vpn_name', 'localhost')
+        api_port = network.get('api_port', 9001)
+
+        # Ports des interfaces (PWA: 8010, Dashboard: 8501)
+        local_ports = [8010, 8501, 8080]
+        for port in local_ports:
+            origins.append(f"http://{nas_ip}:{port}")
+            origins.append(f"http://{nas_name}:{port}")
+            origins.append(f"http://{nas_vpn}:{port}")
+
+        # 3. Origines supplémentaires (localhost pour dev)
+        cors_config = config.get('cors', {})
+        extra = cors_config.get('extra_origins', [])
+        origins.extend(extra)
+
+        logger.info(f"CORS chargés depuis {CONFIG_FILE}: {len(origins)} origines")
+
+    except Exception as e:
+        logger.warning(f"Impossible de charger {CONFIG_FILE}: {e}")
+        # Fallback minimal
+        origins = [
+            "http://localhost:8080",
+            "http://localhost:8501",
+            "http://localhost:5173",
+        ]
+
+    return origins
+
 # --- APPLICATION FASTAPI ---
 app = FastAPI(
     title="O-GMIT Orchestrator API",
-    version="10.17.0",
+    version="12.0.0",
     description="API de gestion des transferts de rushes vidéo"
 )
 
-# Configuration CORS
-ALLOWED_ORIGINS = [
-    # Production (nouveaux domaines)
-    "https://ingest.example.com",
-    "https://dashboard.example.com",
-    # Legacy (anciens domaines)
-    "https://ingest.example.com",
-    "https://dashboard.example.com",
-    # Développement local
-    "http://192.168.1.200:8080",
-    "http://192.168.1.200:8501",
-    "http://localhost:8080",
-    "http://localhost:8501",
-    "http://nas-wwp:8080",
-    "http://nas-wwp:8501",
-]
+# Configuration CORS (chargée depuis settings.yaml)
+ALLOWED_ORIGINS = load_cors_origins()
 
 app.add_middleware(
     CORSMiddleware,

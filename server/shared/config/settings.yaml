@@ -1,7 +1,19 @@
 # O-GMIT - Configuration Centralisée
 # ===================================
-# Ce fichier est la source de vérité pour toutes les URLs et paramètres métier.
-# Modifiez ces valeurs lors du déploiement en production.
+# Ce fichier est la SOURCE DE VÉRITÉ pour toutes les URLs et paramètres métier.
+# MIGRATION: Modifier ce fichier + .env lors d'un changement de NAS/domaine.
+
+# --- Réseau NAS (utilisé pour CORS et connexions locales) ---
+# Ces valeurs doivent correspondre à celles du .env
+network:
+  # IP locale du NAS (réseau studio)
+  nas_local_ip: "192.168.1.200"
+  # Nom mDNS du NAS
+  nas_local_name: "nas-wwp.local"
+  # Nom Tailscale du NAS (accès VPN)
+  nas_vpn_name: "nas-wwp"
+  # Port API Backup
+  api_port: 9001
 
 # --- URLs externes (accessibles depuis Internet/clients) ---
 # Ces URLs sont utilisées par la PWA et les agents pour contacter les services.
@@ -14,9 +26,20 @@ urls:
   # URL du Dashboard (pour les admins)
   dashboard: "https://dashboard-ingest.example.com"
 
+# --- CORS (origines autorisées) ---
+# Liste des origines autorisées pour les requêtes cross-origin.
+# Générée automatiquement à partir de network.* et urls.*
+# Ajouter des origines supplémentaires si nécessaire.
+cors:
+  # Origines supplémentaires (en plus de celles générées automatiquement)
+  extra_origins:
+    - "http://localhost:8080"
+    - "http://localhost:8501"
+    - "http://localhost:5173"
+
 # --- Projet ---
 project:
-  name: "O-GMIT v11.5.4 Beta - DEMO-PROJECT"
+  name: "O-GMIT v12.0.0 Beta - DEMO-PROJECT"
   location: "Maroc"
 
 # --- Configuration de la date de tournage ---

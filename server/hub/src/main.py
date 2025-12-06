@@ -39,13 +39,17 @@ app.add_middleware(
 )
 
 # Configuration des briques - v12.0.0 Architecture Unifiée
+# Les URLs dashboard/pwa sont relatives au NAS (accessibles depuis le navigateur client)
+# Utiliser les variables d'environnement ou localhost comme fallback
+NAS_HOST = os.getenv("NAS_HOST", "localhost")
+
 BRIQUES = {
     "backup": {
         "name": "Backup",
         "description": "Ingest sécurisé des cartes mémoire",
         "api_url": os.getenv("BACKUP_API_URL", "http://ogmit-backup-api:9001"),
-        "dashboard_url": os.getenv("BACKUP_DASH_URL", "http://192.168.1.200:8501"),
-        "pwa_url": "http://192.168.1.200:8010",
+        "dashboard_url": os.getenv("BACKUP_DASH_URL", f"http://{NAS_HOST}:8501"),
+        "pwa_url": os.getenv("BACKUP_PWA_URL", f"http://{NAS_HOST}:8010"),
         "icon": "💾",
         "port": 8501
     },
@@ -53,7 +57,7 @@ BRIQUES = {
         "name": "Preparation",
         "description": "Filtrage, organisation et génération de proxies",
         "api_url": os.getenv("PREP_API_URL", "http://ogmit-prep:9002"),
-        "dashboard_url": os.getenv("PREP_DASH_URL", "http://192.168.1.200:8502"),
+        "dashboard_url": os.getenv("PREP_DASH_URL", f"http://{NAS_HOST}:8502"),
         "icon": "🎬",
         "port": 8502
     },
@@ -61,7 +65,7 @@ BRIQUES = {
         "name": "Notes",
         "description": "Notes terrain et uploads invités (PWA Offline)",
         "api_url": os.getenv("NOTES_API_URL", "http://ogmit-notes:9003"),
-        "pwa_url": "http://192.168.1.200:8030",
+        "pwa_url": os.getenv("NOTES_PWA_URL", f"http://{NAS_HOST}:8030"),
         "icon": "📝",
         "port": 8030
     },
@@ -69,7 +73,7 @@ BRIQUES = {
         "name": "Edit",
         "description": "Génération XML FCP7 pour Premiere Pro",
         "api_url": os.getenv("EDIT_API_URL", "http://ogmit-edit:9004"),
-        "dashboard_url": os.getenv("EDIT_DASH_URL", "http://192.168.1.200:8504"),
+        "dashboard_url": os.getenv("EDIT_DASH_URL", f"http://{NAS_HOST}:8504"),
         "icon": "📦",
         "port": 8504
     }

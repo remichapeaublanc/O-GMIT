@@ -196,11 +196,11 @@ async function autoDetectServer() {
     }
 
     // Étape 2: En mode HTTP, essayer les URLs de fallback (dev local)
+    // v12.0: Port API = 9001
     if (!isHttps) {
         const fallbackUrls = [
-            `http://${window.location.hostname}:9000`,
-            'http://localhost:9000',
-            'http://192.168.1.200:9000'
+            `http://${window.location.hostname}:9001`,
+            'http://localhost:9001'
         ];
 
         for (const url of fallbackUrls) {

@@ -75,8 +75,8 @@ services:
       - ./backup/api/src:/app
       # Tokens d'authentification
       - ./backup/api/tokens.yaml:/app/tokens.yaml:ro
-      # Volume de données NAS
-      - /volume1/O-GMIT_Data:/app/mnt_data:rw
+      # Volume de données NAS (chemin configurable via .env)
+      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
       # Stats système (lecture seule)
       - /proc:/host/proc:ro
     environment:
@@ -87,10 +87,10 @@ services:
       - UPLOADS_DIR=/app/mnt_data/.uploads_temp
       - DATA_DIR=/app/data
       - API_TOKEN=${API_TOKEN}
-      # Synology DSM API
-      - SYNOLOGY_HOST=192.168.1.200
-      - SYNOLOGY_PORT=65010
-      - SYNOLOGY_USER=ogmit_service
+      # Synology DSM API (configuré dans .env)
+      - SYNOLOGY_HOST=${SYNOLOGY_HOST:-localhost}
+      - SYNOLOGY_PORT=${SYNOLOGY_PORT:-65010}
+      - SYNOLOGY_USER=${SYNOLOGY_USER:-ogmit_service}
       - SYNOLOGY_PASS=${SYNOLOGY_PASS}
       - TZ=Europe/Paris
     dns: ["1.1.1.1"]
@@ -161,8 +161,8 @@ services:
         target: /app/data
         bind:
           create_host_path: true
-      # Volume de données NAS
-      - /volume1/O-GMIT_Data:/app/mnt_data:rw
+      # Volume de données NAS (chemin configurable via .env)
+      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
       # Code source (hot-reload en dev)
       - ./prep/src:/app
     environment:
@@ -199,8 +199,8 @@ services:
         target: /app/data
         bind:
           create_host_path: true
-      # Volume de données NAS (uploads invités)
-      - /volume1/O-GMIT_Data:/app/mnt_data:rw
+      # Volume de données NAS (chemin configurable via .env)
+      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
       # Code source (hot-reload en dev)
       - ./notes/src:/app
     environment:
@@ -236,8 +236,8 @@ services:
         target: /app/data
         bind:
           create_host_path: true
-      # Volume de données NAS
-      - /volume1/O-GMIT_Data:/app/mnt_data:rw
+      # Volume de données NAS (chemin configurable via .env)
+      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
       # Code source (hot-reload en dev)
       - ./edit/src:/app
     environment:

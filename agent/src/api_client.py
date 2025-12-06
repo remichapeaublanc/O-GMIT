@@ -5,7 +5,7 @@ from typing import List, Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
 
-API_URL = os.environ.get("API_BASE_URL", "http://localhost:9000")
+API_URL = os.environ.get("API_BASE_URL", "http://localhost:9001")
 AGENT_ID = os.environ.get("AGENT_ID", "unknown_agent")
 API_TOKEN = os.environ.get("API_TOKEN", "")
 TIMEOUT = float(os.environ.get("API_TIMEOUT", "10"))
