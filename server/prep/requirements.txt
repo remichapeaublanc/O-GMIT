@@ -1,0 +1,20 @@
+# O-GMIT Brique 2 - Rushes Preparation
+# Filtrage, organisation et génération de proxies
+
+fastapi==0.109.0
+uvicorn[standard]==0.27.0
+httpx==0.26.0
+pydantic==2.5.3
+pyyaml==6.0.1
+
+# Watchdog pour monitoring fichiers
+watchdog==3.0.0
+
+# SQLite pour index clips
+aiosqlite==0.19.0
+
+# Pour métadonnées FFprobe
+# Note: FFmpeg/FFprobe installé via Dockerfile
+
+# Streamlit pour dashboard simple
+streamlit==1.29.0

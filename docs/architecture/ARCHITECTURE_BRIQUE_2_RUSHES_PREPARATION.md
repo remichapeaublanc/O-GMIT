@@ -25,6 +25,26 @@
 
 ---
 
+## ⚠️ DOCUMENTS DE RÉFÉRENCE OBLIGATOIRES
+
+**Avant toute implémentation, consulter** :
+
+| Document | Contenu |
+|----------|---------|
+| `docs/specs/SPECS_PROXY_PREMIERE_PRO.md` | Contraintes proxies Premiere Pro (audio, nommage, MOV) |
+| `docs/specs/SPECS_FFPROBE_METADATA.md` | Extraction métadonnées par fabricant (Sony, DJI, GoPro, Canon) |
+| `docs/specs/SPECS_FILTRAGE_RUSHES.md` | Filtrage rushes vs fichiers parasites par fabricant |
+
+**Points critiques** :
+- **FFprobe seul est INSUFFISANT** pour les profils Log → Parser XML sidecars (Sony) et XMP (Canon)
+- **Audio proxy** : `-map 0:a -c:a copy` (OBLIGATOIRE pour Premiere Pro)
+- **Conteneur** : MOV (pas MP4) avec suffixe `_Proxy`
+- **Sony XML sidecars** : CONSERVER pour le spanning (clips segmentés)
+- **Sony S03, DJI LRF, GoPro LRV** : Proxies à renommer en `_Proxy`
+- **GoPro chapitrage** : Regex obligatoire pour regrouper les chapitres
+
+---
+
 ## 1. Résumé exécutif
 
 ### 1.1 Objectif
@@ -495,7 +515,22 @@ class FileClassification:
 
 ## 6. Module 2 : Metadata Extractor
 
-### 6.1 Sources de métadonnées
+> **RÉFÉRENCE OBLIGATOIRE** : `docs/specs/SPECS_FFPROBE_METADATA.md`
+>
+> Ce document détaille l'extraction par fabricant (Sony, DJI, GoPro, Canon) et la stratégie de mapping en cascade.
+
+### 6.1 Architecture hybride d'extraction
+
+**FFprobe seul est INSUFFISANT** pour extraire les métadonnées créatives (profils Log, GPS dynamique).
+
+| Fabricant | Source profil Log | Source GPS | Outils |
+|-----------|-------------------|------------|--------|
+| **Sony** | XML Sidecar (`CaptureGammaEquation`) | XML Sidecar | FFprobe + XML parser |
+| **DJI** | Tags conteneur / `color_transfer` | Piste sous-titres SRT | FFprobe + FFmpeg + regex |
+| **GoPro** | Tags conteneur | Flux binaire GPMF | FFprobe + gopro2gpx |
+| **Canon** | XMP interne | XMP interne | FFprobe + exiftool |
+
+### 6.2 Sources de métadonnées
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────────┐

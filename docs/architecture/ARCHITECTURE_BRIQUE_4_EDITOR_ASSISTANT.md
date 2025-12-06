@@ -23,6 +23,25 @@
 
 ---
 
+## ⚠️ DOCUMENTS DE RÉFÉRENCE OBLIGATOIRES
+
+**Avant toute implémentation, consulter** :
+
+| Document | Contenu |
+|----------|---------|
+| `docs/specs/SPECS_PROXY_PREMIERE_PRO.md` | Contraintes proxies (audio, nommage, MOV) |
+| `docs/specs/SPECS_XML_FCP7_PREMIERE.md` | Génération XML FCP7 (xmeml) pour Premiere |
+
+**Points critiques XML FCP7** :
+- **Format xmeml version 5** (PAS fcpxml)
+- **Temps en frames** avec `(out - in) == (end - start)`
+- **pathurl** : URI `file://` avec encodage URL et 4 slashes pour UNC Windows
+- **Métadonnées** : `<logginginfo>` avec mapping rigide
+- **Labels couleur** : Noms anglais uniquement (Violet, Iris, etc.)
+- **Audio stéréo** : 2 pistes mono liées via `<link>`
+
+---
+
 ## 1. Résumé exécutif
 
 ### 1.1 Objectif

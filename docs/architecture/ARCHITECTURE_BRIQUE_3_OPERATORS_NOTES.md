@@ -23,6 +23,19 @@
 
 ---
 
+## ⚠️ DOCUMENT DE RÉFÉRENCE OBLIGATOIRE
+
+**Avant toute implémentation, consulter** : `docs/specs/SPECS_PWA_OFFLINE_FIRST.md`
+
+Ce document contient les contraintes techniques critiques identifiées par la recherche :
+- **iOS : Installation OBLIGATOIRE** (règle des 7 jours Safari)
+- **IndexedDB + Dexie.js** (pas localStorage)
+- **Workbox** pour Service Worker
+- **Outbox Pattern** avec sync_queue
+- **Stratégie multi-fallback** pour la synchronisation
+
+---
+
 ## 1. Résumé exécutif
 
 ### 1.1 Objectif
@@ -182,10 +195,13 @@ Toutes les notes sont synchronisées et fusionnées sur le serveur.
 |-----------|-------------|---------------|
 | **App Mobile** | PWA (Progressive Web App) | Multi-plateforme, installable, offline |
 | **Framework UI** | Vanilla JS ou Vue.js (léger) | Pas de dépendance lourde, offline-first |
-| **Stockage local** | IndexedDB | Grande capacité, structuré, async |
-| **Service Worker** | Workbox (Google) | Gestion cache et sync robuste |
+| **Stockage local** | **IndexedDB + Dexie.js** | Grande capacité, API fluide, TypeScript |
+| **Service Worker** | **Workbox (Google)** | Gestion cache et Background Sync robuste |
+| **Gestion d'état** | **TanStack Query** (optionnel) | Optimistic UI, cache serveur |
 | **API Serveur** | FastAPI (Python) | Cohérent avec les autres briques |
 | **Base de données** | SQLite | Léger, pas de serveur externe |
+
+> **IMPORTANT** : Ne PAS utiliser localStorage (limité à 5 Mo, synchrone, bloque le thread). Voir `SPECS_PWA_OFFLINE_FIRST.md` pour les détails.
 
 ### 4.2 Pourquoi PWA plutôt qu'app native ?
 
@@ -302,191 +318,199 @@ pwa-notes/
 }
 ```
 
-### 5.3 Service Worker (sw.js)
+### 5.3 Service Worker avec Workbox (sw.js)
+
+> **IMPORTANT** : Utiliser Workbox plutôt que du code manuel. Le code manuel est sujet aux erreurs subtiles. Voir `SPECS_PWA_OFFLINE_FIRST.md` pour les détails.
 
 ```javascript
-// Service Worker pour fonctionnement offline
+// sw.js - Service Worker avec Workbox
+import { precacheAndRoute } from 'workbox-precaching';
+import { registerRoute } from 'workbox-routing';
+import { StaleWhileRevalidate, NetworkFirst, CacheFirst, NetworkOnly } from 'workbox-strategies';
+import { BackgroundSyncPlugin } from 'workbox-background-sync';
+import { ExpirationPlugin } from 'workbox-expiration';
 
-const CACHE_NAME = 'ogmit-notes-v1';
-const ASSETS_TO_CACHE = [
-  '/notes/',
-  '/notes/index.html',
-  '/notes/css/main.css',
-  '/notes/js/app.js',
-  '/notes/js/db.js',
-  '/notes/js/sync.js',
-  '/notes/js/ui.js',
-  '/notes/manifest.json'
-];
+// 1. Pre-caching des assets (atomique - si un fichier échoue, tout échoue)
+precacheAndRoute(self.__WB_MANIFEST);
 
-// Installation : mise en cache des assets
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(ASSETS_TO_CACHE))
-      .then(() => self.skipWaiting())
-  );
+// 2. Stratégie pour les images uploadées (immutables, identifiées par hash/ID)
+registerRoute(
+  ({ request }) => request.destination === 'image',
+  new CacheFirst({
+    cacheName: 'images-cache',
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 100,
+        maxAgeSeconds: 30 * 24 * 60 * 60, // 30 jours
+      }),
+    ],
+  })
+);
+
+// 3. Stratégie pour l'API en lecture (données fraîches préférées, fallback cache)
+registerRoute(
+  ({ url }) => url.pathname.startsWith('/api/notes') && !url.pathname.includes('/sync'),
+  new NetworkFirst({
+    cacheName: 'api-cache',
+    networkTimeoutSeconds: 3,
+  })
+);
+
+// 4. Stratégie pour l'API en écriture (Background Sync avec fallback)
+const bgSyncPlugin = new BackgroundSyncPlugin('notes-sync-queue', {
+  maxRetentionTime: 24 * 60, // 24 heures
+  // Workbox gère automatiquement le fallback pour Safari/Firefox
+  // (replay au prochain démarrage du SW)
 });
 
-// Activation : nettoyage des anciens caches
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then(keys => {
-      return Promise.all(
-        keys.filter(key => key !== CACHE_NAME)
-            .map(key => caches.delete(key))
-      );
-    })
-  );
-});
+registerRoute(
+  ({ url, request }) => url.pathname.includes('/api/notes/sync') && request.method === 'POST',
+  new NetworkOnly({
+    plugins: [bgSyncPlugin],
+  }),
+  'POST'
+);
+```
 
-// Fetch : stratégie Cache-First pour les assets
-self.addEventListener('fetch', (event) => {
-  // Pour les requêtes API, toujours réseau (si disponible)
-  if (event.request.url.includes('/api/')) {
-    event.respondWith(
-      fetch(event.request)
-        .catch(() => {
-          // Offline : retourner une réponse d'erreur gérée par l'app
-          return new Response(
-            JSON.stringify({ offline: true }),
-            { headers: { 'Content-Type': 'application/json' } }
-          );
-        })
-    );
-    return;
+### 5.3.1 Fallbacks multi-stratégies pour iOS
+
+> **CRITIQUE** : L'API Background Sync n'est PAS supportée par Safari (iOS/macOS) ni Firefox.
+
+```javascript
+// sync.js - Stratégie hybride obligatoire
+
+class SyncManager {
+  constructor(db) {
+    this.db = db;
+    this.isSyncing = false;
+    this.setupFallbacks();
   }
 
-  // Pour les assets : cache first
-  event.respondWith(
-    caches.match(event.request)
-      .then(response => response || fetch(event.request))
-  );
-});
+  setupFallbacks() {
+    // Fallback 1 : événement 'online'
+    window.addEventListener('online', () => {
+      console.log('[Sync] Network reconnected');
+      this.processQueue();
+    });
 
-// Background Sync (quand réseau revient)
-self.addEventListener('sync', (event) => {
-  if (event.tag === 'sync-notes') {
-    event.waitUntil(syncNotes());
+    // Fallback 2 : visibilitychange (CRITIQUE pour iOS)
+    // Sur iOS, l'app est "gelée" en background, pas tuée
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        console.log('[Sync] App visible + online');
+        this.processQueue();
+      }
+    });
+
+    // Fallback 3 : au démarrage de l'app
+    if (navigator.onLine) {
+      this.processQueue();
+    }
   }
-});
 
-async function syncNotes() {
-  // Récupérer les notes en attente depuis IndexedDB
-  // et les envoyer au serveur
-  // (implémentation dans sync.js)
+  async processQueue() {
+    // Mutex pour éviter les sync parallèles
+    if (this.isSyncing) return;
+    this.isSyncing = true;
+
+    try {
+      const queue = await this.db.sync_queue.orderBy('created_at').toArray();
+      // ... traitement (voir SPECS_PWA_OFFLINE_FIRST.md)
+    } finally {
+      this.isSyncing = false;
+    }
+  }
 }
 ```
 
-### 5.4 Gestion IndexedDB (db.js)
+### 5.4 Gestion IndexedDB avec Dexie.js (db.js)
+
+> **RECOMMANDATION** : Utiliser Dexie.js plutôt que l'API native IndexedDB (verbeuse et sujette aux erreurs).
 
 ```javascript
-// Gestion de la base de données locale
+// db.js - Gestion de la base de données locale avec Dexie.js
+import Dexie from 'dexie';
 
-const DB_NAME = 'ogmit_notes';
-const DB_VERSION = 1;
+// Définition du schéma
+const db = new Dexie('ogmit_notes');
 
-let db = null;
+db.version(1).stores({
+  // Notes : métadonnées et contenu
+  // Format : 'primaryKey, index1, index2, ...'
+  notes: 'id, operator, created_at, updated_at, synced, dirty, note_date',
 
-async function initDB() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+  // Images : stockées séparément (lazy loading)
+  // IMPORTANT : Ne PAS imbriquer les images dans les notes !
+  images: 'id, noteId, mimeType, created_at',
 
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      db = request.result;
-      resolve(db);
-    };
+  // Queue de synchronisation (Outbox Pattern)
+  sync_queue: '++id, created_at, retry_count, type',
 
-    request.onupgradeneeded = (event) => {
-      const db = event.target.result;
+  // Préférences utilisateur
+  preferences: 'key'
+});
 
-      // Store des notes
-      if (!db.objectStoreNames.contains('notes')) {
-        const notesStore = db.createObjectStore('notes', { keyPath: 'id' });
-        notesStore.createIndex('operator', 'operator', { unique: false });
-        notesStore.createIndex('created_at', 'created_at', { unique: false });
-        notesStore.createIndex('synced', 'synced', { unique: false });
-      }
+export default db;
 
-      // Store de la queue de sync
-      if (!db.objectStoreNames.contains('sync_queue')) {
-        db.createObjectStore('sync_queue', { keyPath: 'id', autoIncrement: true });
-      }
-
-      // Store des préférences utilisateur
-      if (!db.objectStoreNames.contains('preferences')) {
-        db.createObjectStore('preferences', { keyPath: 'key' });
-      }
-    };
-  });
-}
-
+// Outbox Pattern : sauvegarde locale + queue de sync
 async function saveNote(note) {
-  const tx = db.transaction(['notes', 'sync_queue'], 'readwrite');
-
-  // Sauvegarder la note
+  // Préparer la note
+  note.id = note.id || crypto.randomUUID();
   note.synced = false;
+  note.dirty = true;
   note.updated_at = new Date().toISOString();
-  await tx.objectStore('notes').put(note);
 
-  // Ajouter à la queue de sync
-  await tx.objectStore('sync_queue').add({
-    type: 'note',
-    action: note.id ? 'update' : 'create',
-    data: note,
-    queued_at: new Date().toISOString()
+  // Transaction atomique : note + queue
+  await db.transaction('rw', [db.notes, db.sync_queue], async () => {
+    // Sauvegarder la note
+    await db.notes.put(note);
+
+    // Ajouter à la queue de sync
+    await db.sync_queue.add({
+      type: 'NOTE',
+      action: 'UPSERT',
+      payload: note,
+      created_at: new Date().toISOString(),
+      retry_count: 0
+    });
   });
 
-  await tx.done;
+  // Déclencher sync (non bloquant)
+  triggerSync();
 
-  // Tenter une sync si online
-  if (navigator.onLine) {
-    requestSync();
-  }
+  return note;
 }
 
+// Requêtes avec Dexie (syntaxe fluide)
 async function getNotes(filters = {}) {
-  const tx = db.transaction('notes', 'readonly');
-  const store = tx.objectStore('notes');
+  let query = db.notes.orderBy('created_at').reverse();
 
-  let notes = await store.getAll();
+  // Filtres (Dexie ne supporte pas les filtres chaînés sur index multiples)
+  const notes = await query.toArray();
 
-  // Appliquer les filtres
-  if (filters.operator) {
-    notes = notes.filter(n => n.operator === filters.operator);
-  }
-  if (filters.date) {
-    notes = notes.filter(n => n.created_at.startsWith(filters.date));
-  }
-
-  // Trier par date décroissante
-  notes.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-
-  return notes;
+  return notes.filter(n => {
+    if (filters.operator && n.operator !== filters.operator) return false;
+    if (filters.date && !n.created_at.startsWith(filters.date)) return false;
+    return true;
+  });
 }
 
 async function getUnsyncedNotes() {
-  const tx = db.transaction('sync_queue', 'readonly');
-  return await tx.objectStore('sync_queue').getAll();
+  return db.sync_queue.orderBy('created_at').toArray();
 }
 
-async function clearSyncQueue(ids) {
-  const tx = db.transaction('sync_queue', 'readwrite');
-  const store = tx.objectStore('sync_queue');
-  for (const id of ids) {
-    await store.delete(id);
-  }
+async function clearSyncedItems(ids) {
+  await db.sync_queue.bulkDelete(ids);
 }
 
-function requestSync() {
+function triggerSync() {
   if ('serviceWorker' in navigator && 'sync' in window.registration) {
     navigator.serviceWorker.ready.then(reg => {
       reg.sync.register('sync-notes');
     });
-  } else {
-    // Fallback : sync immédiate
-    syncNotes();
+  } else if (navigator.onLine) {
+    // Fallback : sync immédiate (pour Safari/Firefox)
+    window.syncManager?.processQueue();
   }
 }
 ```
@@ -541,6 +565,44 @@ function requestSync() {
 │                                                                                  │
 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
+
+### 6.1.1 CRITIQUE : Contrainte iOS (Règle des 7 jours)
+
+> **Safari (iOS) supprime TOUTES les données d'une origine non visitée pendant 7 jours.**
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                       RISQUE iOS                                     │
+│                                                                      │
+│   Jour 1: Cadreur crée des notes sur le terrain                     │
+│   Jour 2-7: Production terminée, pas d'accès à l'app                │
+│   Jour 8: ⚠️ Safari SUPPRIME IndexedDB, Cache, localStorage         │
+│                                                                      │
+│   RÉSULTAT: Notes perdues si non synchronisées !                    │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+**SOLUTION OBLIGATOIRE** : Forcer l'installation sur l'écran d'accueil.
+
+```javascript
+// ios-install-check.js
+
+function isIOSSafariNotInstalled() {
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+  const isSafari = /Safari/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent);
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches
+                       || window.navigator.standalone === true;
+
+  return isIOS && isSafari && !isStandalone;
+}
+
+// Au démarrage de l'app
+if (isIOSSafariNotInstalled()) {
+  showIOSInstallPrompt();  // Afficher le guide d'installation
+}
+```
+
+Une PWA **installée** sur iOS a un stockage isolé et persistant, exempt de la règle des 7 jours.
 
 ### 6.2 Gestion des conflits
 
@@ -1213,22 +1275,66 @@ services:
 - [ ] Affichage dans le Dashboard Brique 2
 - [ ] Matching automatique notes ↔ rushes
 
-### 12.2 Limites connues des PWA
+### 12.2 Limites connues des PWA et contournements
 
 | Limitation | Impact | Contournement |
 |------------|--------|---------------|
-| iOS : pas de vraie Background Sync | Sync seulement quand app ouverte | Bouton "Sync Now" explicite |
-| Stockage limité (~50-100Mo) | OK pour des notes textuelles | Pas de pièces jointes lourdes |
+| **iOS : règle des 7 jours** | Données supprimées si non visitée | **Installation OBLIGATOIRE** + guide visuel |
+| iOS : pas de Background Sync | Sync seulement quand app visible | Fallbacks : `online` + `visibilitychange` + démarrage |
+| iOS : pas de BeforeInstallPrompt | Pas de bannière d'installation native | Guide d'installation manuel dans l'app |
+| Stockage limité | Pression disque peut évincer | Compresser images, limiter volume |
 | Pas d'accès fichiers système | Pas de scan de carte | Non nécessaire pour B3 |
 
-### 12.3 Évolutions futures possibles
+### 12.3 Checklist d'implémentation PWA
+
+**Stockage**
+- [ ] Utiliser IndexedDB via **Dexie.js** (pas localStorage)
+- [ ] Stores normalisés : `notes`, `images`, `sync_queue`
+- [ ] Pas de documents imbriqués pour les binaires
+
+**iOS**
+- [ ] Détecter Safari iOS non installé
+- [ ] Afficher guide d'installation visuel
+- [ ] Screenshots dans manifest.json (`form_factor`)
+- [ ] Tester la persistance après 7+ jours
+
+**Synchronisation**
+- [ ] Implémenter Outbox Pattern (sync_queue)
+- [ ] Workbox Background Sync + fallbacks
+- [ ] Événements `online` et `visibilitychange`
+- [ ] Sync au démarrage de l'app
+- [ ] Mutex pour éviter les sync parallèles
+- [ ] Exponential backoff sur erreurs
+
+**Conflits**
+- [ ] Serveur renvoie HTTP 409 avec version serveur
+- [ ] Client marque la note `conflict: true`
+- [ ] Interface de résolution manuelle
+
+**Service Worker**
+- [ ] Workbox pour toutes les stratégies
+- [ ] Pre-caching des assets critiques
+- [ ] Cache-First pour images
+- [ ] Network-First pour API lecture
+- [ ] Background Sync pour API écriture
+
+### 12.4 Évolutions futures possibles
 
 - Dictée vocale (Speech-to-Text, nécessite online ou modèle embarqué)
-- Photos attachées aux notes (attention au stockage)
+- Photos attachées aux notes (attention au stockage - compression obligatoire)
 - Géolocalisation des notes
 - Partage de notes entre projets
 
+### 12.5 Références techniques
+
+- [Dexie.js Documentation](https://dexie.org/)
+- [Workbox](https://developer.chrome.com/docs/workbox)
+- [MDN - IndexedDB](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API)
+- [MDN - Background Sync](https://developer.mozilla.org/en-US/docs/Web/API/Background_Synchronization_API)
+- [Safari Storage Quotas](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria)
+
 ---
 
-*Document de référence - Version 1.0 - 6 décembre 2025*
+*Document de référence - Version 1.1 - 6 décembre 2025*
+*Mis à jour avec les contraintes PWA Offline-First (SPECS_PWA_OFFLINE_FIRST.md)*
 *Généré avec Claude Code*

@@ -1,42 +1,80 @@
-# O-GMIT v11.0.0 - Docker Compose Configuration
+# O-GMIT v12.0.0 - Architecture Unifiée
+# =====================================
 # Orchestrator - Global Media Ingest Tool
 #
-# Services:
-#   - api: FastAPI backend (port 9000)
-#   - dashboard: React frontend (port 8501)
-#   - pwa: PWA Agent Web (port 8080)
+# NOMENCLATURE:
+#   - Brique 0 (Hub)     : hub          → Monitoring unifié
+#   - Brique 1 (Backup)  : backup-*     → Ingest sécurisé cartes
+#   - Brique 2 (Prep)    : prep-*       → Filtrage, proxies
+#   - Brique 3 (Notes)   : notes-*      → PWA terrain
+#   - Brique 4 (Edit)    : edit-*       → XML FCP7/Premiere
+#
+# PORTS:
+#   Hub:     8000
+#   Backup:  API 9001, Dash 8501, PWA 8010
+#   Prep:    API 9002, Dash 8502
+#   Notes:   API 9003, PWA 8030
+#   Edit:    API 9004, Dash 8504
 
 version: '3.8'
 
 services:
   # ============================================================
-  # SERVICE 1: API (FastAPI)
-  # Le "cerveau" - gère toute la logique métier
+  # BRIQUE 0: HUB - Control Center
+  # Monitoring unifié de toutes les briques
   # ============================================================
-  api:
+  hub:
     build:
-      context: ./api
-    container_name: ogmit-api-server
+      context: ./hub
+    container_name: ogmit-hub
     restart: unless-stopped
     ports:
-      - "${API_PORT:-9000}:9000"
+      - "${HUB_PORT:-8000}:8000"
+    environment:
+      - TZ=Europe/Paris
+      # URLs des briques pour health checks
+      - BACKUP_API_URL=http://ogmit-backup-api:9001
+      - BACKUP_DASH_URL=http://ogmit-backup-dash:80
+      - PREP_API_URL=http://ogmit-prep:9002
+      - NOTES_API_URL=http://ogmit-notes:9003
+      - EDIT_API_URL=http://ogmit-edit:9004
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+    networks:
+      - ogmit-network
+
+  # ============================================================
+  # BRIQUE 1: BACKUP - API (FastAPI)
+  # Le "cerveau" - gère toute la logique métier backup rushes
+  # ============================================================
+  backup-api:
+    build:
+      context: ./backup/api
+    container_name: ogmit-backup-api
+    restart: unless-stopped
+    ports:
+      - "${BACKUP_API_PORT:-9001}:9001"
     volumes:
       # Configuration partagée
       - type: bind
-        source: ./config
+        source: ./shared/config
         target: /app/config
         bind:
           create_host_path: true
       # Données persistantes
       - type: bind
-        source: ./data
+        source: ./shared/data
         target: /app/data
         bind:
           create_host_path: true
       # Code source (hot-reload en dev)
-      - ./api/src:/app
+      - ./backup/api/src:/app
       # Tokens d'authentification
-      - ./api/tokens.yaml:/app/tokens.yaml:ro
+      - ./backup/api/tokens.yaml:/app/tokens.yaml:ro
       # Volume de données NAS
       - /volume1/O-GMIT_Data:/app/mnt_data:rw
       # Stats système (lecture seule)
@@ -56,49 +94,167 @@ services:
       - SYNOLOGY_PASS=${SYNOLOGY_PASS}
       - TZ=Europe/Paris
     dns: ["1.1.1.1"]
-    command: uvicorn main:app --host 0.0.0.0 --port 9000 --reload --log-level warning --timeout-keep-alive 300
+    command: uvicorn main:app --host 0.0.0.0 --port 9001 --reload --log-level warning --timeout-keep-alive 300
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/api/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9001/api/health')"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 10s
+    networks:
+      - ogmit-network
 
   # ============================================================
-  # SERVICE 2: Dashboard (React)
-  # Interface principale - remplace Streamlit depuis v11.0.0
+  # BRIQUE 1: BACKUP - Dashboard (React)
+  # Interface principale admin
   # ============================================================
-  dashboard:
+  backup-dash:
     build:
-      context: ./dashboard
-    container_name: ogmit-dashboard
+      context: ./backup/dash
+    container_name: ogmit-backup-dash
     restart: unless-stopped
     ports:
-      - "${DASHBOARD_PORT:-8501}:80"
+      - "${BACKUP_DASH_PORT:-8501}:80"
     environment:
       - TZ=Europe/Paris
     depends_on:
-      - api
+      - backup-api
+    networks:
+      - ogmit-network
 
   # ============================================================
-  # SERVICE 3: PWA Agent Web
+  # BRIQUE 1: BACKUP - PWA Agent Web
   # Application mobile pour transferts depuis téléphone/tablette
-  # v11.4.0: Nginx fait proxy vers l'API sur /api/* (fix Mixed Content HTTPS)
   # ============================================================
-  pwa:
+  backup-pwa:
     image: nginx:alpine
-    container_name: ogmit-pwa-server
+    container_name: ogmit-backup-pwa
     restart: unless-stopped
     ports:
-      - "${PWA_PORT:-8080}:80"
+      - "${BACKUP_PWA_PORT:-8010}:80"
     volumes:
-      - ./pwa:/usr/share/nginx/html:ro
-      - ./pwa/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./backup/pwa:/usr/share/nginx/html:ro
+      - ./backup/pwa/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     environment:
       - TZ=Europe/Paris
     depends_on:
-      - api
+      - backup-api
+    networks:
+      - ogmit-network
+
+  # ============================================================
+  # BRIQUE 2: PREP - Rushes Preparation
+  # Filtrage, organisation et génération de proxies
+  # ============================================================
+  prep:
+    build:
+      context: ./prep
+    container_name: ogmit-prep
+    restart: unless-stopped
+    ports:
+      - "${PREP_API_PORT:-9002}:9002"
+      - "${PREP_DASH_PORT:-8502}:8502"
+    volumes:
+      # Données partagées
+      - type: bind
+        source: ./shared/data
+        target: /app/data
+        bind:
+          create_host_path: true
+      # Volume de données NAS
+      - /volume1/O-GMIT_Data:/app/mnt_data:rw
+      # Code source (hot-reload en dev)
+      - ./prep/src:/app
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - DATA_DIR=/app/data
+      - NAS_ROOT_MOUNT_POINT=/app/mnt_data
+      - BACKUP_API_URL=http://ogmit-backup-api:9001
+      - TZ=Europe/Paris
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - ogmit-network
+
+  # ============================================================
+  # BRIQUE 3: NOTES - Operators Notes (PWA Offline-First)
+  # Notes terrain et uploads invités
+  # ============================================================
+  notes:
+    build:
+      context: ./notes
+    container_name: ogmit-notes
+    restart: unless-stopped
+    ports:
+      - "${NOTES_API_PORT:-9003}:9003"
+      - "${NOTES_PWA_PORT:-8030}:8030"
+    volumes:
+      # Données partagées
+      - type: bind
+        source: ./shared/data
+        target: /app/data
+        bind:
+          create_host_path: true
+      # Volume de données NAS (uploads invités)
+      - /volume1/O-GMIT_Data:/app/mnt_data:rw
+      # Code source (hot-reload en dev)
+      - ./notes/src:/app
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - DATA_DIR=/app/data
+      - NAS_ROOT_MOUNT_POINT=/app/mnt_data
+      - TZ=Europe/Paris
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9003/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - ogmit-network
+
+  # ============================================================
+  # BRIQUE 4: EDIT - Editor Assistant
+  # Génération XML FCP7 pour Premiere Pro
+  # ============================================================
+  edit:
+    build:
+      context: ./edit
+    container_name: ogmit-edit
+    restart: unless-stopped
+    ports:
+      - "${EDIT_API_PORT:-9004}:9004"
+      - "${EDIT_DASH_PORT:-8504}:8504"
+    volumes:
+      # Données partagées
+      - type: bind
+        source: ./shared/data
+        target: /app/data
+        bind:
+          create_host_path: true
+      # Volume de données NAS
+      - /volume1/O-GMIT_Data:/app/mnt_data:rw
+      # Code source (hot-reload en dev)
+      - ./edit/src:/app
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - DATA_DIR=/app/data
+      - NAS_ROOT_MOUNT_POINT=/app/mnt_data
+      - TZ=Europe/Paris
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9004/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - ogmit-network
 
 networks:
-  default:
+  ogmit-network:
     driver: bridge
+    name: ogmit-network

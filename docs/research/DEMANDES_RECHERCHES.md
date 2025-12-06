@@ -9,24 +9,44 @@
 
 | # | Titre | Priorité | Brique | Statut |
 |---|-------|----------|--------|--------|
-| 1 | PWA Offline-First IndexedDB/Service Workers | Haute | 3 | ⏳ En attente |
-| 2 | Extraction Métadonnées FFprobe par Fabricant | Haute | 2 | ⏳ En attente |
-| 3 | Génération XML FCP7 pour Premiere Pro | Moyenne | 4 | ⏳ En attente |
-| 4 | Filtrage Rushes vs Fichiers Parasites | Moyenne | 2 | ⏳ En attente |
-| 5 | Robustesse Transferts rsync | Moyenne | 1 | ⏳ En attente |
-| **6** | **Validation Architecture Brique 1 (Audit)** | **Haute** | **1** | ⏳ En attente |
+| 1 | PWA Offline-First IndexedDB/Service Workers | Haute | 3 | ✅ Reçu et intégré |
+| 2 | Extraction Métadonnées FFprobe par Fabricant | Haute | 2 | ✅ Reçu et intégré |
+| 3 | Génération XML FCP7 pour Premiere Pro | Moyenne | 4 | ✅ Reçu et intégré |
+| 4 | Filtrage Rushes vs Fichiers Parasites | Moyenne | 2 | ✅ Reçu et intégré |
+| 5 | Robustesse Transferts rsync | Moyenne | 1 | ✅ Reçu et intégré |
+| 6 | Validation Architecture Brique 1 (Audit) | Haute | 1 | ✅ Reçu et analysé |
+| 7 | Filtrage Exhaustif Multi-Fabricants | Haute | 2 | ✅ Reçu et intégré |
 
 **Rapports déjà reçus** :
 - ✅ Workflow Proxy NAS NLE Comparatif (Premiere Pro, Resolve, FCPX)
+- ✅ PWA Offline-First : Rapport Technique Complet
+- ✅ FFprobe : Métadonnées Vidéo Fabricants Spécifiques
+- ✅ Génération XML FCP7 pour Premiere Pro
+- ✅ Filtrage Rushes vs Fichiers Parasites
+- ✅ Robustesse et Optimisation Transferts Rsync
+- ✅ Audit Système Sauvegarde Médias Critiques
+- ✅ Structures Fichiers Vidéo Appareils Divers (Filtrage exhaustif)
 
-**Demande spéciale (avec pièce jointe)** :
-- Demande 6 : Nécessite de fournir `AUDIT_TECHNIQUE_BRIQUE_1_v11.5.md` en pièce jointe
+**Tous les rapports de recherche ont été reçus et intégrés ! ✅**
 
 ---
 
 ## Demande 1 : PWA Offline-First
 
-**Statut** : ⏳ En attente
+**Statut** : ✅ Reçu et intégré
+
+**Rapport reçu** : `PWA Offline-First _ Rapport Technique Complet.md`
+
+**Intégration effectuée** :
+- Création de `docs/specs/SPECS_PWA_OFFLINE_FIRST.md` - Spécifications techniques détaillées
+- Mise à jour de `docs/architecture/ARCHITECTURE_BRIQUE_3_OPERATORS_NOTES.md` v1.1
+
+**Points critiques identifiés** :
+1. **iOS : Règle des 7 jours** - Safari supprime les données après 7 jours d'inactivité. Solution : Installation PWA obligatoire
+2. **IndexedDB + Dexie.js** - Pas localStorage (5 Mo, bloquant)
+3. **Workbox** - Pas de Service Worker manuel (erreurs subtiles)
+4. **Outbox Pattern** - sync_queue obligatoire pour fiabilité
+5. **Multi-fallback sync** - `online` + `visibilitychange` + démarrage (Background Sync non supporté Safari/Firefox)
 
 ### Objectif de la Recherche Approfondie
 
@@ -74,9 +94,24 @@
 
 ## Demande 2 : Extraction Métadonnées FFprobe
 
-**Statut** : ⏳ En attente
+**Statut** : ✅ Reçu et intégré
 
-### Objectif de la Recherche Approfondie
+**Rapport reçu** : `FFprobe _ Métadonnées Vidéo Fabricants Spécifiques.md`
+
+**Intégration effectuée** :
+- Création de `docs/specs/SPECS_FFPROBE_METADATA.md` - Spécifications techniques détaillées
+- Mise à jour de `docs/architecture/ARCHITECTURE_BRIQUE_2_RUSHES_PREPARATION.md`
+
+**Points critiques identifiés** :
+1. **FFprobe seul est INSUFFISANT** pour les profils Log (S-Log3, D-Log, C-Log)
+2. **Sony** : Parser XML sidecar obligatoire (`CaptureGammaEquation`)
+3. **DJI** : GPS dans piste sous-titres SRT, extraction via FFmpeg + regex
+4. **GoPro** : Flux binaire GPMF, nécessite `gopro2gpx` ou équivalent
+5. **Canon** : XMP interne, exiftool requis
+6. **Mapping en cascade** : Vérifier plusieurs sources par ordre de fiabilité
+7. **Gestion rotation** : Tag `rotate` → inverser W/H pour vidéos verticales
+
+### Objectif de la Recherche Approfondie (COMPLÉTÉ)
 
 **Titre** : Extraction Exhaustive des Métadonnées Vidéo avec FFprobe - Spécificités par Fabricant de Caméra
 
@@ -121,9 +156,26 @@
 
 ## Demande 3 : Génération XML FCP7 pour Premiere Pro
 
-**Statut** : ⏳ En attente
+**Statut** : ✅ Reçu et intégré
 
-### Objectif de la Recherche Approfondie
+**Rapport reçu** : `Génération XML FCP7 pour Premiere Pro.md`
+
+**Intégration effectuée** :
+- Création de `docs/specs/SPECS_XML_FCP7_PREMIERE.md` - Spécifications techniques complètes
+- Mise à jour de `docs/architecture/ARCHITECTURE_BRIQUE_4_EDITOR_ASSISTANT.md`
+
+**Points critiques identifiés** :
+1. **Format xmeml version 5** (PAS fcpxml qui est incompatible)
+2. **pathurl** : URI `file://` avec encodage URL strict, 4 slashes pour UNC Windows
+3. **Temps en frames** : `(out - in) == (end - start)` obligatoire
+4. **Timebase/NTSC** : TRUE pour 23.976, 29.97, 59.94 (erreur = dérive audio)
+5. **Métadonnées** : Mapping rigide `<logginginfo>` → colonnes Premiere
+6. **Labels couleur** : Noms anglais uniquement (localisation problématique)
+7. **Audio stéréo** : 2 pistes mono + `<link>` pour grouper
+8. **Séquences d'images** : Non supporté (wrapper QuickTime requis)
+9. **Multicam** : Partiel, préférer séquence synchronisée + création manuelle
+
+### Objectif de la Recherche Approfondie (COMPLÉTÉ)
 
 **Titre** : Génération Programmatique de Fichiers XML Final Cut Pro 7 pour Import dans Adobe Premiere Pro
 
@@ -168,9 +220,26 @@
 
 ## Demande 4 : Filtrage Rushes vs Fichiers Parasites
 
-**Statut** : ⏳ En attente
+**Statut** : ✅ Reçu et intégré
 
-### Objectif de la Recherche Approfondie
+**Rapport reçu** : `Filtrage Rushes vs Fichiers Parasites.md`
+
+**Intégration effectuée** :
+- Création de `docs/specs/SPECS_FILTRAGE_RUSHES.md` - Spécifications techniques complètes
+- Mise à jour de `docs/architecture/ARCHITECTURE_BRIQUE_2_RUSHES_PREPARATION.md`
+
+**Points critiques identifiés** :
+1. **Sony XDROOT/M4ROOT** : Masters dans `/Clip/` ou `/CLIP/`, proxies dans `/Sub/` avec suffixe `S03`
+2. **Sony XML sidecars** : CRITIQUES pour le spanning (clips segmentés) - NE PAS SUPPRIMER
+3. **DJI LRF** : Proxies H.264 720p déguisés - renommer `.LRF` → `_Proxy.mp4`
+4. **DJI SRT** : Télémétrie GPS - séparer dans dossier Metadata
+5. **GoPro chapitrage** : Regex `G[HXL](\d{2})(\d{4})` pour grouper par clip_id puis chapitre
+6. **GoPro THM** : Vignettes 160x120 - parasites à supprimer
+7. **Canon R5 C** : Mode "Proxy Rec" obligatoire pour correspondance noms
+8. **Fichiers système macOS** : Ignorer tout commençant par `.`
+9. **FFprobe** : Résolution < 1920 = probable proxy
+
+### Objectif de la Recherche Approfondie (COMPLÉTÉ)
 
 **Titre** : Identification et Filtrage Automatique des Fichiers Vidéo Exploitables vs Fichiers Système/Parasites sur Cartes Mémoire Professionnelles
 
@@ -213,9 +282,24 @@
 
 ## Demande 5 : Robustesse Transferts rsync
 
-**Statut** : ⏳ En attente
+**Statut** : ✅ Reçu et intégré
 
-### Objectif de la Recherche Approfondie
+**Rapport reçu** : `Robustesse et Optimisation Transferts Rsync.md`
+
+**Intégration effectuée** :
+- Création de `docs/specs/SPECS_RSYNC_ROBUSTESSE.md` - Spécifications techniques complètes
+- Configuration "Gold Standard" rsync pour O-GMIT
+
+**Points critiques identifiés** :
+1. **`--partial-dir`** : Obligatoire pour atomicité (fichiers incomplets isolés, destination propre)
+2. **`--append-verify`** : Reprise avec vérification d'intégrité (évite fichiers "Frankenstein")
+3. **Code 24 (vanished files)** : À traiter comme succès (fichiers temp supprimés pendant scan)
+4. **Chiffrement SSH** : `aes128-gcm@openssh.com` optimal avec AES-NI
+5. **Compression SSH** : DÉSACTIVER (`-o Compression=no`) - vidéo déjà compressée
+6. **`--inplace`** : ÉVITER sur ZFS/Btrfs (cause fragmentation extrême)
+7. **Retry backoff** : Exponentiel (30s → 60s → 120s...) pour erreurs transitoires
+
+### Objectif de la Recherche Approfondie (COMPLÉTÉ)
 
 **Titre** : Optimisation et Robustesse des Transferts rsync pour Sauvegarde de Fichiers Volumineux sur NAS
 
@@ -258,11 +342,93 @@
 
 ---
 
+## Demande 6 : Audit Architecture Brique 1
+
+**Statut** : ✅ Reçu et analysé
+
+**Rapport reçu** : `Audit Système Sauvegarde Médias Critiques.md`
+
+**Intégration effectuée** :
+- Création de `docs/specs/SPECS_AUDIT_ARCHITECTURE_BRIQUE1.md` - Analyse critique avec nos contraintes
+
+**Recommandations du rapport et notre analyse** :
+
+| Recommandation | Décision O-GMIT | Justification |
+|----------------|-----------------|---------------|
+| JSON → SQLite | ❌ Conservé | Volume limité (~1000 fichiers/carte), debuggabilité |
+| xxHash64 | ✅ Déjà conforme | - |
+| Vérification S&D | ⚠️ À vérifier | Critique si non implémenté |
+| ASC-MHL | ⏸️ Reporté Brique 2 | Pas prioritaire pour nos users |
+| HMAC auth | ❌ Token conservé | Réseau local isolé |
+| Path Traversal | ✅ À implémenter | Sécurité critique |
+
+**Actions identifiées** :
+1. **PATH-001** : Implémenter validation des chemins dans l'API (Priorité Haute)
+2. **VERIFY-001** : Auditer que la vérification est bien Source & Destination (Priorité Haute)
+3. **JSON-001** : Ajouter backup automatique de tasks.json (Priorité Moyenne)
+
+---
+
+## Demande 7 : Filtrage Exhaustif Multi-Fabricants
+
+**Statut** : ✅ Reçu et intégré
+
+**Rapport reçu** : `Structures Fichiers Vidéo Appareils Divers.md`
+
+**Intégration effectuée** :
+- Création de `docs/specs/SPECS_FILTRAGE_EXHAUSTIF_MULTICAM.md` - Spécifications techniques complètes
+
+**Fabricants couverts** :
+
+| Catégorie | Fabricants |
+|-----------|------------|
+| **Cinéma Pro** | RED, ARRI, Sony Venice/Burano, Canon Cinema EOS, Blackmagic |
+| **Hybrides** | Sony Alpha, Panasonic Lumix, Nikon Z, Fujifilm, Canon EOS R |
+| **Action Cams** | GoPro, Insta360 |
+| **Drones** | DJI (Mavic, Air, Mini) |
+| **Smartphones** | iOS (iPhone), Android (Samsung) |
+| **Enregistreurs** | Atomos, Sound Devices, Zoom |
+
+**Points critiques identifiés** :
+
+1. **RED** : Ne jamais renommer, préserver structure `.RDC`, `.RMD` obligatoire
+2. **ARRI** : `.ale` critique pour Avid, `.xml` pour VFX/LDS
+3. **Sony Pro** : Triade MXF+XML+BIM indissociable, stabilisation impossible sans BIM
+4. **Canon** : Préserver `INDEX.MIP` pour spanning
+5. **Blackmagic** : `.sidecar` JSON pour look non destructif
+6. **GoPro** : Chaptering `GH[CC][NNNN]`, regex obligatoire
+7. **DJI** : `.SRT` critique pour GPS/télémétrie
+8. **Insta360 Pro 2** : 6 fichiers `origin_*.mp4` = volume atomique
+9. **iPhone** : Vérifier taille > 10 Mo (Optimize Storage = miniatures)
+10. **Fujifilm** : Renommage obligatoire (collision compteur)
+
+**Algorithme d'identification** :
+- Phase 1 : Fingerprint (empreinte dossiers/fichiers)
+- Phase 2 : Matrice de filtrage par fabricant
+- Phase 3 : Gestion conflits de noms (renommage sécurisé)
+
+---
+
 ## Historique des Rapports Reçus
 
 | Date | Rapport | Fichier | Intégré |
 |------|---------|---------|---------|
-| 2025-12-06 | Workflow Proxy NAS NLE Comparatif | `/Users/example/Downloads/Workflow Proxy NAS NLE Comparatif.md` | ✅ Oui |
+| 2025-12-06 | Workflow Proxy NAS NLE Comparatif | `Workflow Proxy NAS NLE Comparatif.md` | ✅ → SPECS_PROXY_PREMIERE_PRO.md |
+| 2025-12-06 | PWA Offline-First : Rapport Technique Complet | `PWA Offline-First _ Rapport Technique Complet.md` | ✅ → SPECS_PWA_OFFLINE_FIRST.md |
+| 2025-12-06 | FFprobe Métadonnées Vidéo Fabricants | `FFprobe _ Métadonnées Vidéo Fabricants Spécifiques.md` | ✅ → SPECS_FFPROBE_METADATA.md |
+| 2025-12-06 | Génération XML FCP7 Premiere Pro | `Génération XML FCP7 pour Premiere Pro.md` | ✅ → SPECS_XML_FCP7_PREMIERE.md |
+| 2025-12-06 | Filtrage Rushes vs Fichiers Parasites | `Filtrage Rushes vs Fichiers Parasites.md` | ✅ → SPECS_FILTRAGE_RUSHES.md |
+| 2025-12-06 | Robustesse et Optimisation Rsync | `Robustesse et Optimisation Transferts Rsync.md` | ✅ → SPECS_RSYNC_ROBUSTESSE.md |
+| 2025-12-06 | Audit Système Sauvegarde Médias | `Audit Système Sauvegarde Médias Critiques.md` | ✅ → SPECS_AUDIT_ARCHITECTURE_BRIQUE1.md |
+| 2025-12-06 | Structures Fichiers Vidéo Multi-Fabricants | `Structures Fichiers Vidéo Appareils Divers.md` | ✅ → SPECS_FILTRAGE_EXHAUSTIF_MULTICAM.md |
+
+---
+
+## Documents Additionnels Reçus
+
+| Date | Document | Type | Intégré |
+|------|----------|------|---------|
+| 2025-12-06 | Architecture Orico DIT Station | Architecture matérielle | ✅ → ARCHITECTURE_MATERIELLE_ORICO_DIT_STATION.md |
 
 ---
 

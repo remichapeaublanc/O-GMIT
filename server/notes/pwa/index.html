@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#e94560">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="O-GMIT Notes">
+
+    <title>O-GMIT Notes</title>
+
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
+    <link rel="stylesheet" href="css/main.css">
+
+    <!-- Dexie.js pour IndexedDB -->
+    <script src="https://unpkg.com/dexie@3.2.4/dist/dexie.min.js"></script>
+</head>
+<body>
+    <!-- Install Prompt iOS -->
+    <div id="ios-install-prompt" class="install-prompt hidden">
+        <div class="install-content">
+            <h2>Installez O-GMIT Notes</h2>
+            <p>Pour une utilisation hors ligne fiable :</p>
+            <ol>
+                <li>Appuyez sur le bouton <strong>Partager</strong> <span class="icon-share">↑</span></li>
+                <li>Sélectionnez <strong>"Sur l'écran d'accueil"</strong></li>
+                <li>Confirmez avec <strong>"Ajouter"</strong></li>
+            </ol>
+            <button onclick="dismissInstallPrompt()">J'ai compris</button>
+        </div>
+    </div>
+
+    <!-- Header -->
+    <header class="header">
+        <div class="header-left">
+            <span class="logo">📝</span>
+            <h1>O-GMIT Notes</h1>
+        </div>
+        <div class="header-right">
+            <span id="sync-status" class="sync-status">
+                <span class="dot offline"></span>
+                <span class="text">Hors ligne</span>
+            </span>
+            <button id="btn-sync" class="btn-icon" title="Synchroniser">🔄</button>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-content">
+        <!-- Notes List -->
+        <section id="notes-list-section" class="section">
+            <div class="section-header">
+                <h2>Mes Notes</h2>
+                <button id="btn-new-note" class="btn-primary">+ Nouvelle Note</button>
+            </div>
+
+            <div id="notes-container" class="notes-container">
+                <!-- Notes dynamiques -->
+            </div>
+
+            <div id="empty-state" class="empty-state hidden">
+                <span class="emoji">📭</span>
+                <p>Aucune note pour le moment</p>
+                <button class="btn-primary" onclick="showNoteForm()">Créer ma première note</button>
+            </div>
+        </section>
+
+        <!-- Note Form -->
+        <section id="note-form-section" class="section hidden">
+            <div class="section-header">
+                <button id="btn-back" class="btn-icon">←</button>
+                <h2 id="form-title">Nouvelle Note</h2>
+                <button id="btn-delete-note" class="btn-icon danger hidden">🗑️</button>
+            </div>
+
+            <form id="note-form" class="note-form">
+                <input type="hidden" id="note-id">
+
+                <div class="form-group">
+                    <label for="note-content">Contenu *</label>
+                    <textarea id="note-content" rows="5" required placeholder="Tapez votre note ici..."></textarea>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="note-operator">Opérateur *</label>
+                        <input type="text" id="note-operator" required placeholder="Votre nom">
+                    </div>
+                    <div class="form-group">
+                        <label for="note-camera">Caméra</label>
+                        <input type="text" id="note-camera" placeholder="CAM_A">
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="note-scene">Scène</label>
+                        <input type="text" id="note-scene" placeholder="24B">
+                    </div>
+                    <div class="form-group">
+                        <label for="note-shot">Plan</label>
+                        <input type="text" id="note-shot" placeholder="3">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="note-day">Jour de tournage</label>
+                    <input type="date" id="note-day">
+                </div>
+
+                <div class="form-group">
+                    <label>Images</label>
+                    <input type="file" id="note-images" accept="image/*" multiple>
+                    <div id="images-preview" class="images-preview"></div>
+                </div>
+
+                <div class="form-actions">
+                    <button type="button" class="btn-secondary" onclick="hideNoteForm()">Annuler</button>
+                    <button type="submit" class="btn-primary">Sauvegarder</button>
+                </div>
+            </form>
+        </section>
+    </main>
+
+    <!-- Toast Notifications -->
+    <div id="toast-container" class="toast-container"></div>
+
+    <!-- Conflict Resolution Modal -->
+    <div id="conflict-modal" class="modal hidden">
+        <div class="modal-content">
+            <h2>⚠️ Conflit Détecté</h2>
+            <p>Cette note a été modifiée ailleurs. Choisissez une version :</p>
+
+            <div class="conflict-versions">
+                <div class="version-card" id="version-local">
+                    <h3>Votre version</h3>
+                    <pre id="local-content"></pre>
+                </div>
+                <div class="version-card" id="version-server">
+                    <h3>Version serveur</h3>
+                    <pre id="server-content"></pre>
+                </div>
+            </div>
+
+            <div class="modal-actions">
+                <button onclick="resolveConflict('local')" class="btn-secondary">Garder ma version</button>
+                <button onclick="resolveConflict('server')" class="btn-primary">Garder version serveur</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Scripts -->
+    <script src="js/db.js"></script>
+    <script src="js/sync.js"></script>
+    <script src="js/app.js"></script>
+    <script>
+        // Enregistrer le Service Worker
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('/sw.js')
+                .then(reg => console.log('Service Worker enregistré:', reg.scope))
+                .catch(err => console.error('Erreur SW:', err));
+        }
+    </script>
+</body>
+</html>
