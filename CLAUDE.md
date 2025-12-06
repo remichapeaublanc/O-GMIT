@@ -5,7 +5,79 @@
 
 ---
 
-## 🚨 NOMENCLATURE v12.0.0 - À LIRE EN PREMIER 🚨
+## 🛑 RÈGLE #1 - AVANT TOUTE MODIFICATION 🛑
+
+### OÙ ÉDITER LES FICHIERS ?
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                    🛑 STOP - LIRE AVANT D'ÉDITER 🛑                         │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  CODE SERVEUR (API, Dashboard, PWA, Hub, Config)                           │
+│  ══════════════════════════════════════════════                            │
+│  ✅ ÉDITER ICI : /Volumes/O-GMIT_Server/                                   │
+│  ❌ NE JAMAIS ÉDITER : /Users/.../O-GMIT_Master/server/                    │
+│                                                                             │
+│  AGENT MACOS                                                                │
+│  ═══════════                                                                │
+│  ✅ ÉDITER ICI : /Users/.../O-GMIT_Master/agent/                           │
+│  ❌ NE JAMAIS ÉDITER : /Volumes/O-GMIT_Server/backup/agent/                │
+│                                                                             │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  ⚠️  /Volumes/O-GMIT_Server/ = NAS monté en SMB (PAS un dossier local!)    │
+│  ⚠️  Les modifications sur le NAS sont IMMÉDIATEMENT actives               │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### WORKFLOW OBLIGATOIRE
+
+**Pour modifier du code SERVEUR :**
+```bash
+# 1. Vérifier que le NAS est monté
+ls /Volumes/O-GMIT_Server/
+
+# 2. ÉDITER DIRECTEMENT SUR LE NAS
+#    Exemple: /Volumes/O-GMIT_Server/backup/api/src/main.py
+
+# 3. Tester (rebuild si nécessaire)
+ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-backup-api"
+
+# 4. SYNC NAS → LOCAL (pour Git)
+rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
+  /Volumes/O-GMIT_Server/ /Users/example/Documents/O-GMIT_Master/server/
+
+# 5. Commit et Push
+git add -A && git commit -m "..." && git push
+```
+
+**Pour modifier l'AGENT macOS :**
+```bash
+# 1. ÉDITER EN LOCAL
+#    /Users/example/Documents/O-GMIT_Master/agent/
+
+# 2. Tester
+cd agent && python3 src/main.py
+
+# 3. SYNC LOCAL → NAS (copie de déploiement)
+rsync -av agent/ /Volumes/O-GMIT_Server/backup/agent/
+
+# 4. Commit et Push
+git add -A && git commit -m "..." && git push
+```
+
+### ❌ ERREURS FATALES
+
+| Si tu fais ça... | Conséquence |
+|------------------|-------------|
+| Éditer `/Users/.../server/` puis sync vers NAS | **ÉCRASEMENT** du code à jour sur le NAS |
+| Éditer `/Volumes/.../backup/agent/` | **ÉCRASÉ** au prochain sync depuis Mac |
+| `rsync Local→NAS` pour code serveur | **PERTE** des modifications NAS |
+| Push sans sync NAS→Local | Code **OBSOLÈTE** sur GitHub |
+
+---
+
+## 🚨 NOMENCLATURE v12.0.0 🚨
 
 ### Les 5 Briques O-GMIT
 
@@ -155,69 +227,6 @@ ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose u
 API_TOKEN="demo_admin_xxxxxxxxxxxxxxxx"
 curl -H "X-API-Token: $API_TOKEN" http://192.168.1.200:9001/api/admin/logs?lines=50
 ```
-
----
-
-## SOURCE DE VÉRITÉ ET WORKFLOW
-
-### Clarification Mac Local vs NAS
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│  MAC LOCAL                              NAS SYNOLOGY                    │
-│  /Users/.../O-GMIT_Master/              /Volumes/O-GMIT_Server/ (SMB)   │
-│                                                                         │
-│  agent/  ═══════ MAÎTRE ══════════════► backup/agent/  (COPIE)         │
-│          (Éditer ici)                   (Copie pour déploiement)        │
-│                                                                         │
-│  server/ ◄══════ COPIE ════════════════ [tout le reste]  (MAÎTRE)      │
-│          (Ne jamais éditer)             (Éditer ici)                    │
-│                                                                         │
-│  docs/   ◄═══════════════════════════► docs/                           │
-│          (Sync bidirectionnel)                                          │
-│                                                                         │
-│  .git/   ──────────────────────────────► GitHub                        │
-│          (Push depuis Mac local)                                        │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-### Règle simple
-
-| Composant | Source de vérité | Éditer où ? | Sync vers |
-|-----------|------------------|-------------|-----------|
-| **Code serveur** (API, Dash, PWA) | NAS | `/Volumes/O-GMIT_Server/` | Local (rsync NAS→Local) |
-| **Agent macOS** | Mac Local | `/Users/.../O-GMIT_Master/agent/` | NAS (rsync Local→NAS) |
-| **Documentation** | Bidirectionnel | Où c'est pratique | Sync manuel |
-
-### WORKFLOW OBLIGATOIRE
-
-```
-MODIFICATION CODE SERVEUR :
-1. Vérifier NAS monté : ls /Volumes/O-GMIT_Server/
-2. Éditer sur le NAS : /Volumes/O-GMIT_Server/backup/, prep/, notes/, edit/, hub/
-3. Tester : docker restart ogmit-backup-api (ou rebuild)
-4. Sync vers Local : rsync -av /Volumes/O-GMIT_Server/ server/
-5. Commit et Push : git add -A && git commit && git push
-
-MODIFICATION AGENT MACOS :
-1. Éditer sur Mac : /Users/.../O-GMIT_Master/agent/
-2. Tester : python3 src/main.py
-3. Copier vers NAS : rsync -av agent/ /Volumes/O-GMIT_Server/backup/agent/
-4. Commit et Push : git add -A && git commit && git push
-```
-
-### ❌ ERREURS FATALES À ÉVITER
-
-| Erreur | Conséquence |
-|--------|-------------|
-| Éditer `server/` sur Mac local | Écrasé au prochain rsync depuis NAS |
-| Éditer `backup/agent/` sur NAS | Écrasé au prochain rsync depuis Mac |
-| Copier Mac → NAS (pour serveur) | Écrasement du code à jour |
-| Push sans sync depuis NAS | Code obsolète sur GitHub |
-
-### Documentation détaillée
-
-**Voir `docs/WORKFLOW_DEVELOPPEMENT.md`** pour le guide complet des synchronisations.
 
 ---
 
