@@ -158,39 +158,66 @@ curl -H "X-API-Token: $API_TOKEN" http://192.168.1.200:9001/api/admin/logs?lines
 
 ---
 
-## SOURCE DE VÉRITÉ
+## SOURCE DE VÉRITÉ ET WORKFLOW
 
-**LE CODE SERVEUR SUR LE NAS EST LA SEULE SOURCE DE VÉRITÉ.**
+### Clarification Mac Local vs NAS
 
 ```
-SOURCE DE VÉRITÉ (à éditer) : /Volumes/O-GMIT_Server/
-BACKUP LOCAL (NE JAMAIS ÉDITER) : /Users/example/Documents/O-GMIT_Master/server/
+┌─────────────────────────────────────────────────────────────────────────┐
+│  MAC LOCAL                              NAS SYNOLOGY                    │
+│  /Users/.../O-GMIT_Master/              /Volumes/O-GMIT_Server/ (SMB)   │
+│                                                                         │
+│  agent/  ═══════ MAÎTRE ══════════════► backup/agent/  (COPIE)         │
+│          (Éditer ici)                   (Copie pour déploiement)        │
+│                                                                         │
+│  server/ ◄══════ COPIE ════════════════ [tout le reste]  (MAÎTRE)      │
+│          (Ne jamais éditer)             (Éditer ici)                    │
+│                                                                         │
+│  docs/   ◄═══════════════════════════► docs/                           │
+│          (Sync bidirectionnel)                                          │
+│                                                                         │
+│  .git/   ──────────────────────────────► GitHub                        │
+│          (Push depuis Mac local)                                        │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
+
+### Règle simple
+
+| Composant | Source de vérité | Éditer où ? | Sync vers |
+|-----------|------------------|-------------|-----------|
+| **Code serveur** (API, Dash, PWA) | NAS | `/Volumes/O-GMIT_Server/` | Local (rsync NAS→Local) |
+| **Agent macOS** | Mac Local | `/Users/.../O-GMIT_Master/agent/` | NAS (rsync Local→NAS) |
+| **Documentation** | Bidirectionnel | Où c'est pratique | Sync manuel |
 
 ### WORKFLOW OBLIGATOIRE
 
 ```
-1. AVANT toute modification :
-   - Vérifier que le NAS est monté : ls /Volumes/O-GMIT_Server/
+MODIFICATION CODE SERVEUR :
+1. Vérifier NAS monté : ls /Volumes/O-GMIT_Server/
+2. Éditer sur le NAS : /Volumes/O-GMIT_Server/backup/, prep/, notes/, edit/, hub/
+3. Tester : docker restart ogmit-backup-api (ou rebuild)
+4. Sync vers Local : rsync -av /Volumes/O-GMIT_Server/ server/
+5. Commit et Push : git add -A && git commit && git push
 
-2. ÉDITER uniquement sur le NAS :
-   - /Volumes/O-GMIT_Server/backup/       → Brique 1 (Backup)
-   - /Volumes/O-GMIT_Server/prep/         → Brique 2 (Preparation)
-   - /Volumes/O-GMIT_Server/notes/        → Brique 3 (Notes)
-   - /Volumes/O-GMIT_Server/edit/         → Brique 4 (Edit)
-   - /Volumes/O-GMIT_Server/hub/          → Brique 0 (Hub)
-   - /Volumes/O-GMIT_Server/shared/       → Config et données partagées
-
-3. APRÈS modifications :
-   - Tester (docker restart ou rebuild)
-   - Vérifier les logs
-   - Synchroniser vers Local : rsync -av /Volumes/O-GMIT_Server/ server/
-   - Commit et Push depuis Local
-
-4. JAMAIS :
-   - Ne JAMAIS éditer /Users/.../O-GMIT_Master/server/
-   - Ne JAMAIS copier du Local vers le NAS
+MODIFICATION AGENT MACOS :
+1. Éditer sur Mac : /Users/.../O-GMIT_Master/agent/
+2. Tester : python3 src/main.py
+3. Copier vers NAS : rsync -av agent/ /Volumes/O-GMIT_Server/backup/agent/
+4. Commit et Push : git add -A && git commit && git push
 ```
+
+### ❌ ERREURS FATALES À ÉVITER
+
+| Erreur | Conséquence |
+|--------|-------------|
+| Éditer `server/` sur Mac local | Écrasé au prochain rsync depuis NAS |
+| Éditer `backup/agent/` sur NAS | Écrasé au prochain rsync depuis Mac |
+| Copier Mac → NAS (pour serveur) | Écrasement du code à jour |
+| Push sans sync depuis NAS | Code obsolète sur GitHub |
+
+### Documentation détaillée
+
+**Voir `docs/WORKFLOW_DEVELOPPEMENT.md`** pour le guide complet des synchronisations.
 
 ---
 
