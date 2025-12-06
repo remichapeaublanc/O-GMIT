@@ -65,30 +65,52 @@ La brique Backup est actuellement en production et offre :
 
 ## Structure du Projet
 
+O-GMIT utilise **deux emplacements** avec des rôles distincts pour le développement :
+
+### Mac local - Repository Git
+
 ```
-O-GMIT_Master/                  # Repository Git (Mac local)
-├── agent/                      # Agent macOS (SOURCE DE VÉRITÉ)
-│   └── src/
+/Users/.../O-GMIT_Master/       # Repository Git → Push vers GitHub
+│
+├── agent/                      # Code agent macOS
+│   └── src/                    # ✏️ ÉDITER ICI (développement agent)
 │       ├── main.py
 │       └── modules/
 │
-├── server/                     # Miroir du NAS (NE PAS ÉDITER)
-│   ├── backup/                 # Brique 1 - Backup
-│   │   ├── api/               # Backend FastAPI
-│   │   ├── dash/              # Dashboard React
-│   │   ├── pwa/               # PWA Agent Web
-│   │   └── agent/             # Copie de l'agent
-│   ├── hub/                   # Brique 0 - Control Center
-│   ├── prep/                  # Brique 2 - Preparation
-│   ├── notes/                 # Brique 3 - Notes
-│   ├── edit/                  # Brique 4 - Edit
-│   ├── shared/                # Config et données partagées
-│   ├── docs/                  # Documentation
-│   └── docker-compose.yml
+├── server/                     # ⛔ NE PAS ÉDITER (copie du NAS)
+│   └── ...                     # Synchronisé via: rsync NAS → Local
 │
 ├── docs/                       # Documentation
-└── CLAUDE.md                   # Guide pour Claude Code
+└── CLAUDE.md                   # Guide Claude Code
 ```
+
+### NAS Synology - Production Docker
+
+```
+/Volumes/O-GMIT_Server/         # Accessible via SMB depuis le Mac
+│
+├── backup/                     # Brique 1 - Backup
+│   ├── api/                    # ✏️ ÉDITER ICI (Backend FastAPI)
+│   ├── dash/                   # ✏️ ÉDITER ICI (Dashboard React)
+│   ├── pwa/                    # ✏️ ÉDITER ICI (PWA Agent Web)
+│   └── agent/                  # ⛔ NE PAS ÉDITER (copie du Mac)
+├── hub/                        # ✏️ Brique 0 - Control Center
+├── prep/                       # ✏️ Brique 2 - Preparation
+├── notes/                      # ✏️ Brique 3 - Notes
+├── edit/                       # ✏️ Brique 4 - Edit
+├── shared/                     # Config et données partagées
+└── docker-compose.yml
+```
+
+### Règle de synchronisation
+
+| Composant | Où éditer | Sens du sync | Commande |
+|-----------|-----------|--------------|----------|
+| Code serveur (API, Dash, PWA) | NAS | NAS → Mac | `rsync /Volumes/O-GMIT_Server/ server/` |
+| Code agent macOS | Mac | Mac → NAS | `rsync agent/ /Volumes/O-GMIT_Server/backup/agent/` |
+
+> **Note importante :** "Source de vérité" ici désigne uniquement **où éditer le code**.
+> Pour la logique métier, voir [CLAUDE.md](CLAUDE.md) : le **Serveur décide**, l'**Agent obéit**.
 
 ## Installation
 
