@@ -5,6 +5,58 @@
 
 ---
 
+## 🚨 RÈGLE ABSOLUE : ISOLATION DES BRIQUES 🚨
+
+### Principe fondamental
+
+O-GMIT est composé de **4 briques indépendantes** :
+
+| Brique | Nom | Statut | Container(s) |
+|--------|-----|--------|--------------|
+| **1** | Rushes Backup | ✅ Production (v11.5.4) | `ogmit-api-server`, `ogmit-dashboard`, `ogmit-pwa-server` |
+| **2** | Rushes Preparation | 📋 En développement | `ogmit-preparation`, `ogmit-proxy-factory` |
+| **3** | Operators Notes | 📋 Planifié | À définir |
+| **4** | Editor Assistant | 📋 Planifié | À définir |
+
+### Règle d'isolation STRICTE
+
+**Quand on travaille sur une brique, on NE TOUCHE PAS aux autres briques.**
+
+#### Pourquoi ?
+1. **Beta testeurs** : Une brique peut être en cours d'utilisation pendant qu'on développe une autre
+2. **Crash-safety** : Si une brique crashe, les autres doivent continuer à fonctionner
+3. **Déploiement indépendant** : Chaque brique peut être mise à jour sans affecter les autres
+
+#### Ce que ça implique concrètement
+
+| Situation | ✅ Autorisé | ❌ Interdit |
+|-----------|-------------|-------------|
+| Je travaille sur Brique 2 | Modifier `preparation/`, `proxy-factory/` | Modifier `api/src/`, `dashboard/`, `pwa/` |
+| Je travaille sur Brique 3 | Modifier `notes/` (futur) | Modifier le code des Briques 1 ou 2 |
+| Bug dans Brique 1 pendant dev Brique 2 | Créer une note, traiter plus tard | Corriger immédiatement dans la même session |
+
+#### Communication inter-briques
+
+Les briques communiquent **uniquement** via :
+- **Événements Redis/JSON** : `backup_completed`, `preparation_done`, etc.
+- **Bases de données séparées** : `files_index.db` (B1), `media_index.db` (B2), etc.
+- **API REST** : Endpoints dédiés et versionnés
+
+**Jamais** via :
+- ❌ Import direct de modules d'une autre brique
+- ❌ Accès direct à la base de données d'une autre brique
+- ❌ Modification de fichiers partagés
+
+#### Indicateur de contexte
+
+Pour clarifier sur quelle brique on travaille, utiliser un préfixe :
+- `[BRIQUE 1]` : Backup des rushes
+- `[BRIQUE 2]` : Préparation des rushes
+- `[BRIQUE 3]` : Notes des cadreurs
+- `[BRIQUE 4]` : Assistant monteur
+
+---
+
 ## 🚨 MÉTHODOLOGIE DE DEBUGGING OBLIGATOIRE 🚨
 
 ### RÈGLE ABSOLUE : DATA-FIRST, JAMAIS UI-FIRST
