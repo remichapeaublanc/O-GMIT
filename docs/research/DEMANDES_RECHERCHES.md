@@ -14,9 +14,13 @@
 | 3 | Génération XML FCP7 pour Premiere Pro | Moyenne | 4 | ⏳ En attente |
 | 4 | Filtrage Rushes vs Fichiers Parasites | Moyenne | 2 | ⏳ En attente |
 | 5 | Robustesse Transferts rsync | Moyenne | 1 | ⏳ En attente |
+| **6** | **Validation Architecture Brique 1 (Audit)** | **Haute** | **1** | ⏳ En attente |
 
-**Rapport déjà reçu** :
+**Rapports déjà reçus** :
 - ✅ Workflow Proxy NAS NLE Comparatif (Premiere Pro, Resolve, FCPX)
+
+**Demande spéciale (avec pièce jointe)** :
+- Demande 6 : Nécessite de fournir `AUDIT_TECHNIQUE_BRIQUE_1_v11.5.md` en pièce jointe
 
 ---
 
