@@ -7,6 +7,24 @@
 
 ---
 
+> ⚠️ **ATTENTION - Cas non couverts (à implémenter)** :
+>
+> 1. **Sony FX3/FX30/FX6** : Ces caméras placent `M4ROOT/` à la **racine** de la carte,
+>    pas dans `PRIVATE/M4ROOT/` comme les Alpha A7S III, A1, etc. La détection actuelle
+>    ne vérifie que `PRIVATE/M4ROOT` (section 7.1, ligne ~556).
+>
+> 2. **Dossier SUB/ pour SONY_ALPHA** : Les caméras Sony FX génèrent des **proxies internes**
+>    dans `M4ROOT/SUB/*.MP4` (fichiers `A0xxxS03.MP4`). Ces fichiers ne sont PAS des rushes
+>    et doivent être classifiés comme PROXY, pas MASTER. Actuellement la règle SONY_ALPHA
+>    (section 6, ligne ~631) n'a pas de `proxy_folders` défini.
+>
+> **Impact** : Sans ces corrections, les FX3/FX30/FX6 sont identifiés comme `UNKNOWN` et
+> les proxies caméra sont traités comme des rushes à encoder (doublon inutile).
+>
+> *Note ajoutée le 2025-12-07 suite à tests réels sur cartes FX3.*
+
+---
+
 ## 1. Contexte et Objectifs
 
 ### 1.1 Problématique
