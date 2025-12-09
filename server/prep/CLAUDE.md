@@ -2,8 +2,9 @@
 
 **Version brique:** v0.3.0
 **Version globale:** v12.5.0
-**Statut:** DÉVELOPPEMENT
+**Statut:** DÉVELOPPEMENT (~33% complet)
 **Date:** 2025-12-09
+**Audit:** [AUDIT_BRIQUE2_CODE_VS_SPECS_2025-12-09.md](docs/AUDIT_BRIQUE2_CODE_VS_SPECS_2025-12-09.md)
 
 ---
 
@@ -16,7 +17,7 @@
 | Container | Port | Description |
 |-----------|------|-------------|
 | `ogmit-prep-api` | 9002 | Backend FastAPI - Orchestration |
-| `ogmit-prep-dash` | 8502 | Dashboard Streamlit - Interface |
+| `ogmit-prep-dash` | 8502 | Dashboard React - Interface |
 | `ogmit-prep-worker` | - | Worker FFmpeg - Encodage (interne) |
 
 ---
@@ -256,11 +257,34 @@ curl -s http://192.168.1.200:9002/api/health | python3 -m json.tool
 
 ---
 
+## ÉTAT ACTUEL (Audit 2025-12-09)
+
+| Module | État | Notes |
+|--------|------|-------|
+| Rush Detector | ⚠️ Partiel | 2 catégories au lieu de 7, patterns caméra absents |
+| Metadata Extractor | ⚠️ Partiel | FFprobe seul, sidecars Sony/Canon absents |
+| Files Organizer | ❌ Absent | Non implémenté (symlinks, templates) |
+| Proxy Factory | ✅ OK | Fonctionne avec libx264 (QSV préparé) |
+| Database | ⚠️ Partiel | ~20 colonnes sur 40+ spécifiées |
+| Dashboard React | ✅ OK | Liste tâches, stats, actions manuelles |
+| Pipeline auto | ❌ Absent | Tout est manuel (boutons) |
+
+### TODO Prioritaires
+
+1. **P1** : Corriger mismatch types API/Frontend
+2. **P1** : Ajouter patterns proxy caméra (Sony S01, Canon _L, DJI _S)
+3. **P1** : Extraction color_primaries/transfer
+4. **P1** : Activer HEVC QSV en production
+5. **P2** : Implémenter Files Organizer complet (symlinks)
+6. **P2** : Parser Sony XML sidecar
+
+---
+
 ## HISTORIQUE BRIQUE
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-09 | v0.3.0 | Pipeline et database |
+| 2025-12-09 | v0.3.0 | Audit complet code vs specs (~33% complet) |
 | 2025-12-06 | v0.2.0 | Proxy Factory QSV |
 | 2025-12-03 | v0.1.0 | Structure initiale |
 
