@@ -1037,6 +1037,13 @@ class AsyncRsyncWorker:
         except Exception as e:
             logger.warning(f"⚠️ Enregistrement carte échoué: {e}")
 
+        # v12.4: CORRECTION A-02 - Libérer mémoire après enregistrement
+        # Le manifest peut contenir des milliers d'entrées (~2MB pour 5000 fichiers)
+        # et n'est plus nécessaire après l'enregistrement dans l'index
+        self.manifest = None
+        self.files_to_transfer = None
+        logger.debug(f"💾 Mémoire manifeste libérée pour {self.job_id}")
+
         # Attendre ordre final (éjection)
         logger.info("Attente ordre final...")
         while not self.stop_waiting_event.is_set():
@@ -1044,15 +1051,6 @@ class AsyncRsyncWorker:
                 await asyncio.wait_for(self.stop_waiting_event.wait(), timeout=5.0)
             except asyncio.TimeoutError:
                 pass
-
-    # v10.19.6: DEPRECATED - Cette méthode n'est plus utilisée
-    # Selon ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md (Règle N°1):
-    # L'agent ne doit JAMAIS attendre de décision utilisateur
-    # Les décisions sont prises AVANT la création du job dans le Dashboard
-    #
-    # async def _wait_for_user_decision(self, accept_delta: bool = False, accept_resume: bool = False) -> Optional[str]:
-    #     """DEPRECATED v10.19.6 - Violation de la Règle N°1"""
-    #     pass
 
     async def _execute_rsync(self, cmd: List[str]) -> tuple:
         """

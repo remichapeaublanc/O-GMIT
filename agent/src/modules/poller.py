@@ -18,42 +18,52 @@ async def stop_workers_for_mountpoint(mountpoint: str):
     à envoyer des updates de progression pendant ~30s avant de détecter l'erreur.
 
     v10.17.3: Ne pas mettre en FAILED si le job est déjà terminé (VERIFIED_OK, EJECTED)
+
+    v12.4: CORRECTION A-06 - Éviter deadlock en séparant collecte et arrêt
+    On collecte les workers AVEC le lock, puis on les arrête HORS du lock.
+    Cela évite un deadlock si worker.stop() attend une opération qui
+    nécessite elle-même le lock.
     """
+    # Étape 1: Collecter les workers à arrêter AVEC le lock
     async with _workers_lock:
+        workers_to_stop = []
         for job_id, worker in list(active_workers.items()):
             if worker.source == mountpoint:
                 # v10.17.3: Vérifier si le job est déjà terminé avec succès
-                # Si le worker a déjà signalé stop_waiting_event, c'est qu'il a terminé
                 if worker.stop_waiting_event.is_set():
                     logger.info(f"ℹ️ Worker {job_id} déjà terminé, pas de mise en FAILED")
                     continue
 
-                # Récupérer la vraie progression avant d'arrêter
                 real_progress = getattr(worker, 'last_known_progress', 0)
 
                 # v10.17.3: Si la progression est à 100%, le transfert était probablement terminé
-                # On vérifie aussi si le worker a un proc actif
                 if real_progress >= 100 or worker.proc is None:
                     logger.info(f"ℹ️ Worker {job_id} semble terminé (progress={real_progress}%, proc={worker.proc}), pas de mise en FAILED")
                     worker.stop_waiting_event.set()
                     continue
 
-                logger.info(f"🛑 Arrêt immédiat du worker {job_id} (carte {mountpoint} retirée, progress={real_progress}%)")
-                await worker.stop()
+                workers_to_stop.append((job_id, worker, real_progress))
 
-                # Mettre le job en FAILED immédiatement avec la vraie progression
-                await asyncio.get_running_loop().run_in_executor(
-                    None,
-                    lambda jid=job_id, prog=real_progress: update_job_status(
-                        jid, "FAILED",
-                        error="Carte éjectée pendant le transfert",
-                        progress=prog
-                    )
-                )
-                worker.stop_waiting_event.set()
+    # Étape 2: Arrêter les workers HORS du lock (évite deadlock)
+    for job_id, worker, real_progress in workers_to_stop:
+        logger.info(f"🛑 Arrêt immédiat du worker {job_id} (carte {mountpoint} retirée, progress={real_progress}%)")
 
-# STAB-03: Set pour tracker les jobs en cours de traitement (évite double-claim)
-_processing_jobs = set()
+        try:
+            # v12.4: Timeout pour éviter blocage si worker ne répond pas
+            await asyncio.wait_for(worker.stop(), timeout=5.0)
+        except asyncio.TimeoutError:
+            logger.warning(f"⚠️ Timeout arrêt worker {job_id}, forçage stop_waiting_event")
+
+        # Mettre le job en FAILED immédiatement avec la vraie progression
+        await asyncio.get_running_loop().run_in_executor(
+            None,
+            lambda jid=job_id, prog=real_progress: update_job_status(
+                jid, "FAILED",
+                error="Carte éjectée pendant le transfert",
+                progress=prog
+            )
+        )
+        worker.stop_waiting_event.set()
 
 
 async def poll_server(agent_id: str, available_drives: list):

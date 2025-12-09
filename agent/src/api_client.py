@@ -1,4 +1,5 @@
 import os
+import time
 import requests
 import logging
 from typing import List, Dict, Any, Optional
@@ -9,6 +10,12 @@ API_URL = os.environ.get("API_BASE_URL", "http://localhost:9001")
 AGENT_ID = os.environ.get("AGENT_ID", "unknown_agent")
 API_TOKEN = os.environ.get("API_TOKEN", "")
 TIMEOUT = float(os.environ.get("API_TIMEOUT", "10"))
+
+# v12.4: CORRECTION A-03 - Circuit breaker pour éviter spam requêtes si serveur down
+_consecutive_failures = 0
+_circuit_open_until = 0.0
+_CIRCUIT_THRESHOLD = 5  # Ouvrir après 5 échecs consécutifs
+_CIRCUIT_COOLDOWN = 30  # Pause 30 secondes
 
 
 def _post(endpoint: str, payload: dict) -> Optional[dict]:
@@ -67,7 +74,17 @@ def get_state_from_api() -> Optional[dict]:
     Récupère l'état global depuis l'API (endpoint public)
     Note: /api/state est public donc pas besoin de token,
     mais on l'envoie quand même pour cohérence (serveur l'ignore)
+
+    v12.4: CORRECTION A-03 - Circuit breaker pour éviter spam si serveur down
+    Après 5 échecs consécutifs, pause de 30 secondes avant de réessayer.
     """
+    global _consecutive_failures, _circuit_open_until
+
+    # Circuit ouvert = skip requête
+    if time.time() < _circuit_open_until:
+        logger.debug("Circuit breaker actif, skip poll")
+        return None
+
     try:
         headers = {}
         if API_TOKEN:
@@ -76,13 +93,27 @@ def get_state_from_api() -> Optional[dict]:
         # AGT-M03: Timeout explicite pour poll_server (evite blocage infini)
         response = requests.get(f"{API_URL}/api/state", headers=headers, timeout=TIMEOUT)
         if response.status_code == 200:
+            # Succès = reset compteur et log si récupération après échecs
+            if _consecutive_failures > 0:
+                logger.info(f"✅ Connexion API rétablie après {_consecutive_failures} échecs")
+            _consecutive_failures = 0
             return response.json()
+
     except requests.exceptions.Timeout:
-        logger.debug("AGT-M03: Timeout lors du poll serveur")
+        _consecutive_failures += 1
+        logger.debug(f"AGT-M03: Timeout poll serveur ({_consecutive_failures}/{_CIRCUIT_THRESHOLD})")
     except requests.exceptions.ConnectionError:
-        logger.debug("AGT-M03: Serveur inaccessible")
+        _consecutive_failures += 1
+        logger.debug(f"AGT-M03: Serveur inaccessible ({_consecutive_failures}/{_CIRCUIT_THRESHOLD})")
     except Exception as e:
-        logger.debug(f"AGT-M03: Erreur poll serveur: {e}")
+        _consecutive_failures += 1
+        logger.debug(f"AGT-M03: Erreur poll serveur: {e} ({_consecutive_failures}/{_CIRCUIT_THRESHOLD})")
+
+    # Ouvrir circuit si trop d'échecs
+    if _consecutive_failures >= _CIRCUIT_THRESHOLD:
+        _circuit_open_until = time.time() + _CIRCUIT_COOLDOWN
+        logger.warning(f"⚠️ Circuit breaker activé: pause {_CIRCUIT_COOLDOWN}s après {_consecutive_failures} échecs consécutifs")
+
     return None
 
 
