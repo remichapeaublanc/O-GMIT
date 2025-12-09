@@ -1,95 +1,86 @@
-# O-GMIT - Guide Claude Code
+# O-GMIT - Guide Claude Code (Global)
 
-**Version actuelle:** v12.5.0
+**Version globale:** v12.5.0
 **Date de mise à jour:** 2025-12-09
 
 ---
 
-## 🧭 VISION O-GMIT
+## VISION O-GMIT
 
 ### Mission
 
-O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les professionnels de la production audiovisuelle. Le système permet de sécuriser, organiser et préparer les rushes depuis le terrain jusqu'au montage.
+O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les professionnels de la production audiovisuelle. Le système permet de **sécuriser, organiser et préparer les rushes** depuis le terrain jusqu'au montage.
 
 ### Les 5 Briques
 
-| Brique | Nom | Fonction principale |
-|--------|-----|---------------------|
-| **B0** | Hub | Control Center - Vue unifiée de tous les services |
-| **B1** | Backup | Ingest sécurisé des cartes mémoire (Agent macOS + PWA) |
-| **B2** | Prep | Génération de proxies et préparation des rushes |
-| **B3** | Notes | PWA de prise de notes terrain |
-| **B4** | Edit | Assistant monteur et gestion des projets DaVinci |
+| Brique | Nom | Statut | Port API | Fonction |
+|--------|-----|--------|----------|----------|
+| **B0** | Hub | Prototype | 8000 | Control Center - Vue unifiée |
+| **B1** | Backup | **Production** | 9001 | Ingest sécurisé des cartes mémoire |
+| **B2** | Prep | Développement | 9002 | Génération de proxies et organisation |
+| **B3** | Notes | Prototype | 9003 | PWA de prise de notes terrain |
+| **B4** | Edit | Prototype | 9004 | Assistant monteur (XML FCP7/Premiere) |
 
 ### Public cible
 
-- **DIT (Digital Imaging Technician)** : Sécurisation des rushes sur le terrain
+- **DIT** : Sécurisation des rushes sur le terrain
 - **Data Manager** : Organisation et archivage
-- **Monteur** : Préparation des médias pour DaVinci Resolve
+- **Monteur** : Préparation des médias pour DaVinci/Premiere
 - **Réalisateur/Producteur** : Suivi de la production
 
 ---
 
-## 🚨 RÈGLES COMPORTEMENTALES OBLIGATOIRES 🚨
+## RÈGLES OBLIGATOIRES
 
-### RÈGLE #1 : Ne jamais modifier sans permission explicite
+### RÈGLE #1 : SOURCE DE VÉRITÉ (CRITIQUE)
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    SOURCE DE VÉRITÉ - OÙ ÉDITER                         │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  SERVEUR NAS (/Volumes/O-GMIT_Server/)                                  │
+│  ═══════════════════════════════════                                    │
+│  → ÉDITER ICI : backup/, prep/, notes/, edit/, hub/, shared/            │
+│  → Les fichiers sont EN PRODUCTION sur le NAS                           │
+│  → Chaque brique a son propre CLAUDE.md dans son dossier                │
+│                                                                         │
+│  MAC LOCAL (/Users/.../O-GMIT_Master/)                                  │
+│  ════════════════════════════════════                                   │
+│  → COPIE pour Git uniquement (sync NAS → Mac avant push)                │
+│  → EXCEPTION UNIQUE : agent/ est édité ICI                              │
+│                                                                         │
+│  FLUX DE SYNCHRONISATION :                                              │
+│  • Code serveur : NAS → Mac local → Git push                            │
+│  • Agent macOS  : Mac local → NAS (copie) → Git push                    │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### RÈGLE #2 : Ne jamais modifier sans permission
 
 **JAMAIS de corrections automatiques.** Quand tu identifies un problème :
 
-1. ✅ Signaler le problème avec le contexte
-2. ✅ Proposer une solution
-3. ✅ Attendre ma validation explicite ("oui", "vas-y", "ok")
-4. ❌ Ne JAMAIS implémenter sans validation
+1. Signaler le problème avec le contexte
+2. Proposer une solution
+3. **Attendre ma validation explicite** ("oui", "vas-y", "ok")
+4. Ne JAMAIS implémenter sans validation
 
-**Exception unique** : Corrections demandées explicitement dans le message de l'utilisateur.
+**Exception** : Corrections demandées explicitement dans le message.
 
-### RÈGLE #2 : Logs Docker AVANT toute correction
+### RÈGLE #3 : Isolation stricte des briques
 
-**Quand il y a un problème, TOUJOURS vérifier les logs Docker en premier.**
+**Quand on travaille sur une brique, on NE TOUCHE PAS aux autres.**
 
-```bash
-# TOUJOURS commencer par là
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
-```
+Chaque brique a son propre fichier `CLAUDE.md` avec son contexte :
+- `/Volumes/O-GMIT_Server/backup/CLAUDE.md` → B1 Backup
+- `/Volumes/O-GMIT_Server/prep/CLAUDE.md` → B2 Prep
+- `/Volumes/O-GMIT_Server/notes/CLAUDE.md` → B3 Notes
+- `/Volumes/O-GMIT_Server/edit/CLAUDE.md` → B4 Edit
+- `/Volumes/O-GMIT_Server/hub/CLAUDE.md` → B0 Hub
+- `/Users/.../O-GMIT_Master/agent/CLAUDE.md` → Agent macOS (exception)
 
-**Méthodologie obligatoire :**
-1. Lire les logs pour **comprendre** le problème (pas deviner)
-2. Identifier la cause racine
-3. Proposer une correction qui ne casse pas le code existant
-4. Si la correction risque d'impacter un autre module/brique/fonction → **demander mon avis**
-
-### RÈGLE #3 : Recherche complémentaire pour problèmes bloquants
-
-**Dès qu'un problème est bloquant ou persistant**, demander une recherche complémentaire :
-
-```
-"Je rencontre un problème bloquant avec [X].
-Peux-tu faire une recherche complémentaire avec ce prompt :
-
----
-[PROMPT CLAIR AVEC CONTEXTE]
-Contexte : [description sans référence à notre code interne]
-Question : [question précise]
----
-
-J'attends le rapport avant de continuer."
-```
-
-**Pourquoi ?** Les recherches prennent peu de temps et nous ont débloqués de nombreuses fois.
-
-### RÈGLE #4 : Isolation des briques
-
-**Quand on travaille sur une brique, on NE TOUCHE PAS aux autres briques.**
-
-| Brique | Statut | Dossier NAS |
-|--------|--------|-------------|
-| **B0 Hub** | Prototype | `/Volumes/O-GMIT_Server/hub/` |
-| **B1 Backup** | Production | `/Volumes/O-GMIT_Server/backup/` |
-| **B2 Prep** | Développement | `/Volumes/O-GMIT_Server/prep/` |
-| **B3 Notes** | Prototype | `/Volumes/O-GMIT_Server/notes/` |
-| **B4 Edit** | Prototype | `/Volumes/O-GMIT_Server/edit/` |
-
-### RÈGLE #5 : Préfixe de contexte
+### RÈGLE #4 : Préfixe de contexte obligatoire
 
 Pour clarifier sur quelle brique on travaille :
 - `[B0 HUB]` : Control Center
@@ -97,175 +88,162 @@ Pour clarifier sur quelle brique on travaille :
 - `[B2 PREP]` : Préparation rushes
 - `[B3 NOTES]` : Notes terrain PWA
 - `[B4 EDIT]` : Assistant monteur
+- `[AGENT]` : Agent macOS
+
+### RÈGLE #5 : Logs Docker AVANT toute correction
+
+```bash
+# TOUJOURS vérifier les logs en premier
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
+```
+
+**Méthodologie obligatoire :**
+1. Lire les logs pour **comprendre** le problème
+2. Identifier la cause racine
+3. Proposer une correction qui ne casse pas le code existant
+4. Si risque d'impact sur autre brique → **demander avis**
 
 ---
 
-## 🚨 MÉTHODOLOGIE DE DEBUGGING OBLIGATOIRE 🚨
+## ARCHITECTURE GLOBALE
 
-### RÈGLE ABSOLUE : DATA-FIRST, JAMAIS UI-FIRST
-
-Quand un élément UI ne s'affiche pas, **TOUJOURS** suivre cet ordre :
-
-#### ✅ ÉTAPE 1 : Vérifier les LOGS Docker (immédiatement)
-
-```bash
-# Premier réflexe - LOGS
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100 | grep -E 'ERROR|WARNING|DEBUG'"
-```
-
-#### ✅ ÉTAPE 2 : Vérifier les DONNÉES
-
-```bash
-# Fichier de données backend
-cat /Volumes/O-GMIT_Server/shared/data/tasks.json | python3 -m json.tool | head -50
-
-# Ce que l'API renvoie réellement
-curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" http://192.168.1.200:9001/api/jobs | python3 -m json.tool | head -30
-```
-
-**Si les données sont NULL → Le problème est dans le BACKEND, pas l'UI !**
-
-#### ✅ ÉTAPE 3 : Tracer le flux de données
+### Vue d'ensemble
 
 ```
-Frontend (PWA/Agent)
-  ↓ Donnée envoyée ? → console.log()
-API Endpoint
-  ↓ Donnée reçue ? → Logs Docker
-API Model (Pydantic)
-  ↓ Champ existe ? → models/*.py
-API Business Logic
-  ↓ Donnée stockée ? → tasks.json / DB
-API Response
-  ↓ Donnée renvoyée ? → curl
-Frontend Reception
-  ↓ Donnée reçue ? → Network tab
+                    ┌─────────────────────────────────────┐
+                    │           O-GMIT HUB (B0)           │
+                    │         Control Center :8000        │
+                    └─────────────────────────────────────┘
+                                     │
+       ┌─────────────┬───────────────┼───────────────┬─────────────┐
+       │             │               │               │             │
+       ▼             ▼               ▼               ▼             ▼
+┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐
+│   BACKUP    │ │    PREP     │ │    NOTES    │ │    EDIT     │
+│    (B1)     │ │    (B2)     │ │    (B3)     │ │    (B4)     │
+│   :9001     │ │   :9002     │ │   :9003     │ │   :9004     │
+│   :8501     │ │   :8502     │ │   :8030     │ │   :8504     │
+│   :8010     │ │             │ │             │ │             │
+│  + Agent    │ │  + Worker   │ │             │ │             │
+└─────────────┘ └─────────────┘ └─────────────┘ └─────────────┘
 ```
-
-#### ❌ CE QU'IL NE FAUT JAMAIS FAIRE
-
-- ❌ Modifier l'UI sans vérifier les données
-- ❌ Rebuild/redéployer avant de vérifier les logs
-- ❌ Deviner le problème au lieu de le comprendre
-- ❌ Passer plus de 30min sans diagnostic → STOP et revoir la méthode
-
----
-
-## 📁 NOMENCLATURE v12.2.0
-
-### Architecture 3 containers par brique
-
-Chaque brique suit la même architecture pour faciliter la maintenance :
-- **API** : Backend FastAPI - logique métier et communication
-- **Dash** : Dashboard React - interface utilisateur admin
-- **PWA** : Progressive Web App - interface mobile/terrain
-- **Worker** : Moteur de travail interne (si nécessaire) - pas de port exposé
 
 ### Convention des ports
 
-| Type | Pattern | Description |
-|------|---------|-------------|
-| **Hub** | 8000 | Control Center unique |
-| **API** | 900X | X = numéro de brique (1-4) |
-| **Dashboard** | 850X | X = numéro de brique (1-4) |
-| **PWA** | 80X0 | X = numéro de brique (1-4) |
-| **Worker** | - | Pas de port (communication interne Docker) |
+| Type | Pattern | Exemple |
+|------|---------|---------|
+| Hub | 8000 | Control Center unique |
+| API | 900X | 9001, 9002, 9003, 9004 |
+| Dashboard | 850X | 8501, 8502, 8504 |
+| PWA | 80X0 | 8010, 8030 |
 
-### Tableau complet des containers et ports
+### Containers Docker
 
-| Brique | API | Dashboard | PWA | Worker |
-|--------|-----|-----------|-----|--------|
-| **B0 Hub** | `ogmit-hub` :8000 | - | - | - |
-| **B1 Backup** | `ogmit-backup-api` :9001 | `ogmit-backup-dash` :8501 | `ogmit-backup-pwa` :8010 | `ogmit-backup-worker`* |
-| **B2 Prep** | `ogmit-prep-api` :9002 | `ogmit-prep-dash` :8502 | `ogmit-prep-pwa`* :8020 | `ogmit-prep-worker` |
-| **B3 Notes** | `ogmit-notes-api` :9003 | `ogmit-notes-dash`* :8503 | `ogmit-notes-pwa` :8030 | `ogmit-notes-worker`* |
-| **B4 Edit** | `ogmit-edit-api` :9004 | `ogmit-edit-dash` :8504 | `ogmit-edit-pwa`* :8040 | `ogmit-edit-worker`* |
-
-*\* = à créer quand nécessaire*
-
-### Résumé rapide des ports
-
-```
-Hub:     8000
-
-         API    Dash   PWA    Worker
-Backup:  9001   8501   8010   -
-Prep:    9002   8502   8020   -
-Notes:   9003   8503   8030   -
-Edit:    9004   8504   8040   -
-```
-
-### Vocabulaire de Communication
-
-| On dit | Ça veut dire |
-|--------|--------------|
-| "l'API backup" | `ogmit-backup-api` - Backend FastAPI port 9001 |
-| "le dash backup" | `ogmit-backup-dash` - Dashboard React port 8501 |
-| "la PWA backup" | `ogmit-backup-pwa` - App mobile port 8010 |
-| "le worker prep" | `ogmit-prep-worker` - Encodeur FFmpeg (pas de port) |
-| "l'agent backup" | Agent macOS natif (pas Docker) |
-| "le hub" | Control Center port 8000 |
+| Container | Brique | Ports | Statut |
+|-----------|--------|-------|--------|
+| `ogmit-hub` | B0 | 8000 | Prototype |
+| `ogmit-backup-api` | B1 | 9001 | Production |
+| `ogmit-backup-dash` | B1 | 8501 | Production |
+| `ogmit-backup-pwa` | B1 | 8010 | Production |
+| `ogmit-prep-api` | B2 | 9002 | Dev |
+| `ogmit-prep-dash` | B2 | 8502 | Dev |
+| `ogmit-prep-worker` | B2 | - | Dev |
+| `ogmit-notes-api` | B3 | 9003 | Prototype |
+| `ogmit-notes-pwa` | B3 | 8030 | Prototype |
+| `ogmit-edit-api` | B4 | 9004 | Prototype |
+| `ogmit-edit-dash` | B4 | 8504 | Prototype |
 
 ---
 
-## 🔧 SOURCE DE VÉRITÉ ET WORKFLOW
+## COMMUNICATION INTER-BRIQUES
 
-### Clarification Mac Local vs NAS
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│  MAC LOCAL                              NAS SYNOLOGY                    │
-│  /Users/.../O-GMIT_Master/              /Volumes/O-GMIT_Server/ (SMB)   │
-│                                                                         │
-│  agent/  ═══════ MAÎTRE ══════════════► backup/agent/  (COPIE)         │
-│          (Éditer ici)                   (Copie pour déploiement)        │
-│                                                                         │
-│  server/ ◄══════ COPIE ════════════════ [tout le reste]  (MAÎTRE)      │
-│          (Ne jamais éditer)             (Éditer ici)                    │
-│                                                                         │
-│  docs/   ◄═══════════════════════════► docs/                           │
-│          (Sync bidirectionnel)                                          │
-│                                                                         │
-│  .git/   ──────────────────────────────► GitHub                        │
-│          (Push depuis Mac local)                                        │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-### Règle simple
-
-| Composant | Source de vérité | Éditer où ? |
-|-----------|------------------|-------------|
-| **Code serveur** (API, Dash, PWA) | NAS | `/Volumes/O-GMIT_Server/` |
-| **Agent macOS** | Mac Local | `/Users/.../O-GMIT_Master/agent/` |
-| **Documentation** | Bidirectionnel | Où c'est pratique |
-
-### WORKFLOW OBLIGATOIRE
+### Dépendances autorisées
 
 ```
-MODIFICATION CODE SERVEUR :
-1. Vérifier NAS monté : ls /Volumes/O-GMIT_Server/
-2. Éditer sur le NAS : /Volumes/O-GMIT_Server/backup/, prep/, etc.
-3. Tester : docker restart ogmit-backup-api
-4. Commit et Push depuis Mac local
+B0 Hub
+  └─ Health checks → B1, B2, B3, B4 (monitoring)
 
-MODIFICATION AGENT MACOS :
-1. Éditer sur Mac : /Users/.../O-GMIT_Master/agent/
-2. Tester : python3 src/main.py
-3. Copier vers NAS si nécessaire
-4. Commit et Push
+B2 Prep
+  └─ Appelle → B1 API (récupération état jobs, sync transferts)
+     URL: http://ogmit-backup-api:9001
+
+B4 Edit
+  └─ Lit → shared/data/files_index.db (index fichiers B1)
 ```
 
-### ❌ ERREURS FATALES À ÉVITER
+### Ressources partagées (lecture/écriture)
 
-| Erreur | Conséquence |
-|--------|-------------|
-| Éditer `server/` sur Mac local | Écrasé au prochain sync |
-| Modifier code sans vérifier logs | Correction aveugle |
-| Corriger sans permission | Casse potentielle |
+```
+/Volumes/O-GMIT_Server/shared/
+├── config/                    # Configuration YAML (tous les containers)
+│   ├── settings.yaml          # URLs, chemins, paramètres métier
+│   ├── constants.yaml         # Timeouts, polling, limites
+│   ├── network.yaml           # IPs, ports, hostnames
+│   ├── cameras.json           # Liste caméras
+│   └── operators.json         # Liste opérateurs
+│
+└── data/                      # Données runtime (tous les containers)
+    ├── tasks.json             # État des jobs (B1 écrit, autres lisent)
+    ├── files_index.db         # Index SQLite fichiers transférés
+    ├── activity_log.json      # Journal d'activité
+    └── blocked_devices.json   # Devices bloqués
+```
+
+### Contrat inter-briques
+
+| Brique | Produit | Consomme |
+|--------|---------|----------|
+| B1 Backup | tasks.json, files_index.db | - |
+| B2 Prep | proxies, structure rushes | files_index.db, chemins B1 |
+| B3 Notes | notes.db | - |
+| B4 Edit | XML FCP7/Premiere | files_index.db, notes.db |
+| B0 Hub | - | État de toutes les briques |
 
 ---
 
-## 🛠️ COMMANDES UTILES (Testées et Fonctionnelles)
+## VERSIONING
+
+### Version globale vs versions briques
+
+```
+VERSION GLOBALE : v12.5.0 (tag release GitHub)
+  │
+  ├── B0 Hub    : v0.2.0 (prototype)
+  ├── B1 Backup : v1.5.0 (production)
+  ├── B2 Prep   : v0.3.0 (développement)
+  ├── B3 Notes  : v0.1.0 (prototype)
+  ├── B4 Edit   : v0.1.0 (prototype)
+  └── Agent     : v1.2.0 (production)
+```
+
+La version globale s'incrémente lors de :
+- Changements d'architecture (MAJOR)
+- Nouvelles fonctionnalités cross-briques (MINOR)
+- Corrections globales (PATCH)
+
+---
+
+## MÉTHODOLOGIE DE DEBUGGING
+
+### Règle : DATA-FIRST, jamais UI-FIRST
+
+```bash
+# ÉTAPE 1 : Logs Docker (immédiatement)
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
+
+# ÉTAPE 2 : Vérifier les données backend
+cat /Volumes/O-GMIT_Server/shared/data/tasks.json | python3 -m json.tool | head -50
+
+# ÉTAPE 3 : Vérifier ce que l'API renvoie
+curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" \
+  http://192.168.1.200:9001/api/jobs | python3 -m json.tool
+```
+
+**Si les données sont NULL → Le problème est BACKEND, pas UI !**
+
+---
+
+## COMMANDES UTILES
 
 ### Connexion et vérification
 
@@ -273,167 +251,121 @@ MODIFICATION AGENT MACOS :
 # Vérifier NAS monté
 ls /Volumes/O-GMIT_Server/
 
-# SSH vers NAS (alias configuré)
+# SSH vers NAS
 ssh nas-ogmit
 
-# Vérifier containers Docker
+# Containers Docker
 ssh nas-ogmit "sudo /usr/local/bin/docker ps"
 ```
 
-### Logs Docker (PREMIER RÉFLEXE)
+### Gestion des services
 
 ```bash
-# Logs API Backup
+# Logs d'une brique
 ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-api --tail 100"
 
-# Logs avec filtre erreurs
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100 | grep -E 'ERROR|WARNING'"
-
-# Logs Prep Worker
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-worker --tail 100"
-
-# Suivre les logs en temps réel
-ssh nas-ogmit "sudo /usr/local/bin/docker logs -f ogmit-backup-api"
-```
-
-### API et données
-
-```bash
-# Token API Admin
-API_TOKEN="demo_admin_xxxxxxxxxxxxxxxx"
-
-# Health check
-curl -s -H "X-API-Token: $API_TOKEN" http://192.168.1.200:9001/api/health | python3 -m json.tool
-
-# Liste des jobs
-curl -s -H "X-API-Token: $API_TOKEN" http://192.168.1.200:9001/api/jobs | python3 -m json.tool
-
-# Fichier tasks.json
-cat /Volumes/O-GMIT_Server/shared/data/tasks.json | python3 -m json.tool | head -50
-
-# SQLite files_index
-ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/shared/data/files_index.db 'SELECT COUNT(*) FROM files;'"
-```
-
-### Gestion containers
-
-```bash
-# Redémarrer un service
+# Redémarrer une brique
 ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-backup-api"
 
-# Redémarrer toute la Brique 1
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-backup-api ogmit-backup-dash ogmit-backup-pwa"
-
-# Rebuild complet Brique 1
+# Rebuild complet B1
 ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build backup-api backup-dash backup-pwa"
 ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose up -d backup-api backup-dash backup-pwa"
 ```
 
-### Agent macOS
+### Synchronisation Git
 
 ```bash
-# Lancer l'agent (depuis le dossier agent)
-cd /Users/example/Documents/O-GMIT_Master/agent
-source venv/bin/activate
-python3 src/main.py
+# Sync NAS → Mac (pour push)
+rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
+  /Volumes/O-GMIT_Server/ /Users/example/Documents/O-GMIT_Master/server/
+
+# Sync Agent Mac → NAS (copie de sauvegarde)
+rsync -av /Users/example/Documents/O-GMIT_Master/agent/ \
+  /Volumes/O-GMIT_Server/backup/agent/
 ```
 
 ---
 
-## 🎬 LOGIQUE MÉTIER (Brique 1 - Backup)
+## STRUCTURE DES FICHIERS
 
-### Cycle de vie d'un transfert
+### NAS (Source de vérité)
 
 ```
-1. INSERTION CARTE
-   └─ Agent détecte nouveau disque
-   └─ Scan automatique (signature + manifeste)
-   └─ API /api/cards/identify
-      ├─ NEW → Prêt pour transfert
-      ├─ DUPLICATE → Déjà transférée
-      ├─ DELTA → Nouveaux fichiers
-      └─ RESUMABLE → Transfert à reprendre
-
-2. CRÉATION JOB (Dashboard)
-   └─ Utilisateur saisit métadonnées
-   └─ API /api/jobs/create
-
-3. TRANSFERT (Agent)
-   └─ rsync avec progress
-   └─ API /api/jobs/update (progression)
-
-4. VÉRIFICATION (Serveur)
-   └─ Comparaison hash source vs destination
-   └─ Status VERIFIED_OK ou CORRUPTED
-
-5. ENREGISTREMENT
-   └─ Fichiers ajoutés à l'index SQLite
-   └─ Job archivé
+/Volumes/O-GMIT_Server/
+├── backup/                     # B1 - PRODUCTION
+│   ├── api/src/                # FastAPI backend
+│   ├── dash/src/               # React dashboard
+│   ├── pwa/js/                 # PWA vanilla JS
+│   ├── agent/                  # Copie agent (NE PAS ÉDITER)
+│   └── CLAUDE.md               # Contexte B1
+├── prep/                       # B2 - Développement
+│   ├── api/src/                # FastAPI + pipeline
+│   ├── dash/                   # Streamlit dashboard
+│   ├── worker/                 # Worker FFmpeg
+│   └── CLAUDE.md               # Contexte B2
+├── notes/                      # B3 - Prototype
+│   ├── api/src/                # FastAPI backend
+│   ├── pwa/                    # PWA offline-first
+│   └── CLAUDE.md               # Contexte B3
+├── edit/                       # B4 - Prototype
+│   ├── api/src/                # FastAPI + XML generator
+│   ├── dash/                   # Dashboard
+│   └── CLAUDE.md               # Contexte B4
+├── hub/                        # B0 - Prototype
+│   └── CLAUDE.md               # Contexte B0
+├── shared/                     # Ressources partagées
+│   ├── config/                 # YAML de configuration
+│   └── data/                   # Données runtime
+├── docs/                       # Documentation
+├── docker-compose.yml          # Orchestration
+├── .env                        # Variables d'environnement
+└── CLAUDE.md                   # CE FICHIER (global)
 ```
 
-### Statuts des jobs
+### Mac Local
 
-| Statut | Description |
-|--------|-------------|
-| `PENDING` | Job créé, en attente |
-| `RUNNING` | Transfert en cours |
-| `PAUSED` | En pause |
-| `VERIFYING_SERVER` | Vérification en cours |
-| `VERIFIED_OK` | Succès |
-| `FAILED` | Échec |
-| `CORRUPTED` | Fichiers corrompus |
-| `CANCELLED` | Annulé |
-| `DISCONNECTED` | Agent déconnecté |
-
----
-
-## 🎨 PROXY FACTORY (Brique 2 - Prep)
-
-### Encodeurs disponibles
-
-| Encodeur | Usage | Performance |
-|----------|-------|-------------|
-| `libx264` | Développement/Fallback | CPU, lent mais universel |
-| `hevc_qsv` | Production NAS | Intel QuickSync, rapide |
-
-### Configuration proxy
-
-```yaml
-# settings.yaml
-proxy:
-  codec: "hevc_qsv"  # ou "libx264"
-  resolution: "540p"  # 960x540
-  bitrate: "2M"
+```
+/Users/.../O-GMIT_Master/
+├── agent/                      # ÉDITER ICI (exception)
+│   ├── src/                    # Code Python agent
+│   └── CLAUDE.md               # Contexte Agent
+├── server/                     # COPIE (NE PAS ÉDITER)
+├── docs/                       # Documentation
+├── .git/                       # Repository Git
+├── CLAUDE.md                   # Copie locale
+└── README.md
 ```
 
 ---
 
-## 📚 DOCUMENTS DE RÉFÉRENCE
+## DOCUMENTS DE RÉFÉRENCE
 
 | Document | Description |
 |----------|-------------|
-| `docs/NOMENCLATURE.md` | Nomenclature complète v12.0.0 |
-| `docs/architecture/ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md` | Logique Agent/Serveur |
-| `docs/architecture/ARCHITECTURE_GLOBALE_O-GMIT.md` | Architecture 4 briques |
-| `docs/specs/SPECS_*.md` | Spécifications techniques |
-| `docs/WORKFLOW_DEVELOPPEMENT.md` | Guide workflow Mac/NAS |
+| `backup/CLAUDE.md` | Contexte complet Brique 1 |
+| `prep/CLAUDE.md` | Contexte complet Brique 2 |
+| `notes/CLAUDE.md` | Contexte complet Brique 3 |
+| `edit/CLAUDE.md` | Contexte complet Brique 4 |
+| `hub/CLAUDE.md` | Contexte complet Hub |
+| `agent/CLAUDE.md` | Contexte Agent macOS |
+| `docs/NOMENCLATURE.md` | Nomenclature v12 |
+| `docs/architecture/` | Architecture technique |
 
 ---
 
-## 📜 HISTORIQUE DES VERSIONS
+## HISTORIQUE DES VERSIONS
 
-| Date | Version | Changements majeurs |
-|------|---------|---------------------|
-| 2025-12-09 | **v12.5.0** | Version stable beta : audit complet P1-P3, correction bug cross-agent DELTA, migration card_registry→files_index |
-| 2025-12-08 | v12.2.0 | Nomenclature complète : architecture 3 containers/brique, convention ports unifiée (API 900X, Dash 850X, PWA 80X0) |
-| 2025-12-08 | v12.1.0 | Ajout règles comportementales, commandes testées, vision restaurée |
-| 2025-12-06 | v12.0.0 | Architecture unifiée, nouvelle nomenclature |
-| 2025-12-05 | v11.5.4 | Fix PWA, déblocage automatique |
+| Date | Version | Changements |
+|------|---------|-------------|
+| 2025-12-09 | **v12.5.0** | Architecture multi-CLAUDE.md, isolation briques, versioning dual |
+| 2025-12-08 | v12.2.0 | Nomenclature complète, convention ports |
+| 2025-12-06 | v12.0.0 | Architecture unifiée |
 | 2025-12-03 | v11.0.0 | Dashboard React remplace Streamlit |
 
 ---
 
-## 👤 CONTACTS
+## CONTACTS
 
 - **Développeur:** Rémi Chapeaublanc
 - **Repository:** https://github.com/remichapeaublanc/O-GMIT

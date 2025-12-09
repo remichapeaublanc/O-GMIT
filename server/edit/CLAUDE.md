@@ -1,0 +1,214 @@
+# B4 EDIT - Contexte Claude Code
+
+**Version brique:** v0.1.0
+**Version globale:** v12.5.0
+**Statut:** PROTOTYPE
+**Date:** 2025-12-09
+
+---
+
+## IDENTITÉ
+
+**Brique 4 - Edit** : Assistant monteur - Génération automatique de projets Premiere Pro/DaVinci.
+
+### Containers Docker
+
+| Container | Port | Description |
+|-----------|------|-------------|
+| `ogmit-edit-api` | 9004 | Backend FastAPI + XML Generator |
+| `ogmit-edit-dash` | 8504 | Dashboard (placeholder) |
+
+---
+
+## RÈGLE CRITIQUE : SOURCE DE VÉRITÉ
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                 B4 EDIT - OÙ ÉDITER LES FICHIERS                        │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  ✅ ÉDITER ICI : /Volumes/O-GMIT_Server/edit/                           │
+│  ❌ NE JAMAIS ÉDITER : /Users/.../O-GMIT_Master/server/edit/            │
+│                                                                         │
+│  WORKFLOW :                                                             │
+│  1. Éditer sur NAS : /Volumes/O-GMIT_Server/edit/                       │
+│  2. Tester : docker restart ogmit-edit-api                              │
+│  3. Sync vers Mac : rsync NAS → Mac local                               │
+│  4. Git push depuis Mac local                                           │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## PÉRIMÈTRE STRICT
+
+### Ce que cette brique PEUT modifier
+
+```
+/Volumes/O-GMIT_Server/edit/
+├── api/src/                    # ✅ Backend FastAPI + XML
+├── dash/                       # ✅ Dashboard
+└── Dockerfile                  # ✅ Build container
+```
+
+### Ce que cette brique NE PEUT PAS modifier
+
+```
+❌ /Volumes/O-GMIT_Server/backup/         # Brique 1
+❌ /Volumes/O-GMIT_Server/prep/           # Brique 2
+❌ /Volumes/O-GMIT_Server/notes/          # Brique 3
+❌ /Volumes/O-GMIT_Server/hub/            # Brique 0
+❌ /Volumes/O-GMIT_Server/shared/         # Config partagée
+```
+
+---
+
+## ARCHITECTURE INTERNE
+
+### Structure API (`edit/api/src/`)
+
+```
+src/
+├── main.py                     # Point d'entrée FastAPI (12556 lignes)
+├── media_index.py              # Index des médias (14559 lignes)
+├── xml_generator.py            # Génération XML FCP7 (14354 lignes)
+├── dashboard.py                # Dashboard Streamlit (13630 lignes)
+├── data/                       # Données runtime
+└── mnt_data/                   # Point de montage NAS
+```
+
+### Structure Dashboard (`edit/dash/`)
+
+```
+dash/
+├── index.html                  # Interface simple (1724 lignes)
+├── Dockerfile                  # Container Nginx
+└── nginx.conf                  # Config serveur
+```
+
+---
+
+## FONCTIONNALITÉS PRÉVUES
+
+### 1. Génération XML FCP7 (xml_generator.py)
+
+Génère un fichier XML Final Cut Pro 7 importable dans Premiere Pro.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE xmeml>
+<xmeml version="4">
+  <sequence>
+    <name>PROJECT_2026_Timeline</name>
+    <media>
+      <video>
+        <track>
+          <clipitem>...</clipitem>
+        </track>
+      </video>
+    </media>
+  </sequence>
+</xmeml>
+```
+
+### 2. Multicam auto-synchronisé
+
+- Synchronisation par timecode
+- Regroupement des angles par scène
+- Génération séquences multicam
+
+### 3. LUTs par profil caméra
+
+| Caméra | Profil | LUT |
+|--------|--------|-----|
+| Sony FX3/FX6 | S-Log3 | S-Log3 → Rec.709 |
+| DJI Ronin 4D | D-Log | D-Log → Rec.709 |
+| Blackmagic | BRAW | Film → Rec.709 |
+
+### 4. Métadonnées dans markers
+
+Intégrer les notes de B3 comme markers dans la timeline.
+
+---
+
+## COMMUNICATION AVEC AUTRES BRIQUES
+
+### Ce que B4 consomme
+
+| Ressource | Source | Description |
+|-----------|--------|-------------|
+| `files_index.db` | B1 Backup | Index fichiers transférés |
+| `notes.db` | B3 Notes | Notes des cadreurs |
+| Proxies | B2 Prep | Fichiers proxy pour preview |
+| Rushes originaux | B1 Backup | Pour lien dans XML |
+
+### Lecture seule
+
+B4 ne modifie **aucune** donnée des autres briques. Il les lit seulement pour générer les projets.
+
+---
+
+## CONTRAINTES TECHNIQUES
+
+### API ExtendScript (Premiere Pro)
+
+- **Obsolète en septembre 2026**
+- Migration vers UXP requise
+- Pas d'API multicam native → XML FCP7
+
+### Architecture hybride
+
+```
+Python (Cerveau)          ExtendScript/UXP (Mains)
+├── Analyse fichiers      ├── Import dans Premiere
+├── Génération XML        ├── Application LUTs
+├── Sync multicam         └── Création markers
+└── API REST
+```
+
+---
+
+## COMMANDES DE DEBUG
+
+```bash
+# Logs API Edit
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-edit-api --tail 100"
+
+# Redémarrer
+ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-edit-api"
+
+# Test API
+curl -s http://192.168.1.200:9004/api/health | python3 -m json.tool
+
+# Accès Dashboard
+open http://192.168.1.200:8504
+```
+
+---
+
+## HISTORIQUE BRIQUE
+
+| Date | Version | Changements |
+|------|---------|-------------|
+| 2025-12-06 | v0.1.0 | Structure initiale, XML generator |
+
+---
+
+## TODO DÉVELOPPEMENT
+
+- [ ] Parsing files_index.db
+- [ ] Génération XML FCP7 complète
+- [ ] Sync multicam par timecode
+- [ ] Import LUTs par caméra
+- [ ] Interface dashboard
+- [ ] Export Premiere Pro
+- [ ] Export DaVinci Resolve
+
+---
+
+## CONTACT
+
+Pour les questions spécifiques à B4 Edit :
+- Ce fichier pour le contexte
+- `/Volumes/O-GMIT_Server/CLAUDE.md` pour les règles globales
