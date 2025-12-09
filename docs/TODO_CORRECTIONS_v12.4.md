@@ -153,11 +153,13 @@
 
 ### Code Mort
 
-- [ ] **[QUAL] API** - Supprimer card_registry.py
-  - **REPORTÉ** - PAS du code mort (voir analyse détaillée ci-dessous)
-  - Utilisé par routes/cards.py pour endpoint cleanup
-  - Utilisé par files_index.py pour migration ancien format
-  - À garder jusqu'à fin de migration
+- [x] **[QUAL] API** - Migration card_registry.py vers files_index.py
+  - **MIGRÉ v12.4** (commit à venir - voir instructions rollback)
+  - `compute_card_signature()` migré vers files_index.py
+  - Import dans routes/cards.py mis à jour (ancien commenté)
+  - Endpoint `/api/cards/cleanup` commenté (utilise files_index.cleanup_old_entries())
+  - card_registry.py conservé avec notice DEPRECATED (suppression v13.0)
+  - **ROLLBACK:** Voir commentaires dans routes/cards.py et card_registry.py
 
 - [x] **[QUAL] Agent poller.py:56** - Supprimer `_processing_jobs`
   - **Corrige v12.4** (session courante)
@@ -294,6 +296,8 @@
 | 2025-12-09 | v12.4 | Corrections P3 Phase 1: suppression code mort (poller.py, worker.py) |
 | 2025-12-09 | v12.4 | Corrections P3 Phase 2: typage BlockedDevice, extraction cleanAgentName vers utils/ |
 | 2025-12-09 | v12.4 | Analyse card_registry.py: PAS code mort (utilise migrations/cleanup) |
+| 2025-12-09 | v12.4 | Migration card_registry.py: compute_card_signature → files_index.py |
+| 2025-12-09 | v12.4 | Endpoint /api/cards/cleanup commenté (files_index.cleanup_old_entries() suffit) |
 
 ---
 
@@ -303,12 +307,12 @@
 |----------|-------------|-------|------|-------|
 | P1 | Fonctionnel | 5 | 5 | 0 |
 | P2 | Robustesse | 10 | 10 | 0 |
-| P3 | Qualite | 8 | 6 | 2 |
+| P3 | Qualite | 8 | 7 | 1 |
 | P4 | Securite | 10 | 0 | 10 |
 | P5 | Tests | 7 | 0 | 7 |
-| **TOTAL** | | **40** | **21** | **19** |
+| **TOTAL** | | **40** | **22** | **18** |
 
-**Phase Beta:** P1 COMPLETE, P2 COMPLETE, P3 partiellement complete (6/8)
+**Phase Beta:** P1 COMPLETE, P2 COMPLETE, P3 partiellement complete (7/8)
 **Pret pour beta testing**
 **Phase Production:** P4 obligatoire
 
