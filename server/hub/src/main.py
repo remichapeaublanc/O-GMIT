@@ -22,11 +22,12 @@ import asyncio
 from datetime import datetime
 from typing import Optional
 import os
+import yaml
 
 app = FastAPI(
     title="O-GMIT Control Center",
     description="Monitoring unifié des briques O-GMIT",
-    version="0.1.0"
+    version="0.2.0"
 )
 
 # CORS pour accès depuis navigateur
@@ -38,60 +39,100 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configuration des briques - v12.0.0 Architecture Unifiée
-# Les URLs dashboard/pwa sont relatives au NAS (accessibles depuis le navigateur client)
-# Utiliser les variables d'environnement ou localhost comme fallback
-NAS_HOST = os.getenv("NAS_HOST", "localhost")
+# Charger la configuration depuis settings.yaml
+CONFIG_FILE = "/app/shared/config/settings.yaml"
 
-BRIQUES = {
-    "backup": {
-        "name": "Backup",
-        "description": "Ingest sécurisé des cartes mémoire",
+def load_settings():
+    """Charge les paramètres depuis settings.yaml"""
+    try:
+        with open(CONFIG_FILE, 'r') as f:
+            return yaml.safe_load(f)
+    except Exception as e:
+        print(f"⚠️ Impossible de charger {CONFIG_FILE}: {e}")
+        return {}
+
+settings = load_settings()
+network = settings.get("network", {})
+
+# IP du NAS depuis settings.yaml ou fallback
+NAS_HOST = network.get("nas_local_ip", os.getenv("NAS_HOST", "localhost"))
+
+# Configuration des modules - v12.0.0 Architecture Unifiée
+# Ordre d'affichage: Upload Web (PWA) en premier, puis Backup, etc.
+# Note: On utilise un OrderedDict-like pour contrôler l'ordre
+MODULES = [
+    {
+        "id": "upload-web",
+        "name": "Upload Web",
+        "description": "Interface web pour lancer des transferts",
         "api_url": os.getenv("BACKUP_API_URL", "http://ogmit-backup-api:9001"),
-        "dashboard_url": os.getenv("BACKUP_DASH_URL", f"http://{NAS_HOST}:8501"),
-        "pwa_url": os.getenv("BACKUP_PWA_URL", f"http://{NAS_HOST}:8010"),
+        "ui_url": f"http://{NAS_HOST}:8010",
+        "ui_type": "web",
+        "icon": "📤",
+        "port": 8010,
+        "category": "backup"
+    },
+    {
+        "id": "backup",
+        "name": "Backup",
+        "description": "Administration des transferts et agents",
+        "api_url": os.getenv("BACKUP_API_URL", "http://ogmit-backup-api:9001"),
+        "ui_url": f"http://{NAS_HOST}:8501",
+        "ui_type": "dashboard",
         "icon": "💾",
-        "port": 8501
+        "port": 8501,
+        "category": "backup"
     },
-    "prep": {
+    {
+        "id": "prep",
         "name": "Preparation",
-        "description": "Filtrage, organisation et génération de proxies",
-        "api_url": os.getenv("PREP_API_URL", "http://ogmit-prep:9002"),
-        "dashboard_url": os.getenv("PREP_DASH_URL", f"http://{NAS_HOST}:8502"),
+        "description": "Filtrage, organisation et proxies",
+        "api_url": os.getenv("PREP_API_URL", "http://ogmit-prep-api:9002"),
+        "ui_url": f"http://{NAS_HOST}:8502",
+        "ui_type": "dashboard",
         "icon": "🎬",
-        "port": 8502
+        "port": 8502,
+        "category": "prep"
     },
-    "notes": {
+    {
+        "id": "notes",
         "name": "Notes",
-        "description": "Notes terrain et uploads invités (PWA Offline)",
-        "api_url": os.getenv("NOTES_API_URL", "http://ogmit-notes:9003"),
-        "pwa_url": os.getenv("NOTES_PWA_URL", f"http://{NAS_HOST}:8030"),
+        "description": "Gestion des notes terrain",
+        "api_url": os.getenv("NOTES_API_URL", "http://ogmit-notes-api:9003"),
+        "ui_url": f"http://{NAS_HOST}:8030",
+        "ui_type": "web",
         "icon": "📝",
-        "port": 8030
+        "port": 8030,
+        "category": "notes"
     },
-    "edit": {
+    {
+        "id": "edit",
         "name": "Edit",
-        "description": "Génération XML FCP7 pour Premiere Pro",
-        "api_url": os.getenv("EDIT_API_URL", "http://ogmit-edit:9004"),
-        "dashboard_url": os.getenv("EDIT_DASH_URL", f"http://{NAS_HOST}:8504"),
-        "icon": "📦",
-        "port": 8504
+        "description": "Generation XML pour Premiere Pro",
+        "api_url": os.getenv("EDIT_API_URL", "http://ogmit-edit-api:9004"),
+        "ui_url": f"http://{NAS_HOST}:8504",
+        "ui_type": "dashboard",
+        "icon": "🎞️",
+        "port": 8504,
+        "category": "edit"
     }
-}
+]
+
+# Convertir en dict pour compatibilité API
+BRIQUES = {m["id"]: m for m in MODULES}
 
 
 async def check_brique_health(brique_id: str, brique_config: dict) -> dict:
     """Vérifie la santé d'une brique via son endpoint /health ou /api/health"""
-    # Certaines briques ont dashboard_url, d'autres pwa_url
-    ui_url = brique_config.get("dashboard_url") or brique_config.get("pwa_url", "")
-
     result = {
         "id": brique_id,
         "name": brique_config["name"],
         "description": brique_config["description"],
         "icon": brique_config["icon"],
-        "ui_url": ui_url,
+        "ui_url": brique_config.get("ui_url", ""),
+        "ui_type": brique_config.get("ui_type", "dashboard"),
         "port": brique_config["port"],
+        "category": brique_config.get("category", brique_id),
         "status": "unknown",
         "details": None,
         "last_check": datetime.now().isoformat()
@@ -118,21 +159,34 @@ async def check_brique_health(brique_id: str, brique_config: dict) -> dict:
     return result
 
 
+# Cache pour calcul debit reseau
+_last_net_io = {"bytes_sent": 0, "bytes_recv": 0, "timestamp": 0}
+
+
 async def get_system_metrics() -> dict:
-    """Récupère les métriques système du NAS"""
+    """Recupere les metriques systeme du NAS"""
     import psutil
+    import time
 
     # CPU
     cpu_percent = psutil.cpu_percent(interval=0.1)
 
-    # Mémoire
+    # Memoire
     memory = psutil.virtual_memory()
 
-    # Disques - chercher les volumes O-GMIT
+    # Disques - filtrer les vrais volumes (exclure /etc/*, /proc, etc.)
     disks = []
     for partition in psutil.disk_partitions():
+        # Ignorer les pseudo-filesystems
+        if partition.mountpoint.startswith(('/etc', '/proc', '/sys', '/dev')):
+            continue
+        if partition.fstype in ('overlay', 'tmpfs', 'devtmpfs'):
+            continue
         try:
             usage = psutil.disk_usage(partition.mountpoint)
+            # Ignorer les tres petits volumes (< 1GB)
+            if usage.total < 1024**3:
+                continue
             disks.append({
                 "mountpoint": partition.mountpoint,
                 "device": partition.device,
@@ -143,6 +197,36 @@ async def get_system_metrics() -> dict:
             })
         except:
             pass
+
+    # Reseau - calculer le debit
+    global _last_net_io
+    current_time = time.time()
+    net_io = psutil.net_io_counters()
+
+    # Calculer le debit (bytes/sec) si on a une mesure precedente
+    elapsed = current_time - _last_net_io["timestamp"]
+    if elapsed > 0 and _last_net_io["timestamp"] > 0:
+        rx_speed = (net_io.bytes_recv - _last_net_io["bytes_recv"]) / elapsed
+        tx_speed = (net_io.bytes_sent - _last_net_io["bytes_sent"]) / elapsed
+    else:
+        rx_speed = 0
+        tx_speed = 0
+
+    # Mettre a jour le cache
+    _last_net_io = {
+        "bytes_sent": net_io.bytes_sent,
+        "bytes_recv": net_io.bytes_recv,
+        "timestamp": current_time
+    }
+
+    # Formater le debit en unite lisible
+    def format_speed(bytes_per_sec):
+        if bytes_per_sec >= 1024**2:
+            return f"{bytes_per_sec / (1024**2):.1f} MB/s"
+        elif bytes_per_sec >= 1024:
+            return f"{bytes_per_sec / 1024:.1f} KB/s"
+        else:
+            return f"{bytes_per_sec:.0f} B/s"
 
     return {
         "cpu": {
@@ -156,6 +240,12 @@ async def get_system_metrics() -> dict:
             "percent": memory.percent
         },
         "disks": disks,
+        "network": {
+            "rx_speed": rx_speed,
+            "tx_speed": tx_speed,
+            "rx_formatted": format_speed(rx_speed),
+            "tx_formatted": format_speed(tx_speed)
+        },
         "timestamp": datetime.now().isoformat()
     }
 
@@ -172,8 +262,8 @@ async def health_check():
 
 @app.get("/api/briques")
 async def get_all_briques():
-    """Retourne le statut de toutes les briques"""
-    tasks = [check_brique_health(brique_id, config) for brique_id, config in BRIQUES.items()]
+    """Retourne le statut de tous les modules (dans l'ordre defini)"""
+    tasks = [check_brique_health(module["id"], module) for module in MODULES]
     results = await asyncio.gather(*tasks)
     return {"briques": results, "timestamp": datetime.now().isoformat()}
 
@@ -228,6 +318,352 @@ async def get_overview():
 
 
 # ============================================================
+# DOCKER CONTAINER MANAGEMENT
+# ============================================================
+
+# Containers O-GMIT à monitorer (v12.2.0)
+OGMIT_CONTAINERS = [
+    "ogmit-hub",
+    "ogmit-backup-api",
+    "ogmit-backup-dash",
+    "ogmit-backup-pwa",
+    "ogmit-prep-api",
+    "ogmit-prep-dash",
+    "ogmit-prep-worker",
+    "ogmit-notes-api",
+    "ogmit-notes-pwa",
+    "ogmit-edit-api",
+    "ogmit-edit-dash"
+]
+
+import socket
+import json as json_module
+
+DOCKER_SOCKET = "/var/run/docker.sock"
+
+
+def docker_request(method: str, path: str, body: dict = None) -> dict:
+    """Effectue une requête HTTP brute vers le socket Docker"""
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(DOCKER_SOCKET)
+
+        # Construire la requête HTTP
+        if body:
+            body_str = json_module.dumps(body)
+            request = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(body_str)}\r\n\r\n{body_str}"
+        else:
+            request = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+
+        sock.sendall(request.encode())
+
+        # Lire la réponse
+        response = b""
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            response += chunk
+            # Vérifier si on a reçu la fin des données
+            if b"\r\n\r\n" in response:
+                headers, body_data = response.split(b"\r\n\r\n", 1)
+                # Chercher Content-Length ou fin de données
+                if b"Content-Length:" in headers:
+                    for line in headers.split(b"\r\n"):
+                        if line.startswith(b"Content-Length:"):
+                            content_length = int(line.split(b":")[1].strip())
+                            while len(body_data) < content_length:
+                                chunk = sock.recv(4096)
+                                if not chunk:
+                                    break
+                                body_data += chunk
+                            break
+                    break
+                elif b"Transfer-Encoding: chunked" in headers:
+                    # Gérer le chunked encoding basiquement
+                    if body_data.endswith(b"0\r\n\r\n"):
+                        break
+                else:
+                    break
+
+        sock.close()
+
+        # Parser la réponse
+        if b"\r\n\r\n" in response:
+            _, body_data = response.split(b"\r\n\r\n", 1)
+            # Gérer chunked encoding
+            if b"\r\n" in body_data and body_data[0:1].isalnum():
+                # C'est probablement du chunked, extraire les données
+                try:
+                    # Format: size\r\ndata\r\n...0\r\n\r\n
+                    parts = []
+                    remaining = body_data
+                    while remaining:
+                        if b"\r\n" not in remaining:
+                            break
+                        size_str, remaining = remaining.split(b"\r\n", 1)
+                        try:
+                            size = int(size_str, 16)
+                        except ValueError:
+                            parts.append(size_str)
+                            break
+                        if size == 0:
+                            break
+                        parts.append(remaining[:size])
+                        remaining = remaining[size+2:]  # Skip \r\n after data
+                    body_data = b"".join(parts)
+                except:
+                    pass
+            return json_module.loads(body_data.decode('utf-8', errors='ignore'))
+        return {}
+    except Exception as e:
+        print(f"❌ Erreur requête Docker: {e}")
+        return {}
+
+
+async def get_containers_status() -> list:
+    """Récupère le statut de tous les containers O-GMIT"""
+    containers_info = []
+
+    try:
+        # Récupérer la liste des containers
+        data = docker_request("GET", "/containers/json?all=true")
+
+        if isinstance(data, list):
+            for container in data:
+                name = container.get("Names", [""])[0].lstrip("/")
+                if name in OGMIT_CONTAINERS:
+                    containers_info.append({
+                        "name": name,
+                        "status": container.get("State", "unknown"),
+                        "image": container.get("Image", "unknown"),
+                        "created": container.get("Created", 0),
+                        "ports": [f"{p.get('PrivatePort')}/{p.get('Type')}" for p in container.get("Ports", [])],
+                        "stats": {}  # Stats requièrent des requêtes supplémentaires
+                    })
+    except Exception as e:
+        print(f"❌ Erreur récupération containers: {e}")
+
+    # Trier par nom
+    containers_info.sort(key=lambda x: x['name'])
+    return containers_info
+
+
+@app.get("/api/containers")
+async def get_containers():
+    """Retourne le statut de tous les containers O-GMIT"""
+    containers = await get_containers_status()
+    return {
+        "containers": containers,
+        "total": len(containers),
+        "running": len([c for c in containers if c["status"] == "running"]),
+        "timestamp": datetime.now().isoformat()
+    }
+
+
+def get_container_id(container_name: str) -> str:
+    """Récupère l'ID d'un container par son nom"""
+    data = docker_request("GET", f"/containers/json?all=true&filters={{\"name\":[\"{container_name}\"]}}")
+    if isinstance(data, list) and len(data) > 0:
+        return data[0].get("Id", "")
+    return ""
+
+
+def get_container_status(container_id: str) -> dict:
+    """Récupère le statut détaillé d'un container"""
+    data = docker_request("GET", f"/containers/{container_id}/json")
+    if isinstance(data, dict):
+        state = data.get("State", {})
+        return {
+            "status": state.get("Status", "unknown"),
+            "running": state.get("Running", False),
+            "exit_code": state.get("ExitCode", 0),
+            "error": state.get("Error", ""),
+            "started_at": state.get("StartedAt", ""),
+            "finished_at": state.get("FinishedAt", "")
+        }
+    return {"status": "unknown", "running": False}
+
+
+def get_container_logs(container_id: str, tail: int = 20) -> str:
+    """Récupère les dernières lignes de logs d'un container"""
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(DOCKER_SOCKET)
+        sock.settimeout(5)
+
+        request = f"GET /containers/{container_id}/logs?stdout=true&stderr=true&tail={tail} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        sock.sendall(request.encode())
+
+        response = b""
+        while True:
+            try:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                response += chunk
+                if len(response) > 32768:  # Limite 32KB
+                    break
+            except socket.timeout:
+                break
+
+        sock.close()
+
+        # Parser la réponse HTTP
+        if b"\r\n\r\n" in response:
+            _, body = response.split(b"\r\n\r\n", 1)
+            # Les logs Docker ont un header de 8 bytes par ligne (stream type + size)
+            # On nettoie ça pour avoir du texte lisible
+            lines = []
+            pos = 0
+            while pos < len(body):
+                if pos + 8 > len(body):
+                    break
+                # Header: 1 byte stream type, 3 bytes padding, 4 bytes size (big endian)
+                size = int.from_bytes(body[pos+4:pos+8], 'big')
+                pos += 8
+                if pos + size > len(body):
+                    size = len(body) - pos
+                line = body[pos:pos+size].decode('utf-8', errors='ignore').strip()
+                if line:
+                    lines.append(line)
+                pos += size
+            return "\n".join(lines[-tail:])
+        return ""
+    except Exception as e:
+        return f"Erreur récupération logs: {e}"
+
+
+@app.get("/api/containers/{container_name}/logs")
+async def get_logs(container_name: str, tail: int = 30):
+    """Récupère les logs d'un container"""
+    if container_name not in OGMIT_CONTAINERS:
+        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé")
+
+    container_id = get_container_id(container_name)
+    if not container_id:
+        raise HTTPException(status_code=404, detail=f"Container '{container_name}' non trouvé")
+
+    logs = get_container_logs(container_id, tail)
+    status = get_container_status(container_id)
+
+    return {
+        "container": container_name,
+        "status": status,
+        "logs": logs,
+        "timestamp": datetime.now().isoformat()
+    }
+
+
+@app.post("/api/containers/{container_name}/restart")
+async def restart_container(container_name: str):
+    """Redémarre un container"""
+    if container_name not in OGMIT_CONTAINERS:
+        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé")
+
+    try:
+        container_id = get_container_id(container_name)
+        if not container_id:
+            raise HTTPException(status_code=404, detail=f"Container '{container_name}' non trouvé")
+
+        docker_request("POST", f"/containers/{container_id}/restart?t=30")
+
+        # Attendre un peu et vérifier le statut
+        import time
+        time.sleep(2)
+        status = get_container_status(container_id)
+
+        if status["running"]:
+            return {
+                "status": "success",
+                "message": f"Container {container_name} redémarré avec succès",
+                "container_status": status,
+                "timestamp": datetime.now().isoformat()
+            }
+        else:
+            # Container pas running, récupérer les logs d'erreur
+            logs = get_container_logs(container_id, 15)
+            raise HTTPException(
+                status_code=500,
+                detail={
+                    "message": f"Container {container_name} n'a pas redémarré correctement",
+                    "exit_code": status.get("exit_code", "?"),
+                    "error": status.get("error", ""),
+                    "logs": logs
+                }
+            )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Erreur restart: {str(e)}")
+
+
+@app.post("/api/containers/{container_name}/stop")
+async def stop_container(container_name: str):
+    """Arrête un container"""
+    if container_name not in OGMIT_CONTAINERS:
+        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé")
+
+    if container_name == "ogmit-hub":
+        raise HTTPException(status_code=400, detail="Impossible d'arrêter le Hub depuis le Hub")
+
+    try:
+        container_id = get_container_id(container_name)
+        if not container_id:
+            raise HTTPException(status_code=404, detail=f"Container '{container_name}' non trouvé")
+
+        docker_request("POST", f"/containers/{container_id}/stop?t=30")
+        return {"status": "success", "message": f"Container {container_name} arrêté", "timestamp": datetime.now().isoformat()}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Erreur stop: {str(e)}")
+
+
+@app.post("/api/containers/{container_name}/start")
+async def start_container(container_name: str):
+    """Démarre un container"""
+    if container_name not in OGMIT_CONTAINERS:
+        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé")
+
+    try:
+        container_id = get_container_id(container_name)
+        if not container_id:
+            raise HTTPException(status_code=404, detail=f"Container '{container_name}' non trouvé")
+
+        docker_request("POST", f"/containers/{container_id}/start")
+
+        # Attendre un peu et vérifier le statut
+        import time
+        time.sleep(2)
+        status = get_container_status(container_id)
+
+        if status["running"]:
+            return {
+                "status": "success",
+                "message": f"Container {container_name} démarré avec succès",
+                "container_status": status,
+                "timestamp": datetime.now().isoformat()
+            }
+        else:
+            # Container pas running, récupérer les logs d'erreur
+            logs = get_container_logs(container_id, 15)
+            raise HTTPException(
+                status_code=500,
+                detail={
+                    "message": f"Container {container_name} n'a pas démarré correctement",
+                    "exit_code": status.get("exit_code", "?"),
+                    "error": status.get("error", ""),
+                    "logs": logs
+                }
+            )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Erreur start: {str(e)}")
+
+
+# ============================================================
 # INTERFACE WEB INTÉGRÉE
 # ============================================================
 
@@ -241,6 +677,7 @@ async def root():
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>O-GMIT Control Center</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚀</text></svg>" />
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -317,79 +754,89 @@ async def root():
         .alert-error { background: rgba(255, 23, 68, 0.2); border-left: 4px solid #ff1744; }
         .alert-critical { background: rgba(255, 23, 68, 0.3); border-left: 4px solid #ff1744; }
 
-        /* Briques Grid */
-        .briques-grid {
+        /* Modules Grid - 5 cards on one line */
+        .modules-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-            gap: 20px;
+            grid-template-columns: repeat(5, 1fr);
+            gap: 15px;
         }
-        .brique-card {
+        @media (max-width: 1200px) {
+            .modules-grid { grid-template-columns: repeat(3, 1fr); }
+        }
+        @media (max-width: 800px) {
+            .modules-grid { grid-template-columns: repeat(2, 1fr); }
+        }
+        @media (max-width: 500px) {
+            .modules-grid { grid-template-columns: 1fr; }
+        }
+        .module-card {
             background: rgba(255,255,255,0.05);
-            border-radius: 16px;
-            padding: 25px;
+            border-radius: 12px;
+            padding: 15px;
             border: 1px solid rgba(255,255,255,0.1);
             transition: transform 0.2s, box-shadow 0.2s;
             position: relative;
             overflow: hidden;
         }
-        .brique-card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+        .module-card:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 8px 20px rgba(0,0,0,0.3);
         }
-        .brique-card.online { border-color: #00c853; }
-        .brique-card.offline { border-color: #ff1744; opacity: 0.7; }
+        .module-card.online { border-color: #00c853; }
+        .module-card.offline { border-color: #ff1744; opacity: 0.7; }
 
-        .brique-header {
+        .module-header {
             display: flex;
             justify-content: space-between;
             align-items: flex-start;
-            margin-bottom: 15px;
+            margin-bottom: 10px;
         }
-        .brique-icon { font-size: 2.5em; }
-        .brique-status {
-            width: 12px;
-            height: 12px;
+        .module-icon { font-size: 2em; }
+        .module-status {
+            width: 10px;
+            height: 10px;
             border-radius: 50%;
             animation: pulse 2s infinite;
         }
-        .brique-status.online { background: #00c853; }
-        .brique-status.offline { background: #ff1744; animation: none; }
-        .brique-status.unknown { background: #888; animation: none; }
+        .module-status.online { background: #00c853; }
+        .module-status.offline { background: #ff1744; animation: none; }
+        .module-status.unknown { background: #888; animation: none; }
 
         @keyframes pulse {
             0%, 100% { opacity: 1; transform: scale(1); }
             50% { opacity: 0.7; transform: scale(1.1); }
         }
 
-        .brique-name { font-size: 1.3em; font-weight: 600; margin-bottom: 5px; }
-        .brique-desc { color: #888; font-size: 0.9em; margin-bottom: 20px; }
+        .module-name { font-size: 1.1em; font-weight: 600; margin-bottom: 3px; }
+        .module-desc { color: #888; font-size: 0.75em; margin-bottom: 12px; line-height: 1.3; }
 
-        .brique-stats {
+        .module-stats {
             display: flex;
-            gap: 20px;
-            margin-bottom: 20px;
-            padding: 15px;
+            gap: 12px;
+            margin-bottom: 12px;
+            padding: 10px;
             background: rgba(0,0,0,0.2);
-            border-radius: 8px;
+            border-radius: 6px;
         }
-        .brique-stat { text-align: center; }
-        .brique-stat-value { font-size: 1.5em; font-weight: 600; color: #4facfe; }
-        .brique-stat-label { font-size: 0.75em; color: #888; }
+        .module-stat { text-align: center; flex: 1; }
+        .module-stat-value { font-size: 1.1em; font-weight: 600; color: #4facfe; }
+        .module-stat-label { font-size: 0.65em; color: #888; }
 
-        .brique-btn {
+        .module-btn {
             display: block;
             width: 100%;
-            padding: 12px;
+            padding: 10px;
             background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
             color: #000;
             text-decoration: none;
             text-align: center;
-            border-radius: 8px;
+            border-radius: 6px;
             font-weight: 600;
+            font-size: 0.85em;
             transition: opacity 0.2s;
         }
-        .brique-btn:hover { opacity: 0.9; }
-        .brique-btn.disabled {
+        .module-btn:hover { opacity: 0.9; }
+        .module-btn.disabled {
             background: #444;
             color: #888;
             pointer-events: none;
@@ -419,6 +866,116 @@ async def root():
             animation: spin 1s linear infinite;
         }
         @keyframes spin { to { transform: rotate(360deg); } }
+
+        /* Section Headers */
+        .section-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin: 30px 0 20px 0;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #333;
+        }
+        .section-header h2 { font-size: 1.3em; color: #fff; }
+        .section-header .badge {
+            background: rgba(79, 172, 254, 0.2);
+            color: #4facfe;
+            padding: 4px 12px;
+            border-radius: 12px;
+            font-size: 0.85em;
+        }
+
+        /* Containers Grid */
+        .containers-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 15px;
+            margin-bottom: 30px;
+        }
+        .container-card {
+            background: rgba(255,255,255,0.03);
+            border-radius: 12px;
+            padding: 15px;
+            border: 1px solid rgba(255,255,255,0.08);
+        }
+        .container-card.running { border-left: 3px solid #00c853; }
+        .container-card.exited { border-left: 3px solid #ff1744; }
+        .container-card.paused { border-left: 3px solid #ffab00; }
+
+        .container-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+        .container-name {
+            font-weight: 600;
+            font-size: 0.95em;
+            color: #fff;
+        }
+        .container-status {
+            font-size: 0.75em;
+            padding: 2px 8px;
+            border-radius: 10px;
+            text-transform: uppercase;
+        }
+        .container-status.running { background: rgba(0, 200, 83, 0.2); color: #00c853; }
+        .container-status.exited { background: rgba(255, 23, 68, 0.2); color: #ff1744; }
+        .container-status.paused { background: rgba(255, 171, 0, 0.2); color: #ffab00; }
+
+        .container-stats {
+            display: flex;
+            gap: 15px;
+            margin: 10px 0;
+            font-size: 0.8em;
+            color: #888;
+        }
+        .container-stat { display: flex; align-items: center; gap: 5px; }
+
+        .container-actions {
+            display: flex;
+            gap: 8px;
+            margin-top: 12px;
+        }
+        .container-btn {
+            flex: 1;
+            padding: 6px 10px;
+            border: none;
+            border-radius: 6px;
+            font-size: 0.8em;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        .container-btn:hover { opacity: 0.8; }
+        .container-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+        .container-btn.restart { background: #4facfe; color: #000; }
+        .container-btn.stop { background: #ff5252; color: #fff; }
+        .container-btn.start { background: #00c853; color: #fff; }
+        .container-btn.logs { background: #666; color: #fff; }
+
+        /* Tabs */
+        .tabs {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+        .tab {
+            padding: 10px 20px;
+            background: rgba(255,255,255,0.05);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 8px;
+            color: #888;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .tab:hover { background: rgba(255,255,255,0.1); }
+        .tab.active {
+            background: rgba(79, 172, 254, 0.2);
+            border-color: #4facfe;
+            color: #4facfe;
+        }
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
     </style>
 </head>
 <body>
@@ -434,16 +991,52 @@ async def root():
 
         <section class="alerts-container" id="alerts"></section>
 
-        <section class="briques-grid" id="briques">
-            <div class="loading"><div class="spinner"></div></div>
-        </section>
+        <div class="tabs">
+            <div class="tab active" data-tab="modules">Modules</div>
+            <div class="tab" data-tab="containers">Containers Docker</div>
+        </div>
+
+        <div id="tab-modules" class="tab-content active">
+            <section class="modules-grid" id="modules">
+                <div class="loading"><div class="spinner"></div></div>
+            </section>
+        </div>
+
+        <div id="tab-containers" class="tab-content">
+            <section class="containers-grid" id="containers">
+                <div class="loading"><div class="spinner"></div></div>
+            </section>
+        </div>
 
         <footer class="footer">
-            O-GMIT Control Center v0.1.0 | Rafraîchissement automatique toutes les 10s
+            O-GMIT Control Center v0.2.0 | Rafraichissement automatique toutes les 5s
         </footer>
     </div>
 
     <script>
+        // ==========================================
+        // TABS MANAGEMENT
+        // ==========================================
+        document.querySelectorAll('.tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                // Update tab styles
+                document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+                tab.classList.add('active');
+
+                // Show corresponding content
+                document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+                document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
+
+                // Fetch containers if switching to that tab
+                if (tab.dataset.tab === 'containers') {
+                    fetchContainers();
+                }
+            });
+        });
+
+        // ==========================================
+        // BRIQUES & OVERVIEW
+        // ==========================================
         async function fetchOverview() {
             try {
                 const response = await fetch('/api/overview');
@@ -467,13 +1060,16 @@ async def root():
                 statusEl.textContent = `⚠️ ${data.alerts.length} alerte(s)`;
             } else if (onlineCount === totalCount) {
                 statusEl.className = 'status-badge status-healthy';
-                statusEl.textContent = `✓ ${onlineCount}/${totalCount} briques en ligne`;
+                statusEl.textContent = `✓ ${onlineCount}/${totalCount} modules en ligne`;
             } else {
                 statusEl.className = 'status-badge status-warning';
-                statusEl.textContent = `${onlineCount}/${totalCount} briques en ligne`;
+                statusEl.textContent = `${onlineCount}/${totalCount} modules en ligne`;
             }
 
-            // Metrics
+            // Metrics - CPU, Memory, 1 disk, Network RX, Network TX
+            const mainDisk = data.system.disks.length > 0 ? data.system.disks[0] : null;
+            const network = data.system.network || { rx_formatted: '0 B/s', tx_formatted: '0 B/s' };
+
             const metricsHtml = `
                 <div class="metric-card">
                     <h3>CPU</h3>
@@ -484,23 +1080,31 @@ async def root():
                     </div>
                 </div>
                 <div class="metric-card">
-                    <h3>MÉMOIRE</h3>
+                    <h3>MEMOIRE</h3>
                     <div class="metric-value">${data.system.memory.percent}%</div>
                     <div class="metric-bar">
                         <div class="metric-bar-fill ${getBarClass(data.system.memory.percent)}"
                              style="width: ${data.system.memory.percent}%"></div>
                     </div>
                 </div>
-                ${data.system.disks.slice(0, 3).map(disk => `
+                ${mainDisk ? `
                     <div class="metric-card">
-                        <h3>STOCKAGE ${disk.mountpoint}</h3>
-                        <div class="metric-value">${disk.percent}%</div>
+                        <h3>STOCKAGE</h3>
+                        <div class="metric-value">${mainDisk.percent}%</div>
                         <div class="metric-bar">
-                            <div class="metric-bar-fill ${getBarClass(disk.percent)}"
-                                 style="width: ${disk.percent}%"></div>
+                            <div class="metric-bar-fill ${getBarClass(mainDisk.percent)}"
+                                 style="width: ${mainDisk.percent}%"></div>
                         </div>
                     </div>
-                `).join('')}
+                ` : ''}
+                <div class="metric-card">
+                    <h3>↓ DOWNLOAD</h3>
+                    <div class="metric-value">${network.rx_formatted}</div>
+                </div>
+                <div class="metric-card">
+                    <h3>↑ UPLOAD</h3>
+                    <div class="metric-value">${network.tx_formatted}</div>
+                </div>
             `;
             document.getElementById('metrics').innerHTML = metricsHtml;
 
@@ -513,32 +1117,32 @@ async def root():
             `).join('');
             document.getElementById('alerts').innerHTML = alertsHtml;
 
-            // Briques
-            const briquesHtml = data.briques.map(brique => `
-                <div class="brique-card ${brique.status}">
-                    <div class="brique-header">
-                        <span class="brique-icon">${brique.icon}</span>
-                        <span class="brique-status ${brique.status}"></span>
+            // Modules
+            const modulesHtml = data.briques.map(mod => `
+                <div class="module-card ${mod.status}">
+                    <div class="module-header">
+                        <span class="module-icon">${mod.icon}</span>
+                        <span class="module-status ${mod.status}"></span>
                     </div>
-                    <div class="brique-name">${brique.name}</div>
-                    <div class="brique-desc">${brique.description}</div>
-                    <div class="brique-stats">
-                        <div class="brique-stat">
-                            <div class="brique-stat-value">${brique.status === 'online' ? '✓' : '✗'}</div>
-                            <div class="brique-stat-label">Statut</div>
+                    <div class="module-name">${mod.name}</div>
+                    <div class="module-desc">${mod.description}</div>
+                    <div class="module-stats">
+                        <div class="module-stat">
+                            <div class="module-stat-value">${mod.status === 'online' ? '✓' : '✗'}</div>
+                            <div class="module-stat-label">Statut</div>
                         </div>
-                        <div class="brique-stat">
-                            <div class="brique-stat-value">${brique.port}</div>
-                            <div class="brique-stat-label">Port</div>
+                        <div class="module-stat">
+                            <div class="module-stat-value">${mod.port}</div>
+                            <div class="module-stat-label">Port</div>
                         </div>
                     </div>
-                    <a href="${brique.dashboard_url}" target="_blank"
-                       class="brique-btn ${brique.status !== 'online' ? 'disabled' : ''}">
-                        Ouvrir Dashboard →
+                    <a href="${mod.ui_url}" target="_blank"
+                       class="module-btn ${mod.status !== 'online' ? 'disabled' : ''}">
+                        ${mod.ui_type === 'web' ? 'Ouvrir Agent Web' : 'Ouvrir Dashboard'} →
                     </a>
                 </div>
             `).join('');
-            document.getElementById('briques').innerHTML = briquesHtml;
+            document.getElementById('modules').innerHTML = modulesHtml;
         }
 
         function getBarClass(percent) {
@@ -547,11 +1151,155 @@ async def root():
             return 'fill-ok';
         }
 
-        // Initial fetch
-        fetchOverview();
+        // ==========================================
+        // CONTAINERS MANAGEMENT
+        // ==========================================
+        async function fetchContainers() {
+            try {
+                const response = await fetch('/api/containers');
+                const data = await response.json();
+                updateContainersUI(data);
+            } catch (error) {
+                console.error('Erreur containers:', error);
+                document.getElementById('containers').innerHTML = `
+                    <div style="text-align: center; color: #ff5252; padding: 40px;">
+                        Erreur: Docker non disponible ou non connecte
+                    </div>
+                `;
+            }
+        }
 
-        // Auto-refresh every 10 seconds
-        setInterval(fetchOverview, 10000);
+        function updateContainersUI(data) {
+            if (!data.containers || data.containers.length === 0) {
+                document.getElementById('containers').innerHTML = `
+                    <div style="text-align: center; color: #888; padding: 40px;">
+                        Aucun container O-GMIT trouve
+                    </div>
+                `;
+                return;
+            }
+
+            const containersHtml = data.containers.map(container => {
+                const isHub = container.name === 'ogmit-hub';
+                const stats = container.stats || {};
+
+                return `
+                    <div class="container-card ${container.status}">
+                        <div class="container-header">
+                            <span class="container-name">${container.name}</span>
+                            <span class="container-status ${container.status}">${container.status}</span>
+                        </div>
+                        ${container.status === 'running' && stats.cpu_percent !== undefined ? `
+                            <div class="container-stats">
+                                <div class="container-stat">
+                                    <span>CPU:</span>
+                                    <span>${stats.cpu_percent}%</span>
+                                </div>
+                                <div class="container-stat">
+                                    <span>RAM:</span>
+                                    <span>${stats.mem_usage_mb} MB (${stats.mem_percent}%)</span>
+                                </div>
+                            </div>
+                        ` : ''}
+                        <div class="container-actions">
+                            <button class="container-btn logs"
+                                    onclick="showLogs('${container.name}')">
+                                Logs
+                            </button>
+                            <button class="container-btn restart"
+                                    onclick="containerAction('${container.name}', 'restart')"
+                                    ${container.status !== 'running' ? 'disabled' : ''}>
+                                Restart
+                            </button>
+                            ${container.status === 'running' ? `
+                                <button class="container-btn stop"
+                                        onclick="containerAction('${container.name}', 'stop')"
+                                        ${isHub ? 'disabled title="Impossible depuis le Hub"' : ''}>
+                                    Stop
+                                </button>
+                            ` : `
+                                <button class="container-btn start"
+                                        onclick="containerAction('${container.name}', 'start')">
+                                    Start
+                                </button>
+                            `}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            document.getElementById('containers').innerHTML = containersHtml;
+        }
+
+        async function showLogs(name) {
+            try {
+                const response = await fetch(`/api/containers/${name}/logs?tail=50`);
+                const data = await response.json();
+
+                if (response.ok) {
+                    const statusInfo = data.status.running
+                        ? `✅ Running`
+                        : `❌ Stopped (exit code: ${data.status.exit_code})`;
+
+                    let msg = `📋 Logs de ${name}\\n`;
+                    msg += `Status: ${statusInfo}\\n`;
+                    msg += `─────────────────────────\\n`;
+                    msg += data.logs || '(aucun log disponible)';
+                    alert(msg);
+                } else {
+                    alert('Erreur: ' + (data.detail || 'Impossible de récupérer les logs'));
+                }
+            } catch (error) {
+                alert('Erreur: ' + error.message);
+            }
+        }
+
+        async function containerAction(name, action) {
+            if (!confirm(`Confirmer ${action} pour ${name} ?`)) return;
+
+            try {
+                const response = await fetch(`/api/containers/${name}/${action}`, {
+                    method: 'POST'
+                });
+                const result = await response.json();
+
+                if (response.ok) {
+                    alert('✅ ' + result.message);
+                    // Refresh after action
+                    setTimeout(() => {
+                        fetchContainers();
+                        fetchOverview();
+                    }, 1000);
+                } else {
+                    // Erreur avec détails
+                    const detail = result.detail;
+                    if (typeof detail === 'object') {
+                        let errorMsg = `❌ ${detail.message || 'Erreur'}`;
+                        if (detail.exit_code) errorMsg += `\\n\\nCode de sortie: ${detail.exit_code}`;
+                        if (detail.error) errorMsg += `\\nErreur: ${detail.error}`;
+                        if (detail.logs) errorMsg += `\\n\\n--- Logs ---\\n${detail.logs}`;
+                        alert(errorMsg);
+                    } else {
+                        alert('❌ Erreur: ' + (detail || 'Action échouée'));
+                    }
+                }
+            } catch (error) {
+                alert('❌ Erreur: ' + error.message);
+            }
+        }
+
+        // ==========================================
+        // INITIALIZATION
+        // ==========================================
+        fetchOverview();
+        setInterval(fetchOverview, 5000);
+
+        // Refresh containers if tab is active
+        setInterval(() => {
+            if (document.querySelector('.tab[data-tab="containers"]').classList.contains('active')) {
+                fetchContainers();
+            }
+        }, 15000);
     </script>
 </body>
 </html>

@@ -1,0 +1,103 @@
+# O-GMIT v12.0.0 - Configuration Réseau Centralisée
+# =================================================
+# Ce fichier est la SOURCE DE VÉRITÉ UNIQUE pour toutes les
+# configurations réseau. Modifier uniquement ce fichier lors
+# d'une migration vers un nouveau NAS.
+#
+# IMPORTANT: Après modification, redémarrer tous les containers:
+#   docker-compose restart
+
+# ============================================================
+# RÉSEAU LOCAL
+# ============================================================
+
+network:
+  # IP du NAS Synology (à modifier lors de la migration)
+  nas_ip: "192.168.1.200"
+
+  # Hostname alternatif (optionnel, pour accès via nom)
+  nas_hostname: "nas-wwp"
+
+# ============================================================
+# PORTS PAR BRIQUE
+# ============================================================
+# Convention:
+#   - API:       900X (où X = numéro de brique)
+#   - Dashboard: 850X
+#   - PWA:       80X0
+
+ports:
+  hub: 8000
+
+  backup:
+    api: 9001
+    dash: 8501
+    pwa: 8010
+
+  prep:
+    api: 9002
+    dash: 8502
+
+  notes:
+    api: 9003
+    pwa: 8030
+
+  edit:
+    api: 9004
+    dash: 8504
+
+# ============================================================
+# URLs PUBLIQUES (Reverse Proxy / Domaines)
+# ============================================================
+
+public_urls:
+  # Domaine principal
+  domain: "example.com"
+
+  # Brique 1 - Backup
+  backup:
+    api: "https://api-ingest.example.com"
+    dash: "https://dashboard.example.com"
+    pwa: "https://ingest.example.com"
+
+  # Domaines legacy (anciens, gardés pour compatibilité)
+  legacy:
+    api: "https://api-ingest.example.com"
+    dash: "https://dashboard.example.com"
+    pwa: "https://ingest.example.com"
+
+# ============================================================
+# CONTAINERS DOCKER
+# ============================================================
+
+containers:
+  hub: "ogmit-hub"
+  backup:
+    api: "ogmit-backup-api"
+    dash: "ogmit-backup-dash"
+    pwa: "ogmit-backup-pwa"
+  prep: "ogmit-prep"
+  notes: "ogmit-notes"
+  edit: "ogmit-edit"
+
+# ============================================================
+# SYNOLOGY DSM
+# ============================================================
+
+synology:
+  # Utilisateur pour les stats système (facultatif)
+  user: "remi"
+  # Port SSH personnalisé
+  ssh_port: 2222
+  # Port API DSM (pour statistiques système)
+  dsm_port: 65010
+
+# ============================================================
+# VPN (Tailscale)
+# ============================================================
+
+vpn:
+  # Adresse Tailscale du NAS (pour accès distant)
+  nas_tailscale_ip: "100.64.0.1"
+  # Hostname Tailscale
+  nas_tailscale_hostname: "nas-wwp.tail6db0a.ts.net"

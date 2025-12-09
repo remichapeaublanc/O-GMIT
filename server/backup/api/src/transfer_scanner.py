@@ -14,6 +14,8 @@ import time
 import logging
 from typing import Dict, Any, Optional
 
+import paths  # v12.1: Module de gestion des chemins
+
 logger = logging.getLogger(__name__)
 
 # Import lazy pour éviter les imports circulaires
@@ -83,17 +85,19 @@ def _scan_destination(dest_path: str) -> Dict[str, Any]:
     Scanne un dossier de destination et compte les fichiers/taille.
 
     Args:
-        dest_path: Chemin UI (ex: /nas/PROJECT/RUSHES/...)
+        dest_path: Chemin (ex: /nas/PROJECT/RUSHES/... ou /app/mnt_data/PROJECT/RUSHES/...)
 
     Returns:
         {transferred_files: int, transferred_size: int, error: str|None}
     """
-    if not dest_path or not dest_path.startswith("/nas"):
+    if not dest_path:
         return {"transferred_files": 0, "transferred_size": 0, "error": "Chemin invalide"}
 
-    # Convertir le chemin UI en chemin réel
-    rel_path = dest_path.replace("/nas", "", 1).lstrip("/")
-    real_path = os.path.join(NAS_ROOT_MOUNT_POINT, rel_path)
+    # v12.1: Utiliser paths.py pour convertir le chemin (supporte /nas/ et /app/mnt_data/)
+    real_path = paths.to_storage_path(dest_path)
+
+    if not real_path:
+        return {"transferred_files": 0, "transferred_size": 0, "error": "Chemin invalide"}
 
     if not os.path.exists(real_path):
         return {"transferred_files": 0, "transferred_size": 0, "error": "Dossier inexistant"}

@@ -1,6 +1,7 @@
 // Dialog de modification des métadonnées d'un job
 import { useState, useEffect } from 'react';
 import type { Job, ConfigLists } from '../../types/api';
+import { displayPath } from '../../types/api';
 import { fetchConfigLists, previewMetadataUpdate, executeMetadataUpdate } from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
 import { X, Save, User, Camera, Calendar, Folder, AlertCircle, CheckCircle, Plus } from 'lucide-react';
@@ -146,14 +147,14 @@ export function EditMetadataDialog({ job, onClose, onAction }: EditMetadataDialo
           </button>
         </div>
 
-        {/* Current path */}
+        {/* Current path - v12.1: displayPath() masque les préfixes techniques */}
         <div className="p-4 border-b border-ogmit-border">
           <div className="flex items-center gap-2 text-sm text-ogmit-text-muted mb-1">
             <Folder className="w-4 h-4" />
             Chemin actuel
           </div>
           <code className="text-xs bg-ogmit-bg px-2 py-1 rounded block break-all">
-            {job.final_path || job.destination_path}
+            {displayPath(job.final_path || job.destination_path)}
           </code>
         </div>
 

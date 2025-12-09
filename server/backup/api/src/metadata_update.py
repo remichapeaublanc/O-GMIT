@@ -21,6 +21,9 @@ import logging
 from typing import Dict, Any, Optional, List, Tuple
 from datetime import datetime
 
+# v12.1: Import module paths pour chemins uniformes
+import paths
+
 logger = logging.getLogger(__name__)
 
 # Chemin de montage du NAS dans le conteneur Docker
@@ -39,25 +42,24 @@ class MetadataUpdateError(Exception):
 
 def _ui_path_to_local(ui_path: str) -> str:
     """
-    Convertit un chemin UI (/nas/...) en chemin local (/app/mnt_data/...).
+    Convertit un chemin (legacy /nas/... ou nouveau /app/mnt_data/...) en chemin local.
+    v12.1: Utilise paths.to_storage_path() pour gérer tous les formats.
     """
     if not ui_path:
         return ""
-    if ui_path.startswith("/nas"):
-        rel_path = ui_path.replace("/nas", "", 1).lstrip("/")
-        return os.path.join(NAS_ROOT_MOUNT_POINT, rel_path)
-    return ui_path
+    # v12.1: Utilise le module paths qui gère tous les formats
+    return paths.to_storage_path(ui_path)
 
 
 def _local_path_to_ui(local_path: str) -> str:
     """
-    Convertit un chemin local (/app/mnt_data/...) en chemin UI (/nas/...).
+    v12.1: Retourne le chemin tel quel (plus de conversion vers /nas/).
+    Le chemin stocké est maintenant le chemin réel /app/mnt_data/...
+    L'affichage se fait côté UI avec paths.to_display_path().
     """
     if not local_path:
         return ""
-    if local_path.startswith(NAS_ROOT_MOUNT_POINT):
-        rel_path = local_path.replace(NAS_ROOT_MOUNT_POINT, "", 1).lstrip("/")
-        return f"/nas/{rel_path}"
+    # v12.1: On retourne le chemin tel quel (plus de /nas/)
     return local_path
 
 
@@ -296,9 +298,8 @@ def calculate_new_path(
     volume_name = _extract_volume_name_from_folder(current_folder_name)
 
     # Construire le nouveau chemin parent
-    # Format: /nas/PROJET/RUSHES/DATE/CADREUR/
-    new_parent_ui = f"/nas/{project_name}/RUSHES/{final_date}/{final_cadreur}"
-    new_parent_local = _ui_path_to_local(new_parent_ui)
+    # v12.1: Utilise paths.build_destination_path() (plus de /nas/)
+    new_parent_local = paths.build_destination_path(project_name, final_date, final_cadreur)
 
     # Construire le template de nom de dossier
     # Format: {volume}_{idx:02d}_{camera}_{cadreur}_{date}

@@ -1,0 +1,3 @@
+# O-GMIT Prep Worker - Dependencies
+requests>=2.31.0
+pyyaml>=6.0

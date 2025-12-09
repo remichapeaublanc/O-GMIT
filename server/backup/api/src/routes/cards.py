@@ -24,16 +24,24 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from auth import verify_token, check_permission
 from unified_logs import log as unified_log
 
-# v12.3: Système JSON supprimé - utilisation exclusive de SQLite
-# Seules les fonctions encore nécessaires sont importées
-from card_registry import (
-    cleanup_old_entries as cleanup_card_registry,
-    compute_card_signature  # Utilisé comme fallback pour générer une signature
-)
+# ============================================================
+# v12.4: MIGRATION card_registry.py → files_index.py
+# ============================================================
+# ANCIEN CODE (commenté pour rollback si nécessaire):
+# from card_registry import (
+#     cleanup_old_entries as cleanup_card_registry,
+#     compute_card_signature  # Utilisé comme fallback pour générer une signature
+# )
+#
+# ROLLBACK: Décommenter les lignes ci-dessus et commenter la ligne ci-dessous
+# ============================================================
 
 # Nouveau système SQLite v10.15 (prioritaire pour identification)
 from card_identity import identify_card, register_completed_card, CardStatus
 import files_index
+
+# v12.4: compute_card_signature migré dans files_index.py
+from files_index import compute_card_signature
 
 from state import check_duplicate_signature
 from models import (
@@ -168,20 +176,33 @@ def api_get_card_stats(token_info: Dict = Depends(verify_token)):
     }
 
 
-@router.post("/cleanup")
-def api_cleanup_card_registry(token_info: Dict = Depends(verify_token)):
-    """
-    Force le nettoyage des anciennes entrées du registre.
-    Requires: Permission can_reload_config
-    """
-    if not check_permission(token_info, "can_reload_config"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission requise: can_reload_config"
-        )
-
-    removed = cleanup_card_registry()
-    return {"status": "success", "removed_count": removed}
+# ============================================================
+# v12.4: ENDPOINT DÉSACTIVÉ - card_registry.py déprécié
+# ============================================================
+# Cet endpoint nettoyait le fichier JSON card_hashes.json qui n'est
+# plus utilisé depuis la migration vers SQLite (files_index.py).
+# Le nettoyage SQLite est automatique via files_index.cleanup_old_entries()
+#
+# ROLLBACK: Décommenter le code ci-dessous ET réactiver l'import
+# cleanup_old_entries dans la section imports en haut du fichier
+# ============================================================
+#
+# @router.post("/cleanup")
+# def api_cleanup_card_registry(token_info: Dict = Depends(verify_token)):
+#     """
+#     Force le nettoyage des anciennes entrées du registre.
+#     Requires: Permission can_reload_config
+#     """
+#     if not check_permission(token_info, "can_reload_config"):
+#         raise HTTPException(
+#             status_code=status.HTTP_403_FORBIDDEN,
+#             detail="Permission requise: can_reload_config"
+#         )
+#
+#     removed = cleanup_card_registry()
+#     return {"status": "success", "removed_count": removed}
+#
+# ============================================================
 
 
 # ============================================================

@@ -1,4 +1,27 @@
 """
+============================================================
+v12.4: MODULE DÉPRÉCIÉ - NE PLUS UTILISER
+============================================================
+
+Ce module est DÉPRÉCIÉ depuis v12.4 et remplacé par files_index.py (SQLite).
+
+RAISON DE LA DÉPRÉCIATION:
+- Le système JSON (card_hashes.json) est remplacé par SQLite (files_index.db)
+- compute_card_signature() a été migré vers files_index.py
+- cleanup_old_entries() est remplacé par files_index.cleanup_old_entries()
+
+ROLLBACK (si problèmes):
+1. Dans routes/cards.py, réactiver les imports commentés en haut du fichier
+2. Décommenter l'endpoint /api/cards/cleanup
+3. Redémarrer l'API
+
+SUPPRESSION DÉFINITIVE:
+Ce fichier sera supprimé en v13.0 après validation de la migration.
+
+============================================================
+ANCIEN CONTENU CI-DESSOUS (conservé pour référence/rollback)
+============================================================
+
 Module de gestion du registre des cartes (signatures et hash)
 O-GMIT v10.4 - Détection doublons robuste
 

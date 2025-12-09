@@ -1,7 +1,8 @@
 // Carte d'affichage d'un job - v11.2.1: Refonte boutons archivage
 import { useState, useEffect, useRef } from 'react';
 import type { Job } from '../types/api';
-import { formatBytes, formatDate, isRunningStatus, isErrorStatus, isSuccessStatus } from '../types/api';
+import { formatBytes, formatDate, isRunningStatus, isErrorStatus, isSuccessStatus, displayPath } from '../types/api';
+import { cleanAgentName } from '../utils/agent';
 import { StatusBadge } from './StatusBadge';
 import { ProgressBar } from './ProgressBar';
 import { pauseJob, resumeJob, cancelJob, archiveJob, unarchiveJob, updateJobStatus, blockDevice, unblockDevice } from '../services/api';
@@ -36,12 +37,6 @@ interface JobCardProps {
   onEditMetadata?: (job: Job) => void;
   onArchiveConfirm?: (job: Job, action: 'archive' | 'delete') => void;
   onDeleteConfirm?: (job: Job) => void;
-}
-
-// Helper pour nettoyer le nom de l'agent
-function cleanAgentName(raw: string): string {
-  if (!raw) return 'Inconnu';
-  return raw.replace(/-[a-fA-F0-9]{4,6}$/, '').trim() || 'Inconnu';
 }
 
 // Statuts d'erreur (pour confirmation archivage)
@@ -182,8 +177,9 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
       return job.project_name;
     }
     // Essayer d'extraire du destination_path
+    // v12.1: Supporte les deux formats /nas/ et /app/mnt_data/
     if (job.destination_path) {
-      const match = job.destination_path.match(/\/nas\/([^/]+)\//);
+      const match = job.destination_path.match(/(?:\/nas\/|\/app\/mnt_data\/)([^/]+)\//);
       if (match) return match[1];
     }
     return 'Projet par défaut';
@@ -601,10 +597,11 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
               </div>
 
               {/* Ligne 3: Destination | Fichiers */}
+              {/* v12.1: displayPath() masque les préfixes techniques (/app/mnt_data, /nas) */}
               <div className="flex items-baseline gap-1 min-w-0">
                 <span className="text-ogmit-text-muted flex-shrink-0">Destination:</span>
-                <span className="text-ogmit-text text-xs truncate" title={job.final_path || job.destination_path}>
-                  {job.final_path || job.destination_path}
+                <span className="text-ogmit-text text-xs truncate" title={displayPath(job.final_path || job.destination_path)}>
+                  {displayPath(job.final_path || job.destination_path)}
                 </span>
               </div>
               <div className="flex items-baseline gap-1">

@@ -1,15 +1,17 @@
 // Types pour l'API O-GMIT
 
 // =============================================================================
-// STATUTS DES JOBS (v10.19.4 - Nettoyé)
+// STATUTS DES JOBS (v12.0.1 - Mise à jour)
 // =============================================================================
-// Statuts supprimés:
+// Statuts legacy (rétrocompatibilité uniquement):
 // - RESUME_AVAILABLE, REPAIR_AVAILABLE → remplacés par flags (source_card_available)
 // - DELTA_DETECTED, DUPLICATE_DETECTED, PRESCAN_NEW → l'agent ne crée pas de statuts
 // - RETRYING → couvert par DISCONNECTED + auto-reprise
-// - TRANSFER_COMPLETE → transition directe RUNNING → VERIFYING_SERVER
 // - BLOCKED → fonctionnalité reportée
 // - DELTA → remplacé par PENDING + delta_mode flag
+//
+// v12.0.1: TRANSFER_COMPLETE réhabilité comme statut transitoire officiel
+// (entre fin transfert et début vérification)
 
 export type JobStatus =
   // États actifs
@@ -17,10 +19,11 @@ export type JobStatus =
   | 'RUNNING'           // Transfert en cours
   | 'PAUSED'            // Transfert en pause
 
-  // États transitoires (attente confirmation agent)
+  // États transitoires (attente confirmation agent ou serveur)
   | 'PAUSING'           // Pause demandée, attente confirmation
   | 'RESUMING'          // Reprise demandée, attente confirmation
   | 'CANCELLING'        // Annulation demandée, attente confirmation
+  | 'TRANSFER_COMPLETE' // Transfert terminé, en attente vérification serveur
   | 'VERIFYING_SERVER'  // Vérification en cours sur serveur
 
   // États de succès
@@ -38,7 +41,7 @@ export type JobStatus =
   | 'REVERIFY'          // Re-vérification en cours avec manifest frais
   | 'REPAIR_NEEDED'     // Fichiers spécifiques à recopier identifiés
 
-  // Statuts legacy (rétrocompatibilité API - seront supprimés côté serveur)
+  // Statuts legacy (rétrocompatibilité API uniquement)
   | 'RESUME_AVAILABLE'  // @deprecated - utiliser FAILED + source_card_available
   | 'REPAIR_AVAILABLE'  // @deprecated - utiliser CORRUPTED + source_card_available
   | 'DELTA'             // @deprecated - utiliser PENDING + delta_mode
@@ -46,7 +49,6 @@ export type JobStatus =
   | 'DUPLICATE_DETECTED'// @deprecated - ne devrait plus exister
   | 'PRESCAN_NEW'       // @deprecated - ne devrait plus exister
   | 'RETRYING'          // @deprecated - utiliser DISCONNECTED
-  | 'TRANSFER_COMPLETE' // @deprecated - transition directe
   | 'BLOCKED';          // @deprecated - fonctionnalité supprimée
 
 export interface Job {
@@ -185,6 +187,9 @@ export interface BlockedDevice {
   token_name: string;
   blocked_at: number;
   job_id?: string;
+  // v12.4: Champs additionnels depuis blocked_devices.py
+  blocked_by?: string;
+  reason?: string;
 }
 
 export interface MetadataPreview {
@@ -204,9 +209,10 @@ export interface MetadataPreview {
 /**
  * États où un transfert/vérification est en cours (animation spinner)
  * Inclut CANCELLING car on attend la confirmation de l'agent
+ * v12.0.1: Ajout TRANSFER_COMPLETE (en attente vérification serveur)
  */
 export const isRunningStatus = (status: JobStatus): boolean =>
-  ['RUNNING', 'PAUSING', 'RESUMING', 'CANCELLING', 'VERIFYING_SERVER'].includes(status);
+  ['RUNNING', 'PAUSING', 'RESUMING', 'CANCELLING', 'TRANSFER_COMPLETE', 'VERIFYING_SERVER'].includes(status);
 
 /**
  * États d'erreur nécessitant une intervention utilisateur
@@ -282,4 +288,37 @@ export const formatDate = (timestamp: number): string => {
     hour: '2-digit',
     minute: '2-digit'
   });
+};
+
+/**
+ * v12.1: Convertit un chemin de stockage en chemin d'affichage pour l'UI.
+ * Masque les préfixes techniques (/app/mnt_data, /nas) pour n'afficher
+ * que le chemin relatif au projet.
+ *
+ * Exemples:
+ *   /app/mnt_data/PROJECT/RUSHES/... -> PROJECT/RUSHES/...
+ *   /nas/PROJECT/RUSHES/...          -> PROJECT/RUSHES/...
+ *   PROJECT/RUSHES/...               -> PROJECT/RUSHES/...
+ */
+export const displayPath = (path: string | undefined | null): string => {
+  if (!path) return '-';
+
+  // Supprimer le préfixe Docker
+  if (path.startsWith('/app/mnt_data/')) {
+    return path.substring('/app/mnt_data/'.length);
+  }
+  if (path.startsWith('/app/mnt_data')) {
+    return path.substring('/app/mnt_data'.length).replace(/^\//, '');
+  }
+
+  // Supprimer l'ancien préfixe /nas (rétrocompatibilité)
+  if (path.startsWith('/nas/')) {
+    return path.substring('/nas/'.length);
+  }
+  if (path.startsWith('/nas')) {
+    return path.substring('/nas'.length).replace(/^\//, '');
+  }
+
+  // Déjà un chemin relatif
+  return path;
 };

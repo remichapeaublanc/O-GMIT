@@ -46,7 +46,8 @@ except ImportError:
 
 # v11.5.3: Timeout pour considérer un job PWA comme "fantôme"
 # Après ce délai sans heartbeat (updated_at), le job est marqué FAILED
-PWA_JOB_TIMEOUT = int(os.environ.get("PWA_JOB_TIMEOUT", "300"))  # 5 minutes par défaut
+# v12.1: Réduit de 300s à 30s pour permettre reprise rapide après fermeture onglet
+PWA_JOB_TIMEOUT = int(os.environ.get("PWA_JOB_TIMEOUT", "30"))  # 30 secondes par défaut
 
 # v11.5.4: Timeout pour nettoyer les dossiers temp orphelins (24h par défaut)
 TEMP_FOLDER_CLEANUP_TIMEOUT = int(os.environ.get("TEMP_FOLDER_CLEANUP_TIMEOUT", "86400"))  # 24h

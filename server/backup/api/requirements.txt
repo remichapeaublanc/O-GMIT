@@ -4,3 +4,4 @@ pydantic
 xxhash
 pyyaml
 psutil
+httpx

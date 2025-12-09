@@ -104,8 +104,9 @@ export function useApi(): UseApiReturn {
     try {
       const stats = await fetchSystemStats();
       setSystemStats(stats);
-    } catch {
-      // Silencieux pour les stats
+    } catch (err) {
+      // v12.4: CORRECTION D-07 - Logger les erreurs stats pour faciliter le debug
+      console.error('Erreur récupération stats système:', err);
     }
   }, []);
 

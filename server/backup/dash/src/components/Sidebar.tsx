@@ -20,6 +20,7 @@ interface SidebarProps {
   heartbeats: Record<string, number>;
   pwaSessions?: PwaSession[];
   dashboardSessions?: DashboardSession[];
+  onBlockedDevicesChange?: () => void;  // v12.4: Callback pour synchroniser blockedDeviceIds
 }
 
 const AGENT_TIMEOUT = 30; // secondes
@@ -33,6 +34,7 @@ export function Sidebar({
   heartbeats,
   pwaSessions = [],
   dashboardSessions = [],
+  onBlockedDevicesChange,
 }: SidebarProps) {
   const [isOpen, setIsOpen] = useState(false);
   const now = Date.now() / 1000;
@@ -267,7 +269,7 @@ export function Sidebar({
       </div>
 
       {/* Admin Panel (Mode debug) */}
-      <AdminPanel heartbeats={heartbeats} />
+      <AdminPanel heartbeats={heartbeats} onBlockedDevicesChange={onBlockedDevicesChange} />
 
       {/* Footer */}
       <div className="p-4 border-t border-ogmit-border">

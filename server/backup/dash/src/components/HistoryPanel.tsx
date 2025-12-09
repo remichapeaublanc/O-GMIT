@@ -3,6 +3,7 @@ import { useState, useMemo } from 'react';
 import type { Job } from '../types/api';
 import { JobCard } from './JobCard';
 import { formatBytes, isSuccessStatus, isErrorStatus } from '../types/api';
+import { cleanAgentName, isWebAgent } from '../utils/agent';
 import {
   ChevronDown,
   ChevronUp,
@@ -35,17 +36,6 @@ interface GroupStats {
   totalSize: number;
   successCount: number;
   errorCount: number;
-}
-
-// Helper pour nettoyer le nom de l'agent
-function cleanAgentName(raw: string): string {
-  if (!raw) return 'Inconnu';
-  return raw.replace(/-[a-fA-F0-9]{4,6}$/, '').trim() || 'Inconnu';
-}
-
-// Helper pour détecter si un job provient d'un agent web
-function isWebAgent(job: Job): boolean {
-  return job.source === 'Agent Web' || job.drive_mountpoint === 'Agent Web';
 }
 
 // Helper pour formater une date en français

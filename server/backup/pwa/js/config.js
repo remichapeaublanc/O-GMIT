@@ -14,9 +14,10 @@
 // ============================================================
 
 const CHUNK_SIZE = 60 * 1024 * 1024;  // 60 Mo
+// v12.1: Retry plus agressif - délai fixe 5s (pas de backoff) pour tenir dans les 30s
 const RETRY_ATTEMPTS = 5;
-const RETRY_DELAY_BASE = 5000;  // 5 secondes
-const RETRY_DELAY_MAX = 60000;  // 60 secondes max
+const RETRY_DELAY_BASE = 5000;  // 5 secondes (délai fixe, pas de backoff)
+const RETRY_DELAY_MAX = 5000;   // 5 secondes max (= pas de backoff exponentiel)
 const DUPLICATE_HISTORY_DAYS = 90;
 
 // v10.9: Constantes pour hash rapide (premier+dernier Mo)
@@ -129,6 +130,19 @@ async function initXXHash() {
     console.log('[DEBUG config.js] xxhashInstance exposé dans OGMIT:', window.OGMIT.xxhashInstance);
 
     console.log('xxhash initialise avec succes');
+}
+
+/**
+ * v12.4: CORRECTION IMP-01 - Garantit que xxhash est prêt avant utilisation
+ * Réutilise l'instance existante ou re-initialise si nécessaire.
+ * Appelée au début de chaque fonction de hash pour éviter les race conditions.
+ */
+async function ensureXXHashReady() {
+    if (xxhashInstance && typeof xxhashInstance.create64 === 'function') {
+        return; // Déjà prêt
+    }
+    console.log('[DEBUG config.js] xxhash non prêt, initialisation...');
+    await initXXHash();
 }
 
 // ============================================================
@@ -737,6 +751,7 @@ Object.assign(window.OGMIT, {
 
     // Functions
     initXXHash,
+    ensureXXHashReady,
     cleanAndSaveToken,
     clearSavedToken,
     autoDetectServer,

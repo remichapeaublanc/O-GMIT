@@ -5,6 +5,7 @@
 // - Envoie RESUME ou REVERIFY comme action, pas comme statut permanent
 import { useState } from 'react';
 import type { Job } from '../../types/api';
+import { displayPath } from '../../types/api';
 import { updateJobStatus, createJob } from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
 import { X, RefreshCw, Copy, Wrench } from 'lucide-react';
@@ -106,7 +107,7 @@ export function ResumeDialog({ job, params, onClose, onAction }: ResumeDialogPro
               </p>
               <ul className="text-sm text-ogmit-text-muted space-y-1">
                 <li><span className="text-ogmit-text-muted">Statut :</span> en attente de réparation</li>
-                <li><span className="text-ogmit-text-muted">Chemin :</span> <code className="text-xs bg-ogmit-bg px-1 rounded">{job.final_path || job.destination_path}</code></li>
+                <li><span className="text-ogmit-text-muted">Chemin :</span> <code className="text-xs bg-ogmit-bg px-1 rounded">{displayPath(job.final_path || job.destination_path)}</code></li>
               </ul>
             </div>
           ) : (
@@ -117,7 +118,7 @@ export function ResumeDialog({ job, params, onClose, onAction }: ResumeDialogPro
               <ul className="text-sm text-ogmit-text-muted space-y-1">
                 <li><span className="text-ogmit-text-muted">Statut :</span> {statusLabels[job.status] || job.status}</li>
                 <li><span className="text-ogmit-text-muted">Progression :</span> {job.progress}%</li>
-                <li><span className="text-ogmit-text-muted">Chemin :</span> <code className="text-xs bg-ogmit-bg px-1 rounded">{job.final_path || job.destination_path}</code></li>
+                <li><span className="text-ogmit-text-muted">Chemin :</span> <code className="text-xs bg-ogmit-bg px-1 rounded">{displayPath(job.final_path || job.destination_path)}</code></li>
               </ul>
             </div>
           )}

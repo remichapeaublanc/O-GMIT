@@ -22,6 +22,7 @@ import sqlite3
 import threading
 import logging
 import time
+import hashlib
 from typing import Dict, List, Set, Optional, Any, Tuple
 from datetime import datetime, timedelta
 from contextlib import contextmanager
@@ -46,6 +47,45 @@ _index_stats = {
     "last_rebuild": None,
     "rebuild_time_ms": 0
 }
+
+
+# ============================================================
+# SIGNATURE DE CARTE (v12.4 - migré depuis card_registry.py)
+# ============================================================
+# Cette fonction était dans card_registry.py et a été migrée ici
+# pour permettre la dépréciation du système JSON legacy.
+# ROLLBACK: Si problème, réactiver l'import dans routes/cards.py:
+#   from card_registry import compute_card_signature
+# ============================================================
+
+def compute_card_signature(files: List[Dict[str, Any]]) -> str:
+    """
+    Calcule une signature unique pour un ensemble de fichiers.
+
+    v12.4: Migré depuis card_registry.py pour éliminer la dépendance
+    au système JSON legacy. Algorithme identique pour compatibilité.
+
+    Args:
+        files: Liste de fichiers avec {path, size, quick_hash}
+
+    Returns:
+        Signature hexadécimale SHA256 (64 caractères)
+    """
+    # Trier les fichiers par chemin pour avoir une signature déterministe
+    sorted_files = sorted(files, key=lambda f: f.get("path", ""))
+
+    # Construire la chaîne à hasher
+    signature_parts = []
+    for f in sorted_files:
+        path = f.get("path", "")
+        size = f.get("size", 0)
+        quick_hash = f.get("quick_hash", "none")
+        signature_parts.append(f"{path}|{size}|{quick_hash}")
+
+    signature_string = "\n".join(signature_parts)
+
+    # Hash SHA256 de l'ensemble
+    return hashlib.sha256(signature_string.encode('utf-8')).hexdigest()
 
 
 # ============================================================

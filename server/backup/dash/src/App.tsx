@@ -83,12 +83,17 @@ function Dashboard({ userName, userRole, onLogout }: {
 
   const totalSpeed = useMemo(() => {
     return runningJobs.reduce((acc, job) => {
-      const speedStr = job.speed || '0';
-      const match = speedStr.match(/(\d+(?:\.\d+)?)/);
+      const speedStr = job.speed || '';
+      // v12.4: CORRECTION D-09 - Regex avec unité obligatoire
+      // Évite de parser des nombres parasites (ex: "Déconnecté (il y a 45s)" → 45)
+      // Seuls les formats "XXX Mo/s", "XXX Ko/s", "XXX Go/s" sont acceptés
+      const match = speedStr.match(/(\d+(?:[.,]\d+)?)\s*(Ko|Mo|Go)/i);
       if (match) {
-        let speed = parseFloat(match[1]);
-        if (speedStr.toLowerCase().includes('go')) speed *= 1000;
-        if (speedStr.toLowerCase().includes('ko')) speed /= 1000;
+        // Supporter virgule ou point comme séparateur décimal
+        let speed = parseFloat(match[1].replace(',', '.'));
+        const unit = match[2].toLowerCase();
+        if (unit === 'go') speed *= 1000;
+        if (unit === 'ko') speed /= 1000;
         return acc + speed;
       }
       return acc;
@@ -107,6 +112,7 @@ function Dashboard({ userName, userRole, onLogout }: {
         heartbeats={heartbeats}
         pwaSessions={pwaSessions}
         dashboardSessions={dashboardSessions}
+        onBlockedDevicesChange={loadBlockedDevices}
       />
 
       {/* Contenu principal */}

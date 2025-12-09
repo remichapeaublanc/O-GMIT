@@ -55,6 +55,9 @@ function shouldIgnoreFile(filePath) {
  * @returns {Promise<string>} - Hash hexadécimal
  */
 async function computeFileHashQuick(file, filePath) {
+    // v12.4: CORRECTION IMP-01 - S'assurer que xxhash est initialisé
+    await OGMIT.ensureXXHashReady();
+
     const { QUICK_HASH_THRESHOLD, QUICK_HASH_SAMPLE_SIZE, xxhashInstance } = OGMIT;
 
     // v12.3.2: Petits fichiers: signature virtuelle (taille + nom de fichier uniquement)
@@ -109,6 +112,9 @@ async function computeFileHashQuick(file, filePath) {
  * Utilisé par repairCorruptedFiles() pour recalculer le manifest.
  */
 async function computeQuickHashForFile(file) {
+    // v12.4: CORRECTION IMP-01 - S'assurer que xxhash est initialisé
+    await OGMIT.ensureXXHashReady();
+
     const { QUICK_HASH_SAMPLE_SIZE, QUICK_HASH_THRESHOLD, xxhashInstance } = OGMIT;
 
     // v12.3.2: Petits fichiers: signature virtuelle (taille + nom)
@@ -190,6 +196,9 @@ async function computeQuickManifest() {
  * @returns {Promise<string>} - Signature SHA256 ou xxhash fallback
  */
 async function computeCardSignature(quickManifest) {
+    // v12.4: CORRECTION IMP-01 - S'assurer que xxhash est initialisé (pour fallback HTTP)
+    await OGMIT.ensureXXHashReady();
+
     // Trier les fichiers par chemin pour signature déterministe
     const sortedFiles = quickManifest.slice().sort((a, b) => a.path.localeCompare(b.path));
     const signatureParts = sortedFiles.map(f => `${f.path}|${f.size}|${f.quick_hash}`);

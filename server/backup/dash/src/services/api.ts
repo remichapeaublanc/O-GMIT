@@ -1,5 +1,5 @@
 // Service API pour O-GMIT
-import type { ApiState, SystemStats, ConfigLists, AvailableCard, MetadataPreview } from '../types/api';
+import type { ApiState, SystemStats, ConfigLists, AvailableCard, MetadataPreview, BlockedDevice } from '../types/api';
 
 // Configuration API
 const API_BASE = '/api';
@@ -311,7 +311,8 @@ export const unblockDevice = (device_id: string): Promise<{ status: string; mess
     method: 'POST',
   });
 
-export const getBlockedDevices = (): Promise<{ status: string; blocked_devices: any[]; total_blocked: number }> =>
+// v12.4: Typage correct avec BlockedDevice[]
+export const getBlockedDevices = (): Promise<{ status: string; blocked_devices: BlockedDevice[]; total_blocked: number }> =>
   apiFetch('/admin/devices/blocked', {
     method: 'GET',
   });

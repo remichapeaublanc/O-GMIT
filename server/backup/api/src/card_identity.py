@@ -45,6 +45,30 @@ logger = logging.getLogger(__name__)
 # (évite les faux PARTIAL_MATCH causés par des fichiers système identiques entre cartes)
 MIN_MATCH_PERCENT_FOR_PARTIAL = 1.0  # 1%
 
+# v12.3.3: Liste des fichiers système à exclure du calcul de match
+# Ces fichiers sont souvent identiques entre cartes du même type de caméra
+# et causent des faux positifs PARTIAL_MATCH
+SYSTEM_FILES_TO_EXCLUDE = {
+    # Sony - Base de données et index
+    "DATABASE.BIN",
+    "MEDIAPRO.XML",
+    "STATUS.BIN",
+    # Sony - AVF_INFO (fichiers de calibration)
+    "AVIN0001.INP",
+    "AVIN0001.BNP",
+    "AVIN0001.INT",
+    # Sony - Structure
+    "INDEX.MIF",
+    "INDEX.BDM",
+    "MOVIEOBJ.BDM",
+    # Canon
+    "CANONMSC",
+    # Panasonic
+    "LASTCLIP.TXT",
+    # Blackmagic
+    "sidecar.txt",
+}
+
 
 class CardStatus(Enum):
     """Statuts possibles pour une carte."""
@@ -191,86 +215,46 @@ def identify_card(
         )
 
     # Étape 2: Chercher une carte existante par anchor
+    # v12.3.1: SIMPLIFICATION - Même anchor = même carte = EXACT_MATCH direct
+    # L'anchor_hash EST la signature de la carte. Si elle correspond, c'est un doublon.
+    # Pas besoin de vérifier les fichiers individuellement (plus rapide et plus fiable).
     known_card = get_card_by_anchor(anchor_hash)
 
     if known_card:
-        # Carte connue trouvée - comparer le contenu
-        logger.info(f"Carte connue trouvée: {known_card.get('card_id', 'unknown')}")
-
-        # Récupérer les fichiers de la carte connue
-        known_files = get_card_files(known_card["card_id"])
-        known_hashes = {
-            f"{f['quick_hash']}_{f['size']}"
-            for f in known_files
-            if f.get("quick_hash") and f["quick_hash"] != "skipped_small_file"
-        }
-
-        # Comparer avec les fichiers actuels
-        current_hashes = {
-            f"{f.get('quick_hash') or f.get('xxhash64')}_{f.get('size', 0)}"
-            for f in files
-            if (f.get('quick_hash') or f.get('xxhash64'))
-               and (f.get('quick_hash') or f.get('xxhash64')) != "skipped_small_file"
-        }
-
-        # Fichiers en commun et nouveaux
-        common_hashes = known_hashes & current_hashes
-        new_hashes = current_hashes - known_hashes
-
+        # Même anchor_hash = même carte = DOUBLON
         elapsed_ms = (time.monotonic() - start_time) * 1000
 
-        if len(new_hashes) == 0 and len(common_hashes) > 0:
-            # Scénario D ou H: Doublon exact
-            # v10.17.4: Extraire job_id du card_id (format: job_XXX_signature)
-            card_id = known_card["card_id"]
-            job_id = None
-            if card_id and card_id.startswith("job_"):
-                # card_id = "job_1234567890_abcd1234_signature" -> job_id = "job_1234567890_abcd1234"
-                parts = card_id.split("_")
-                if len(parts) >= 3:
-                    job_id = "_".join(parts[:3])  # job_timestamp_uuid
+        # Extraire job_id du card_id (format: job_XXX_signature)
+        card_id = known_card["card_id"]
+        job_id = None
+        if card_id and card_id.startswith("job_"):
+            parts = card_id.split("_")
+            if len(parts) >= 3:
+                job_id = "_".join(parts[:3])  # job_timestamp_uuid
 
-            return CardIdentityResult(
-                status=CardStatus.EXACT_MATCH,
-                card_id=card_id,
-                anchor_hash=anchor_hash,
-                previous_card={
-                    "card_id": card_id,
-                    "job_id": job_id,  # v10.17.4: Ajout du job_id pour le Dashboard
-                    "project_name": known_card.get("project_name"),
-                    "cadreur": known_card.get("cadreur"),
-                    "camera": known_card.get("camera"),
-                    "shoot_date": known_card.get("shoot_date"),
-                    "total_files": known_card.get("total_files"),
-                    "first_seen": known_card.get("first_seen"),
-                    "status": known_card.get("status")
-                },
-                total_files=len(files),
-                existing_count=len(common_hashes),
-                check_time_ms=round(elapsed_ms, 2),
-                user_message=_format_duplicate_message(known_card),
-                user_message_type="warning"
-            )
+        logger.info(f"✅ EXACT_MATCH (anchor): {card_id[:30]}... ({elapsed_ms:.1f}ms)")
 
-        elif len(new_hashes) > 0:
-            # Scénario E, F ou G: Carte modifiée, mode DELTA
-            new_files = [
-                f for f in files
-                if f"{f.get('quick_hash') or f.get('xxhash64')}_{f.get('size', 0)}" in new_hashes
-            ]
-
-            return CardIdentityResult(
-                status=CardStatus.PARTIAL_MATCH,
-                card_id=known_card["card_id"],
-                anchor_hash=anchor_hash,
-                existing_count=len(common_hashes),
-                new_count=len(new_hashes),
-                new_files=new_files,
-                total_files=len(files),
-                check_time_ms=round(elapsed_ms, 2),
-                user_message=_format_delta_message(len(common_hashes), len(new_hashes)),
-                user_message_type="info"
-            )
+        return CardIdentityResult(
+            status=CardStatus.EXACT_MATCH,
+            card_id=card_id,
+            anchor_hash=anchor_hash,
+            previous_card={
+                "card_id": card_id,
+                "job_id": job_id,
+                "project_name": known_card.get("project_name"),
+                "cadreur": known_card.get("cadreur"),
+                "camera": known_card.get("camera"),
+                "shoot_date": known_card.get("shoot_date"),
+                "total_files": known_card.get("total_files"),
+                "first_seen": known_card.get("first_seen"),
+                "status": known_card.get("status")
+            },
+            total_files=len(files),
+            existing_count=known_card.get("total_files", len(files)),
+            check_time_ms=round(elapsed_ms, 2),
+            user_message=_format_duplicate_message(known_card),
+            user_message_type="warning"
+        )
 
     # Étape 3: Carte non trouvée par anchor - vérifier les fichiers individuels
     # Cela permet de détecter les cas où l'utilisateur a modifié les premiers fichiers
@@ -282,17 +266,53 @@ def identify_card(
     total_count = len(files)
     elapsed_ms = (time.monotonic() - start_time) * 1000
 
-    # v10.15.5: Calculer le pourcentage de fichiers existants
-    # Si < 1%, ce sont probablement des fichiers système identiques par hasard (faux positif)
-    existing_percent = (existing_count / total_count * 100) if total_count > 0 else 0
+    # v12.3.3: Exclure les fichiers système du calcul de match
+    # Ces fichiers (DATABASE.BIN, MEDIAPRO.XML, etc.) sont souvent identiques entre cartes
+    # du même type de caméra et causent des faux positifs PARTIAL_MATCH
+    def _is_system_file(f: Dict) -> bool:
+        """Vérifie si un fichier est un fichier système à exclure."""
+        path = f.get("path", "") or f.get("file_path", "")
+        filename = path.split("/")[-1] if "/" in path else path
+        return filename in SYSTEM_FILES_TO_EXCLUDE
 
-    if existing_count > 0 and new_count > 0:
-        # v10.15.5: Vérifier le seuil de tolérance
+    # Compter les fichiers existants en excluant les fichiers système
+    existing_files_list = file_check.get("existing", [])
+    existing_non_system = [f for f in existing_files_list if not _is_system_file(f)]
+    existing_count_filtered = len(existing_non_system)
+
+    # Calculer le pourcentage sur les fichiers non-système uniquement
+    existing_percent = (existing_count_filtered / total_count * 100) if total_count > 0 else 0
+
+    # Log pour debug
+    if existing_count != existing_count_filtered:
+        excluded = existing_count - existing_count_filtered
+        logger.info(
+            f"📊 Exclusion fichiers système: {excluded} fichier(s) exclu(s) "
+            f"({existing_count} → {existing_count_filtered} fichiers existants)"
+        )
+
+    # v12.3.3: Cas où tous les fichiers existants sont des fichiers système
+    if existing_count > 0 and existing_count_filtered == 0 and new_count > 0:
+        logger.info(
+            f"📊 Tous les {existing_count} fichier(s) existant(s) sont des fichiers système → NEW"
+        )
+        return CardIdentityResult(
+            status=CardStatus.NEW,
+            anchor_hash=anchor_hash,
+            total_files=total_count,
+            new_count=total_count,
+            new_files=files,
+            check_time_ms=round(elapsed_ms, 2),
+            user_message=f"Nouvelle carte détectée: {total_count} fichiers à transférer",
+            user_message_type="info"
+        )
+
+    if existing_count_filtered > 0 and new_count > 0:
+        # v10.15.5: Vérifier le seuil de tolérance (sur fichiers non-système)
         if existing_percent < MIN_MATCH_PERCENT_FOR_PARTIAL:
-            # Trop peu de fichiers identiques → probablement des fichiers système (Sony, Canon, etc.)
-            # Traiter comme une nouvelle carte
+            # Trop peu de fichiers identiques → traiter comme nouvelle carte
             logger.info(
-                f"📊 Seuil non atteint: {existing_count}/{total_count} fichiers identiques "
+                f"📊 Seuil non atteint: {existing_count_filtered}/{total_count} fichiers identiques "
                 f"({existing_percent:.2f}% < {MIN_MATCH_PERCENT_FOR_PARTIAL}%) → NEW"
             )
             return CardIdentityResult(
@@ -306,9 +326,9 @@ def identify_card(
                 user_message_type="info"
             )
 
-        # Scénario E/F/G détecté via fichiers individuels
+        # PARTIAL_MATCH confirmé
         logger.info(
-            f"📊 PARTIAL_MATCH confirmé: {existing_count}/{total_count} fichiers identiques "
+            f"📊 PARTIAL_MATCH confirmé: {existing_count_filtered}/{total_count} fichiers identiques "
             f"({existing_percent:.2f}% >= {MIN_MATCH_PERCENT_FOR_PARTIAL}%)"
         )
         return CardIdentityResult(

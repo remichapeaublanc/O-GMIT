@@ -2,6 +2,7 @@
 // v10.19.3: Crée un nouveau job avec prescan_validated=true pour éviter re-vérification par l'agent
 import { useState } from 'react';
 import type { AvailableCard } from '../../types/api';
+import { displayPath } from '../../types/api';
 import { createJob } from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
 import { X, Copy } from 'lucide-react';
@@ -78,7 +79,7 @@ export function DuplicateDialog({ card, params, onClose, onAction }: DuplicateDi
                 <li>
                   <span className="text-ogmit-text-muted">Chemin :</span>{' '}
                   <code className="text-xs bg-ogmit-bg px-1 rounded break-all">
-                    {originalJob.final_path || originalJob.destination_path}
+                    {displayPath(originalJob.final_path || originalJob.destination_path)}
                   </code>
                 </li>
               </ul>

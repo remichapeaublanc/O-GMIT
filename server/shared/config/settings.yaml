@@ -37,6 +37,17 @@ cors:
     - "http://localhost:8501"
     - "http://localhost:5173"
 
+# --- Chemins de stockage ---
+# Configuration centralisée des chemins pour toutes les briques.
+# IMPORTANT: Ces chemins doivent correspondre aux volumes Docker mappés.
+paths:
+  # Chemin réel sur le NAS (pour référence/documentation)
+  nas_data_root: "/volume1/O-GMIT_Data"
+  # Chemin de montage dans les containers Docker (utilisé dans le code)
+  data_mount: "/app/mnt_data"
+  # Ancien préfixe (pour migration - NE PLUS UTILISER dans nouveau code)
+  legacy_prefix: "/nas"
+
 # --- Projet ---
 project:
   name: "O-GMIT v12.0.0 Beta - DEMO-PROJECT"
@@ -47,3 +58,32 @@ project:
 # (ex: 14 = on peut choisir une date jusqu'à 14 jours avant aujourd'hui)
 date_validation:
   max_shoot_date_days_past: 20
+
+# --- Brique 2 : Preparation ---
+prep:
+  # Dossier racine des proxies (structure miroir des originaux)
+  # Note: Chemin dans le container, mappé vers /volume1/O-GMIT_Data/Proxies sur le NAS
+  proxy_root: "/app/mnt_data/Proxies"
+
+  # Paramètres FFmpeg
+  ffmpeg:
+    hwaccel: "qsv"           # qsv, cuda, ou cpu
+    resolution: "1280x720"
+    codec: "hevc_qsv"
+    quality: 25
+    container: "mov"
+    suffix: "_Proxy"
+
+  # Priorité par défaut nouvelles tâches (0=URGENT, 1=FIFO, 2=BATCH, 3=ON_DEMAND)
+  default_priority: 1
+
+  # Batch nocturne (optionnel)
+  batch_schedule:
+    enabled: false
+    start_hour: 22
+    end_hour: 6
+
+  # API Brique 1 pour sync
+  backup_api:
+    url: "http://ogmit-backup-api:9001"
+    timeout_seconds: 10

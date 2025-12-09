@@ -17,6 +17,9 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 # Chemin de montage NAS dans le container Docker
 NAS_MOUNT_PATH = os.environ.get("NAS_MOUNT", "/app/mnt_data")
 
+# v12.1: Import module paths pour chemins uniformes
+import paths
+
 from auth import verify_token, check_permission
 from state import (
     get_job,
@@ -91,7 +94,7 @@ def _calculate_final_path(
     Le serveur calcule le chemin de destination avec incrément automatique
     si un dossier du même nom existe déjà.
 
-    Format: /nas/{project}/RUSHES/{date}/{cadreur}/{volume}_{idx}_{camera}_{cadreur}_{date}
+    Format: {DATA_MOUNT}/{project}/RUSHES/{date}/{cadreur}/{volume}_{idx}_{camera}_{cadreur}_{date}
 
     Args:
         project_name: Nom du projet
@@ -101,7 +104,7 @@ def _calculate_final_path(
         drive_mountpoint: Point de montage de la carte (ex: /Volumes/SD_Card)
 
     Returns:
-        Chemin complet au format UI (/nas/...)
+        Chemin complet au format stockage (v12.1: plus de /nas/)
     """
     # Extraire le nom du volume et le nettoyer
     raw_volume_name = os.path.basename(drive_mountpoint)
@@ -123,7 +126,8 @@ def _calculate_final_path(
         full_local_path = os.path.join(parent_local_path, folder_name)
         if not os.path.exists(full_local_path):
             # Chemin libre trouvé
-            final_path = f"/nas/{parent_rel_path}/{folder_name}"
+            # v12.1: Utilise paths.build_final_path() au lieu de /nas/
+            final_path = os.path.join(NAS_MOUNT_PATH, parent_rel_path, folder_name)
             logger.info(f"📂 final_path calculé: {final_path} (idx={idx})")
             return final_path
         idx += 1
@@ -243,7 +247,8 @@ def create_job(req: JobCreateRequest, token_info: Dict = Depends(verify_token)):
 
     # Structure canonique - dossier parent
     # v11.5.3: Utilise validated_project_name
-    dest_path = f"/nas/{validated_project_name}/RUSHES/{req.shoot_date}/{req.cadreur}"
+    # v12.1: Utilise paths.build_destination_path() au lieu de /nas/
+    dest_path = paths.build_destination_path(validated_project_name, req.shoot_date, req.cadreur)
     new_job["destination_path"] = dest_path
 
     # v10.19.7: Le serveur calcule final_path (chemin complet avec incrément)

@@ -1,0 +1,19 @@
+# O-GMIT Brique 2 - Rushes Preparation
+# Dépendances Python
+
+# API Framework
+fastapi==0.109.0
+uvicorn[standard]==0.27.0
+pydantic==2.5.3
+
+# HTTP Client (pour sync Brique 1)
+httpx==0.26.0
+
+# Configuration
+pyyaml==6.0.1
+
+# Fichiers statiques
+aiofiles==23.2.1
+
+# Watchdog pour monitoring fichiers (futur)
+watchdog==3.0.0

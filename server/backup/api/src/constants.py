@@ -94,8 +94,9 @@ AGENT_MACOS_DISCONNECTION_TIMEOUT = get_constant("timeouts", "agent_macos", {}).
     if isinstance(get_constant("timeouts", "agent_macos", {}), dict) else 20
 
 # Agent PWA - WiFi/Internet (moins stable)
-AGENT_PWA_DISCONNECTION_TIMEOUT = get_constant("timeouts", "agent_pwa", {}).get("disconnection", 45) \
-    if isinstance(get_constant("timeouts", "agent_pwa", {}), dict) else 45
+# v12.1: Réduit de 45s à 10s pour affichage "Déconnecté" plus réactif
+AGENT_PWA_DISCONNECTION_TIMEOUT = get_constant("timeouts", "agent_pwa", {}).get("disconnection", 10) \
+    if isinstance(get_constant("timeouts", "agent_pwa", {}), dict) else 10
 
 # Auto-annulation des jobs CANCELLING sans réponse
 CANCELLING_AUTO_TIMEOUT = get_constant("timeouts", "cancelling", {}).get("auto_cancel", 30) \

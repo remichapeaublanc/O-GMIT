@@ -31,8 +31,14 @@ from blocked_devices import is_device_blocked, block_device
 # v11.1.1: Import scanner pour mesurer la taille réelle transférée
 from transfer_scanner import _scan_destination
 
+# v12.1: Import vérification intégrité (même logique que agent macOS)
+from routes.jobs_verify import verify_integrity_task
+
 # v11.5.3: Import config pour validation project_name (principe "Le Serveur décide")
 from config_lists import get_client_config
+
+# v12.1: Import module paths pour chemins uniformes
+import paths
 
 logger = logging.getLogger(__name__)
 
@@ -446,9 +452,10 @@ def init_upload(
         raise
 
     # Construire le chemin de destination finale (même logique que l'agent Python)
-    # Format: /nas/{PROJECT}/RUSHES/{DATE}/{CADREUR}/{CARD_NAME}_{IDX}_{CAM}_{CADREUR}_{DATE}
+    # Format: {DATA_MOUNT}/{PROJECT}/RUSHES/{DATE}/{CADREUR}/{CARD_NAME}_{IDX}_{CAM}_{CADREUR}_{DATE}
     # v11.5.3: Utilise validated_project_name (pas la valeur client)
-    dest_base = f"/nas/{validated_project_name}/RUSHES/{shoot_date}/{cadreur}"
+    # v12.1: Utilise paths.build_destination_path() pour chemins uniformes
+    dest_base = paths.build_destination_path(validated_project_name, shoot_date, cadreur)
 
     # Générer un job_id pour tasks.json (v10.10)
     job_id = f"job_{int(time.time())}_{uuid.uuid4().hex[:8]}"
@@ -907,7 +914,8 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
         if index > 999:  # Sécurité anti-boucle infinie
             raise ValueError(f"Trop de dossiers existants pour {clean_source_name}")
 
-    final_path_ui = f"/nas/{project_name}/RUSHES/{shoot_date}/{cadreur}/{folder_name}"
+    # v12.1: Utilise paths.build_final_path() pour chemins uniformes (plus de /nas/)
+    final_path_ui = paths.build_final_path(project_name, shoot_date, cadreur, folder_name)
 
     # Déplacer les fichiers assemblés vers la destination finale
     # On doit gérer 2 cas:
@@ -937,41 +945,66 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
     # Calculer la signature (pour compatibilité doublon)
     signature = f"{upload_info['total_size']}_{xxhash.xxh64(upload_id.encode()).hexdigest()}"
 
-    # v11.1.1: Scanner le dossier final pour obtenir la taille réelle transférée
-    # C'est une mesure de sécurité pour vérifier que la taille annoncée correspond à la réalité
-    scan_result = _scan_destination(final_path_ui)
-    real_transferred_files = scan_result.get("transferred_files", total_files)
-    real_transferred_size = scan_result.get("transferred_size", upload_info.get("total_size", 0))
+    # =========================================================================
+    # v12.1: Vérification finale avec Quick Hash/Manifest (IDENTIQUE agent macOS)
+    # Utilise verify_integrity_task() de jobs_verify.py - même logique exacte
+    # =========================================================================
 
-    if scan_result.get("error"):
-        logger.warning(f"⚠️ Scan final échoué pour {job_id}: {scan_result.get('error')}")
-
-    # Mettre à jour le job existant dans tasks.json (au lieu d'en créer un nouveau)
-    # v10.19: S'assurer que completed_files = total_files à la fin
-    # v11.1.1: Ajouter transferred_size depuis scan réel du NAS
+    # Mettre à jour le job avec le chemin final avant vérification
     update_job_status(job_id, {
-        "status": "VERIFIED_OK",  # Transfert + vérification OK
+        "status": "VERIFYING_SERVER",
         "progress": 100,
-        "speed": "Terminé",
+        "speed": "Vérification...",
         "signature": signature,
         "destination_path": final_path_ui,
         "final_path": final_path_ui,
-        "verification_progress": 100,
-        "completed_files": total_files,  # v10.19: Forcer le compteur final
-        "transferred_files": real_transferred_files,  # v11.1.1: Nombre réel de fichiers sur le NAS
-        "transferred_size": real_transferred_size,  # v11.1.1: Taille réelle sur le NAS
-        "command": None  # Effacer toute commande en attente
+        "verification_progress": 0,
+        "completed_files": total_files,
+        "command": None
     })
+
+    # Construire le manifest au format attendu par verify_integrity_task
+    # Le format est identique à celui de l'agent macOS
+    files_manifest = upload_info.get("files_manifest", [])
+
+    # Ajuster les chemins du manifest pour supprimer le préfixe racine
+    # La PWA envoie des chemins comme "Untitled 1/PRIVATE/M4ROOT/CLIP/file.mp4"
+    # mais les fichiers sont déplacés sans ce préfixe (juste "PRIVATE/M4ROOT/CLIP/file.mp4")
+    # car _get_source_content_path() retourne le contenu du sous-dossier, pas le dossier lui-même
+    adjusted_files = []
+    for f in files_manifest:
+        f_copy = dict(f)
+        path = f_copy.get("path", "")
+        # Supprimer le préfixe racine si présent (ex: "Untitled 1/" -> "")
+        if path.startswith(source_folder_name + "/"):
+            f_copy["path"] = path[len(source_folder_name) + 1:]
+        adjusted_files.append(f_copy)
+
+    manifest = {
+        "source_mountpoint": "Agent Web",
+        "files": adjusted_files
+    }
+
+    logger.info(f"🔍 Lancement vérification finale PWA: {len(files_manifest)} fichiers pour job {job_id}")
+
+    # Lancer la vérification dans un thread (comme pour agent macOS)
+    # La fonction verify_integrity_task met à jour le statut du job en VERIFIED_OK ou CORRUPTED
+    verification_thread = threading.Thread(
+        target=verify_integrity_task,
+        args=(job_id, manifest),
+        daemon=True
+    )
+    verification_thread.start()
 
     # Mettre à jour l'état de l'upload
     with _uploads_lock:
         state = _load_uploads_state()
         if upload_id in state["uploads"]:
-            state["uploads"][upload_id]["status"] = "completed"
+            state["uploads"][upload_id]["status"] = "verifying"
             state["uploads"][upload_id]["final_path"] = final_path_ui
             _save_uploads_state(state)
 
-    # Préparer les données pour la réponse (pour rétro-compatibilité)
+    # Préparer les données pour la réponse
     token_name = upload_info.get("token_name", "Anonyme")
     job_data = {
         "id": job_id,
@@ -982,24 +1015,25 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
         "cadreur": cadreur,
         "camera": camera,
         "shoot_date": shoot_date,
-        "status": "VERIFIED_OK",
+        "status": "VERIFYING_SERVER",
         "progress": 100,
         "final_path": final_path_ui
     }
 
-    # Nettoyer entièrement le dossier upload temporaire (upload réussi = plus besoin)
+    # Nettoyer le dossier temporaire (les fichiers sont déjà déplacés)
     upload_temp_dir = os.path.join(UPLOADS_DIR, upload_id)
     if os.path.exists(upload_temp_dir):
         shutil.rmtree(upload_temp_dir, ignore_errors=True)
         logger.info(f"🧹 Dossier temporaire nettoyé: {upload_temp_dir}")
 
-    logger.info(f"✅ Upload complété: {upload_id} -> Job {job_id} -> {final_path_ui}")
+    logger.info(f"✅ Upload terminé, vérification en cours: {upload_id} -> Job {job_id} -> {final_path_ui}")
 
     return {
         "status": "success",
         "job_id": job_id,
         "job_data": job_data,
-        "final_path": final_path_ui
+        "final_path": final_path_ui,
+        "message": "Vérification en cours..."
     }
 
 

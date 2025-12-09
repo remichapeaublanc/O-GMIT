@@ -2,6 +2,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import type { Job, Drive, ConfigLists, AvailableCard } from '../types/api';
 import { createJob, fetchConfigWithProjects, fetchAvailableCards, addOfficialEntry } from '../services/api';
+import { cleanAgentName } from '../utils/agent';
 import { useToast } from '../contexts/ToastContext';
 import {
   Monitor,
@@ -40,13 +41,6 @@ const BUSY_STATUSES = new Set([
   'PENDING', 'RUNNING', 'PAUSED', 'CANCELLING', 'PAUSING',
   'RESUMING', 'VERIFYING_SERVER', 'DISCONNECTED'
 ]);
-
-// Helper pour formater le nom de l'agent
-function cleanAgentName(raw: string): string {
-  if (!raw) return 'Inconnu';
-  // Retirer les suffixes hash avec tiret: "-abc123" (4-6 caractères hexa en fin de nom)
-  return raw.replace(/-[a-fA-F0-9]{4,6}$/, '').trim() || 'Inconnu';
-}
 
 // v11.0.0 DATE02: Helper pour obtenir la date locale au format YYYY-MM-DD
 // Évite le problème de toISOString() qui utilise UTC et peut décaler d'un jour

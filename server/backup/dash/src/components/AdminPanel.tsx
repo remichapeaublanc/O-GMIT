@@ -10,6 +10,8 @@ import {
   unblockDevice,
 } from '../services/api';
 import { useToast } from '../contexts/ToastContext';
+import type { BlockedDevice } from '../types/api';
+import { cleanAgentName } from '../utils/agent';
 import {
   Shield,
   Trash2,
@@ -24,20 +26,17 @@ import {
 
 interface AdminPanelProps {
   heartbeats: Record<string, number>;
+  onBlockedDevicesChange?: () => void;  // v12.4: Callback pour synchroniser App.tsx
 }
 
 const AGENT_TIMEOUT_SECONDS = 30;
 
-function cleanAgentName(raw: string): string {
-  if (!raw) return 'Inconnu';
-  return raw.replace(/-[a-fA-F0-9]{4,6}$/, '').trim() || 'Inconnu';
-}
-
-export function AdminPanel({ heartbeats }: AdminPanelProps) {
+export function AdminPanel({ heartbeats, onBlockedDevicesChange }: AdminPanelProps) {
   const { showToast } = useToast();
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState<string | null>(null);
-  const [blockedDevices, setBlockedDevices] = useState<any[]>([]);
+  // v12.4: Typage correct avec BlockedDevice[]
+  const [blockedDevices, setBlockedDevices] = useState<BlockedDevice[]>([]);
 
   // Charger les devices bloqués au montage et quand le panel s'ouvre
   useEffect(() => {
@@ -112,7 +111,9 @@ export function AdminPanel({ heartbeats }: AdminPanelProps) {
     try {
       await unblockDevice(deviceId);
       showToast('Device débloqué avec succès', 'success', '🔓');
-      await loadBlockedDevices(); // Recharger la liste
+      await loadBlockedDevices(); // Recharger la liste locale
+      // v12.4: Notifier App.tsx pour synchroniser blockedDeviceIds (boutons JobCard)
+      onBlockedDevicesChange?.();
     } catch (error: any) {
       console.error(error);
       showToast(error.message || 'Erreur lors du déblocage', 'error');

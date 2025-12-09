@@ -1,0 +1,34 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* O-GMIT Custom Colors */
+:root {
+  --ogmit-bg: #0f1419;
+  --ogmit-card: #1a1f2e;
+  --ogmit-card-hover: #232938;
+  --ogmit-border: #2d3548;
+  --ogmit-text: #e7e9ea;
+  --ogmit-text-muted: #71767b;
+  --ogmit-accent: #1d9bf0;
+  --ogmit-accent-hover: #1a8cd8;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--ogmit-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ogmit-border);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ogmit-text-muted);
+}
