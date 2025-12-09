@@ -244,6 +244,42 @@
 
 ---
 
+## PRIORITE 6 - AMELIORATIONS FUTURES (Post-beta)
+
+### Blocage Agent Web [BLOC]
+
+- [ ] **[BLOC-01] Dashboard** - Rafraichissement icones blocage/deblocage
+  - Actuellement: icones ne se rafraichissent pas apres blocage/deblocage
+  - Workaround: forcer rafraichissement navigateur (F5)
+  - Solution: synchroniser etat via SSE ou polling
+
+### Tracabilite et Securite [TRAC]
+
+- [ ] **[TRAC-01] PWA** - Recuperer adresse IP de l'agent web
+  - Actuellement: seul le fingerprint navigateur est utilise
+  - Objectif: logger IP dans chaque action pour tracabilite
+  - Note: IP visible cote serveur (req.client.host)
+
+- [ ] **[TRAC-02] PWA** - Recuperer adresse MAC si possible
+  - Objectif: blocage par MAC plus robuste que fingerprint
+  - Limitation: MAC non accessible en JavaScript standard
+  - Pistes: WebRTC local, extension navigateur, ou accepter limitation
+
+- [ ] **[TRAC-03] API** - Token dans chaque action et log
+  - Actuellement: token verifie mais pas toujours logge
+  - Objectif: chaque log doit inclure token_name de l'utilisateur
+  - Inclut: agent web "invite" avec token generique
+
+### Logs Unifies [LOGS]
+
+- [ ] **[LOGS-01] API** - Fichier de logs unifie
+  - Actuellement: logs separes par container Docker
+  - Objectif: UN fichier centralise pour tous les agents/modules
+  - Format: timestamp | token_name | IP | module | action | details
+  - Implementation: logger vers fichier partage ou service de logs
+
+---
+
 ## CHECKLIST BETA
 
 ### Fonctionnel (P1) - COMPLETE
@@ -298,6 +334,10 @@
 | 2025-12-09 | v12.4 | Analyse card_registry.py: PAS code mort (utilise migrations/cleanup) |
 | 2025-12-09 | v12.4 | Migration card_registry.py: compute_card_signature → files_index.py |
 | 2025-12-09 | v12.4 | Endpoint /api/cards/cleanup commenté (files_index.cleanup_old_entries() suffit) |
+| 2025-12-09 | v12.5 | Bug cross-agent: EXACT_MATCH avec previous_card=None causait crash |
+| 2025-12-09 | v12.5 | Correction card_scanner.py: `get() or {}` pour gerer None |
+| 2025-12-09 | v12.5 | Tests manuels OK: PWA, Agent macOS, DELTA, blocage/deblocage |
+| 2025-12-09 | v12.5 | Ajout P6 ameliorations futures (blocage, tracabilite, logs unifies) |
 
 ---
 
@@ -307,16 +347,22 @@
 |----------|-------------|-------|------|-------|
 | P1 | Fonctionnel | 5 | 5 | 0 |
 | P2 | Robustesse | 10 | 10 | 0 |
-| P3 | Qualite | 8 | 7 | 1 |
+| P3 | Qualite | 8 | 8 | 0 |
 | P4 | Securite | 10 | 0 | 10 |
 | P5 | Tests | 7 | 0 | 7 |
-| **TOTAL** | | **40** | **22** | **18** |
+| P6 | Ameliorations | 4 | 0 | 4 |
+| **TOTAL** | | **44** | **23** | **21** |
 
-**Phase Beta:** P1 COMPLETE, P2 COMPLETE, P3 partiellement complete (7/8)
-**Pret pour beta testing**
-**Phase Production:** P4 obligatoire
+**v12.5 - Version stable beta testing**
+- P1 FONCTIONNEL: 100% (5/5)
+- P2 ROBUSTESSE: 100% (10/10)
+- P3 QUALITE: 100% (8/8)
+- Bug cross-agent corrige
+
+**Pret pour deploiement beta**
+**Phase Production:** P4 securite obligatoire
 
 ---
 
 *Document mis a jour le 2025-12-09*
-*Classification: [FONC] Fonctionnel / [ROBU] Robustesse / [SECU] Securite / [QUAL] Qualite*
+*Classification: [FONC] Fonctionnel / [ROBU] Robustesse / [SECU] Securite / [QUAL] Qualite / [BLOC] Blocage / [TRAC] Tracabilite / [LOGS] Logs*

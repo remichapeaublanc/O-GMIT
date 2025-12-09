@@ -864,24 +864,29 @@ class AsyncRsyncWorker:
                 self.final_path_for_ui = self._local_to_ui_path(self.destination)
                 logger.info(f"📂 Destination (calculée localement): {self.destination}")
 
-        # v10.19.7: Envoyer total_files et total_size au serveur pour persistence
-        # Le serveur a besoin de ces infos pour l'affichage même si le cache cartes est vide
-        total_files_count = len(self.manifest) if self.manifest else 0
-        await self._report_status("RUNNING",
-                                  final_path=self.final_path_for_ui,
-                                  total_files=total_files_count,
-                                  total_size=self.total_source_size)
-
-        # Préparer le mode DELTA si nécessaire
+        # Préparer le mode DELTA si nécessaire (AVANT l'envoi du statut)
         if mode == "DELTA":
             if not self._prepare_delta_files_list():
                 logger.warning("Impossible de préparer DELTA, bascule en STANDARD")
                 mode = "STANDARD"
                 self.delta_mode = False
+            else:
+                # Recalculer la taille à transférer pour l'ETA
+                self.total_source_size = sum(f.get("size", 0) for f in self.files_to_transfer)
+                logger.info(f"📦 DELTA: {len(self.files_to_transfer)} fichiers, {self.total_source_size} octets")
 
-            # Recalculer la taille à transférer pour l'ETA
-            self.total_source_size = sum(f.get("size", 0) for f in self.files_to_transfer)
-            logger.info(f"📦 DELTA: {len(self.files_to_transfer)} fichiers, {self.total_source_size} octets")
+        # v12.4: Envoyer total_files et total_size APRÈS préparation DELTA
+        # En mode DELTA, afficher uniquement les fichiers à transférer (cohérent avec PWA)
+        # En mode STANDARD, afficher tous les fichiers du manifest
+        if self.delta_mode and self.files_to_transfer:
+            total_files_count = len(self.files_to_transfer)
+        else:
+            total_files_count = len(self.manifest) if self.manifest else 0
+
+        await self._report_status("RUNNING",
+                                  final_path=self.final_path_for_ui,
+                                  total_files=total_files_count,
+                                  total_size=self.total_source_size)
 
         # Créer le répertoire destination
         try:

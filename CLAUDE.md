@@ -1,7 +1,7 @@
 # O-GMIT - Guide Claude Code
 
-**Version actuelle:** v12.2.0
-**Date de mise à jour:** 2025-12-08
+**Version actuelle:** v12.5.0
+**Date de mise à jour:** 2025-12-09
 
 ---
 
@@ -424,7 +424,8 @@ proxy:
 
 | Date | Version | Changements majeurs |
 |------|---------|---------------------|
-| 2025-12-08 | **v12.2.0** | Nomenclature complète : architecture 3 containers/brique, convention ports unifiée (API 900X, Dash 850X, PWA 80X0) |
+| 2025-12-09 | **v12.5.0** | Version stable beta : audit complet P1-P3, correction bug cross-agent DELTA, migration card_registry→files_index |
+| 2025-12-08 | v12.2.0 | Nomenclature complète : architecture 3 containers/brique, convention ports unifiée (API 900X, Dash 850X, PWA 80X0) |
 | 2025-12-08 | v12.1.0 | Ajout règles comportementales, commandes testées, vision restaurée |
 | 2025-12-06 | v12.0.0 | Architecture unifiée, nouvelle nomenclature |
 | 2025-12-05 | v11.5.4 | Fix PWA, déblocage automatique |

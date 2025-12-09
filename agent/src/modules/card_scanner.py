@@ -467,7 +467,30 @@ class CardScanner:
                     return
 
             scan_result.status = CardScanStatus.DUPLICATE
-            prev_card = identify_result.get("previous_card", {})
+            # v12.4: CORRECTION BUG CROSS-AGENT
+            # ---------------------------------
+            # Problème: L'API peut retourner previous_card=None (pas absent, mais None)
+            # dans le cas EXACT_MATCH "fichiers existent mais anchor différent"
+            # (card_identity.py lignes 367-375).
+            #
+            # Cause: dict.get("key", {}) retourne None si la clé EXISTE avec valeur None
+            # (le default {} n'est utilisé que si la clé est ABSENTE).
+            #
+            # Impact sans correction: prev_card.get("job_id") crashe avec
+            # "'NoneType' object has no attribute 'get'", l'exception est catchée
+            # et le scan retourne ERROR au lieu de DUPLICATE.
+            #
+            # Impact avec correction: Si previous_card=None, on utilise {} et les
+            # métadonnées seront None. Le Dashboard affichera "Carte déjà transférée"
+            # avec des champs vides mais l'utilisateur pourra quand même choisir
+            # "Nouvelle copie quand même".
+            #
+            # Cas nominal: Si previous_card est un dict valide, `{...} or {}` = `{...}`.
+            # Aucun changement de comportement pour les cas qui fonctionnaient.
+            #
+            # ROLLBACK: Si cette correction cause un problème inattendu, remettre:
+            # prev_card = identify_result.get("previous_card", {})
+            prev_card = identify_result.get("previous_card") or {}
             scan_result.previous_card_id = prev_card.get("job_id")
             # v10.17.4: Récupérer les métadonnées du job original
             scan_result.previous_job_project = prev_card.get("project_name")
@@ -501,7 +524,8 @@ class CardScanner:
         elif status == "RESUMABLE":
             # v10.19.5: L'agent informe seulement, il ne change pas le statut du job
             # L'API gère source_card_available sur le job FAILED/CORRUPTED existant
-            prev_card = identify_result.get("previous_card", {})
+            # v12.4: Même correction défensive que EXACT_MATCH (voir commentaire ci-dessus)
+            prev_card = identify_result.get("previous_card") or {}
             prev_job_id = prev_card.get("job_id")
             prev_job_status = prev_card.get("status", "FAILED")
 
