@@ -1,7 +1,11 @@
 """
-Logique de vérification d'intégrité - O-GMIT API v10.18.2
+Logique de vérification d'intégrité - O-GMIT API v12.3.4
+
 Tâche de fond pour vérifier les fichiers transférés
 
+v12.3.4: Fix recherche fichiers NFD (PWA) - fallback si NFC non trouvé
+v12.1: Stockage du manifest original pour traçabilité et re-vérification
+v10.18.3: Ajout notification webhook vers Brique 2 (Prep) sur VERIFIED_OK
 v10.18.2: Ajout mode REVERIFY pour réparation de fichiers corrompus
 v10.18.1: CORRECTION CRITIQUE - Ajout vérification xxhash64 (pas seulement taille)
 v10.18: Ajout logs unifiés pour événements de vérification
@@ -11,9 +15,13 @@ import os
 import logging
 import unicodedata
 import xxhash
+import threading
 
 from state import get_job, update_job_status, add_history_entry
 from unified_logs import log_job
+from prep_webhook import notify_prep_brique_sync
+import paths  # v12.1: Module de gestion des chemins
+import manifest_store  # v12.1: Stockage des manifests originaux
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +29,7 @@ logger = logging.getLogger(__name__)
 HASH_THRESHOLD_SIZE = 50 * 1024 * 1024  # 50 Mo - au-delà, hash partiel
 SAMPLE_SIZE = 1024 * 1024  # 1 Mo - taille échantillon début/fin (identique à agent)
 
-# Chemin de montage NAS
+# Chemin de montage NAS - utiliser paths.py pour la cohérence
 NAS_ROOT_MOUNT_POINT = os.environ.get("NAS_MOUNT", "/app/mnt_data")
 
 
@@ -46,9 +54,12 @@ def _compute_file_hash(file_path: str, file_size: int, relative_path: str) -> st
                     hasher.update(f.read(SAMPLE_SIZE))
             return hasher.hexdigest()
         else:
-            # Petits fichiers: signature virtuelle (taille + chemin)
+            # Petits fichiers: signature virtuelle (taille + nom de fichier uniquement)
+            # IMPORTANT: Doit correspondre EXACTEMENT à worker.py et hash.js (PWA)
+            # Le nom de fichier seul est stable entre tous les agents
             hasher = xxhash.xxh64()
-            sig_data = f"{file_size}_{relative_path}"
+            file_name = relative_path.split("/")[-1] if "/" in relative_path else relative_path
+            sig_data = f"{file_size}_{file_name}"
             hasher.update(sig_data.encode('utf-8'))
             return f"small_{hasher.hexdigest()}"
     except Exception as e:
@@ -86,14 +97,14 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
     # Priorité au chemin final
     ui_path = job.get("final_path") or job.get("destination_path", "")
 
-    if not ui_path.startswith("/nas"):
+    # v12.1: Utiliser paths.py pour convertir le chemin (supporte /nas/ et /app/mnt_data/)
+    real_path = paths.to_storage_path(ui_path)
+
+    if not real_path or real_path == ui_path and not ui_path.startswith(NAS_ROOT_MOUNT_POINT):
+        # Chemin non reconnu (ni /nas/, ni /app/mnt_data/, ni relatif)
         logger.error(f"[Job {job_id}] Chemin invalide pour vérification: {ui_path}")
         update_job_status(job_id, {"status": "FAILED", "error_message": "Chemin serveur invalide"})
         return
-
-    # Mapping /nas -> NAS_ROOT_MOUNT_POINT
-    rel_path = ui_path.replace("/nas", "", 1).lstrip("/")
-    real_path = os.path.join(NAS_ROOT_MOUNT_POINT, rel_path)
 
     logger.info(f"[Job {job_id}] Chemin physique vérifié : {real_path}")
 
@@ -103,6 +114,11 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
         return
 
     update_job_status(job_id, {"status": "VERIFYING_SERVER", "verification_progress": 0})
+
+    # v12.1: Sauvegarder le manifest original pour traçabilité et re-vérification
+    # Le source est déterminé depuis le job ou le manifest
+    source = job.get("source", manifest.get("source_mountpoint", "Unknown"))
+    manifest_store.save_manifest(job_id, manifest, source)
 
     # v11.2: Traçabilité - Démarrage vérification
     add_history_entry(
@@ -129,6 +145,14 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
         # Linux utilise NFC (composé): é = caractère unique
         f_rel_normalized = unicodedata.normalize("NFC", f_rel)
         f_full = os.path.join(real_path, f_rel_normalized)
+
+        # v12.3.4: Si fichier non trouvé en NFC, essayer le chemin original (peut être NFD)
+        # Cas PWA: les fichiers sont écrits en NFD (pas convertis par rsync), manifest aussi en NFD
+        # Cas Agent macOS: fichiers en NFC (rsync convertit), manifest en NFD → NFC fonctionne
+        if not os.path.exists(f_full):
+            f_full_original = os.path.join(real_path, f_rel)
+            if os.path.exists(f_full_original):
+                f_full = f_full_original
 
         file_valid = False
         if not os.path.exists(f_full):
@@ -199,22 +223,29 @@ def _verify_integrity_task_impl(job_id: str, manifest: dict):
         log_job("INFO", "api", f"Vérification OK: {project}/{cadreur}/{camera} ({total_files} fichiers)",
                 job_id=job_id, details={"total_files": total_files, "path": ui_path})
 
+        # v10.18.3: Notification webhook vers Brique 2 (Prep)
+        # Exécuté dans un thread pour ne pas bloquer
+        if old_job:
+            thread = threading.Thread(
+                target=notify_prep_brique_sync,
+                args=(old_job,),
+                daemon=True
+            )
+            thread.start()
+
 
 def reverify_from_nas(job_id: str):
     """
-    v10.18.2: Re-vérifie un job en scannant directement les fichiers sur le NAS.
+    v12.1: Re-vérifie un job en utilisant le manifest original stocké.
+
+    Cette fonction utilise le manifest original (stocké lors de la première
+    vérification) pour re-vérifier que tous les fichiers attendus sont présents
+    et intègres sur le NAS.
 
     Utile pour:
     - Jobs marqués CORRUPTED à tort (bug corrigé)
     - Vérification après réparation manuelle de fichiers
-    - Validation sans avoir le manifeste original
-
-    Cette fonction scanne le dossier sur le NAS et vérifie que chaque fichier:
-    - Existe et est lisible
-    - A un hash cohérent (peut être calculé sans erreur)
-
-    Comme on n'a pas le manifeste source (carte), on ne peut pas comparer
-    les hashes avec la source. On vérifie juste l'intégrité du stockage NAS.
+    - Confirmation qu'un problème a été résolu
     """
     try:
         _reverify_from_nas_impl(job_id)
@@ -230,23 +261,40 @@ def reverify_from_nas(job_id: str):
 
 
 def _reverify_from_nas_impl(job_id: str):
-    """Implémentation de la re-vérification depuis le NAS."""
-    logger.info(f"🔄 [Job {job_id}] Démarrage re-vérification depuis NAS...")
+    """Implémentation de la re-vérification avec le manifest original."""
+    logger.info(f"🔄 [Job {job_id}] Démarrage re-vérification...")
 
     job = get_job(job_id)
     if not job:
         logger.error(f"[Job {job_id}] Job introuvable pour re-vérification.")
         return
 
-    ui_path = job.get("final_path") or job.get("destination_path", "")
+    # v12.1: Récupérer le manifest original stocké
+    stored_manifest = manifest_store.get_manifest(job_id)
+    if not stored_manifest:
+        logger.error(f"[Job {job_id}] Manifest original non trouvé - impossible de re-vérifier")
+        update_job_status(job_id, {
+            "status": "FAILED",
+            "error_message": "Manifest original non trouvé"
+        })
+        return
 
-    if not ui_path.startswith("/nas"):
+    files_list = stored_manifest.get("files", [])
+    if not files_list:
+        logger.error(f"[Job {job_id}] Manifest vide - impossible de re-vérifier")
+        update_job_status(job_id, {
+            "status": "FAILED",
+            "error_message": "Manifest vide"
+        })
+        return
+
+    ui_path = job.get("final_path") or job.get("destination_path", "")
+    real_path = paths.to_storage_path(ui_path)
+
+    if not real_path or real_path == ui_path and not ui_path.startswith(NAS_ROOT_MOUNT_POINT):
         logger.error(f"[Job {job_id}] Chemin invalide pour re-vérification: {ui_path}")
         update_job_status(job_id, {"status": "FAILED", "error_message": "Chemin serveur invalide"})
         return
-
-    rel_path = ui_path.replace("/nas", "", 1).lstrip("/")
-    real_path = os.path.join(NAS_ROOT_MOUNT_POINT, rel_path)
 
     if not os.path.exists(real_path):
         logger.error(f"[Job {job_id}] Dossier introuvable sur le NAS: {real_path}")
@@ -255,48 +303,52 @@ def _reverify_from_nas_impl(job_id: str):
 
     update_job_status(job_id, {"status": "VERIFYING_SERVER", "verification_progress": 0, "error_message": ""})
 
-    # Scanner tous les fichiers dans le dossier
-    all_files = []
-    for root, dirs, files in os.walk(real_path):
-        # Exclure les dossiers système
-        dirs[:] = [d for d in dirs if d not in {".Spotlight-V100", ".fseventsd", ".Trashes", "System Volume Information"}]
-        for fname in files:
-            # Exclure les fichiers système
-            if fname in {".DS_Store", ".localized", "Thumbs.db", "desktop.ini"}:
-                continue
-            if fname.startswith(".") or fname.startswith("._"):
-                continue
-            full_path = os.path.join(root, fname)
-            rel = os.path.relpath(full_path, real_path)
-            all_files.append((full_path, rel))
-
-    total_files = len(all_files)
-    if total_files == 0:
-        logger.error(f"[Job {job_id}] Aucun fichier trouvé dans {real_path}")
-        update_job_status(job_id, {"status": "FAILED", "error_message": "Dossier vide sur le NAS"})
-        return
-
-    logger.info(f"[Job {job_id}] Re-vérification de {total_files} fichiers...")
+    total_files = len(files_list)
+    logger.info(f"[Job {job_id}] Re-vérification de {total_files} fichiers depuis manifest original...")
 
     errors = []
     verified_count = 0
-    valid_files_count = 0  # v10.19: Compter les fichiers réellement valides
+    valid_files_count = 0
+    valid_files_size = 0
 
-    for full_path, rel_path in all_files:
+    # v12.1: Vérifier chaque fichier du manifest original (même logique que verify_integrity_task)
+    for f in files_list:
+        f_rel = f.get("path")
+        expected_hash = f.get("xxhash64")
+        expected_size = f.get("size", 0)
+
+        # Normaliser en NFC pour compatibilité macOS (NFD) -> Linux (NFC)
+        f_rel_normalized = unicodedata.normalize("NFC", f_rel)
+        f_full = os.path.join(real_path, f_rel_normalized)
+
+        # v12.3.4: Si fichier non trouvé en NFC, essayer le chemin original (peut être NFD)
+        if not os.path.exists(f_full):
+            f_full_original = os.path.join(real_path, f_rel)
+            if os.path.exists(f_full_original):
+                f_full = f_full_original
+
         file_valid = False
-        try:
-            file_size = os.path.getsize(full_path)
-            # Calculer le hash pour vérifier que le fichier est lisible
-            computed_hash = _compute_file_hash(full_path, file_size, rel_path)
-            if computed_hash == "ERROR":
-                errors.append(f"Illisible: {rel_path}")
+        if not os.path.exists(f_full):
+            errors.append(f"Manquant: {f_rel}")
+        else:
+            actual_size = os.path.getsize(f_full)
+            if actual_size != expected_size:
+                errors.append(f"Taille incorrecte: {f_rel} (attendu {expected_size}, reçu {actual_size})")
+            elif expected_hash:
+                # Vérifier le hash (utiliser f_rel original pour le calcul)
+                actual_hash = _compute_file_hash(f_full, actual_size, f_rel)
+                if actual_hash != expected_hash:
+                    errors.append(f"Hash incorrect: {f_rel}")
+                    logger.warning(f"[Job {job_id}] Hash mismatch: {f_rel}")
+                else:
+                    file_valid = True
             else:
+                # Pas de hash attendu mais taille OK = fichier valide
                 file_valid = True
-        except Exception as e:
-            errors.append(f"Erreur: {rel_path} ({str(e)[:50]})")
 
         if file_valid:
             valid_files_count += 1
+            valid_files_size += expected_size
 
         verified_count += 1
         if verified_count % 10 == 0:
@@ -305,12 +357,13 @@ def _reverify_from_nas_impl(job_id: str):
 
     if errors:
         logger.error(f"[Job {job_id}] Re-vérification échouée: {errors}")
-        # v10.19: Stocker aussi total_files pour référence et valid_files_count
         update_job_status(job_id, {
             "status": "CORRUPTED",
-            "error_message": f"{len(errors)} fichiers illisibles",
-            "total_files": total_files,
-            "completed_files": valid_files_count
+            "error_message": f"{len(errors)} erreurs d'intégrité",
+            "verification_progress": 100,
+            "completed_files": valid_files_count,
+            "transferred_files": valid_files_count,
+            "transferred_size": valid_files_size
         })
         log_job("ERROR", "api", f"Re-vérification échouée: {len(errors)} erreurs",
                 job_id=job_id, details={"errors": errors[:5]})
@@ -320,11 +373,22 @@ def _reverify_from_nas_impl(job_id: str):
             "status": "VERIFIED_OK",
             "verification_progress": 100,
             "error_message": "",
-            "total_files": total_files,  # v10.19: Mettre à jour total_files depuis scan NAS
-            "completed_files": valid_files_count  # v10.19: Nombre réel de fichiers valides
+            "completed_files": valid_files_count,
+            "transferred_files": valid_files_count,
+            "transferred_size": valid_files_size
         })
         log_job("INFO", "api", f"Re-vérification OK: {total_files} fichiers valides",
                 job_id=job_id, details={"total_files": total_files, "path": ui_path})
+
+        # v10.18.3: Notification webhook vers Brique 2 (Prep)
+        refreshed_job = get_job(job_id)
+        if refreshed_job:
+            thread = threading.Thread(
+                target=notify_prep_brique_sync,
+                args=(refreshed_job,),
+                daemon=True
+            )
+            thread.start()
 
 
 def reverify_with_manifest_task(job_id: str, manifest: dict):
@@ -366,13 +430,13 @@ def _reverify_with_manifest_impl(job_id: str, manifest: dict):
 
     ui_path = job.get("final_path") or job.get("destination_path", "")
 
-    if not ui_path.startswith("/nas"):
+    # v12.1: Utiliser paths.py pour convertir le chemin
+    real_path = paths.to_storage_path(ui_path)
+
+    if not real_path or real_path == ui_path and not ui_path.startswith(NAS_ROOT_MOUNT_POINT):
         logger.error(f"[Job {job_id}] Chemin invalide pour REVERIFY: {ui_path}")
         update_job_status(job_id, {"status": "FAILED", "error_message": "Chemin serveur invalide"})
         return
-
-    rel_path = ui_path.replace("/nas", "", 1).lstrip("/")
-    real_path = os.path.join(NAS_ROOT_MOUNT_POINT, rel_path)
 
     if not os.path.exists(real_path):
         logger.error(f"[Job {job_id}] Dossier introuvable sur le NAS: {real_path}")
@@ -403,6 +467,12 @@ def _reverify_with_manifest_impl(job_id: str, manifest: dict):
         # Normaliser en NFC pour Linux
         f_rel_normalized = unicodedata.normalize("NFC", f_rel)
         f_full = os.path.join(real_path, f_rel_normalized)
+
+        # v12.3.4: Si fichier non trouvé en NFC, essayer le chemin original (peut être NFD)
+        if not os.path.exists(f_full):
+            f_full_original = os.path.join(real_path, f_rel)
+            if os.path.exists(f_full_original):
+                f_full = f_full_original
 
         error_type = None
 
@@ -457,3 +527,13 @@ def _reverify_with_manifest_impl(job_id: str, manifest: dict):
         })
         log_job("INFO", "api", f"REVERIFY OK: {total_files} fichiers valides (faux négatif corrigé)",
                 job_id=job_id, details={"total_files": total_files})
+
+        # v10.18.3: Notification webhook vers Brique 2 (Prep)
+        refreshed_job = get_job(job_id)
+        if refreshed_job:
+            thread = threading.Thread(
+                target=notify_prep_brique_sync,
+                args=(refreshed_job,),
+                daemon=True
+            )
+            thread.start()

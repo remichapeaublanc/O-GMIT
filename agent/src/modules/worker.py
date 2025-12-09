@@ -382,15 +382,14 @@ class AsyncRsyncWorker:
                             q_hash = hasher.hexdigest()
                             method = "quick_v1"
                         else:
-                            # Petits fichiers: signature virtuelle sans lecture disque
-                            # v10.15.2: Basée sur taille + chemin SEULEMENT (pas mtime)
-                            # Le mtime peut changer quand on ajoute des fichiers sur la carte,
-                            # ce qui casserait l'identification de la carte
+                            # Petits fichiers: signature virtuelle (taille + nom de fichier)
+                            # v12.3.2: Harmonisé avec PWA et serveur - nom de fichier uniquement
+                            # Le chemin relatif varie entre agents, le nom est stable
                             hasher = xxhash.xxh64()
-                            sig_data = f"{f_size}_{relative_path}"
+                            sig_data = f"{f_size}_{file_name}"
                             hasher.update(sig_data.encode('utf-8'))
                             q_hash = f"small_{hasher.hexdigest()}"
-                            method = "virtual_sig_v2"
+                            method = "virtual_sig_v3"
 
                         manifest.append({
                             "path": relative_path,

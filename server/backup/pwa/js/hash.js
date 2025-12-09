@@ -57,13 +57,17 @@ function shouldIgnoreFile(filePath) {
 async function computeFileHashQuick(file, filePath) {
     const { QUICK_HASH_THRESHOLD, QUICK_HASH_SAMPLE_SIZE, xxhashInstance } = OGMIT;
 
-    // Petits fichiers: signature virtuelle (taille + chemin)
-    // Identique à macOS card_scanner.py virtual_sig_v2
+    // v12.3.2: Petits fichiers: signature virtuelle (taille + nom de fichier uniquement)
+    // Le chemin complet est trop variable entre agents (PWA inclut le dossier racine,
+    // l'agent macOS non). Le nom de fichier seul est plus stable et suffisant
+    // car le seuil de 1% protège contre les faux positifs système.
     if (file.size < QUICK_HASH_THRESHOLD) {
         const hasher = xxhashInstance.create64();
-        const sigData = `${file.size}_${filePath}`;
+        const fileName = filePath.split('/').pop();  // Extraire uniquement le nom
+        const sigData = `${file.size}_${fileName}`;
         hasher.update(new TextEncoder().encode(sigData));
-        return `small_${hasher.digest().toString(16)}`;
+        // v12.3.4: padStart(16, '0') pour préserver les zéros de tête (compatibilité Python hexdigest)
+        return `small_${hasher.digest().toString(16).padStart(16, '0')}`;
     }
 
     // Vérifier que xxhash est initialisé
@@ -91,7 +95,8 @@ async function computeFileHashQuick(file, filePath) {
         if (!digest) {
             throw new Error('Hash digest retourne null');
         }
-        return digest.toString(16);
+        // v12.3.4: padStart(16, '0') pour préserver les zéros de tête (compatibilité Python hexdigest)
+        return digest.toString(16).padStart(16, '0');
 
     } catch (error) {
         console.error(`Erreur hash rapide ${file.name}:`, error);
@@ -106,9 +111,15 @@ async function computeFileHashQuick(file, filePath) {
 async function computeQuickHashForFile(file) {
     const { QUICK_HASH_SAMPLE_SIZE, QUICK_HASH_THRESHOLD, xxhashInstance } = OGMIT;
 
-    // Petits fichiers: hash spécial
+    // v12.3.2: Petits fichiers: signature virtuelle (taille + nom)
+    // Harmonisé avec computeFileHashQuick() et l'agent macOS
     if (file.size < QUICK_HASH_THRESHOLD) {
-        return `small_${file.size}`;
+        const hasher = xxhashInstance.create64();
+        const fileName = file.name;  // File.name = nom du fichier uniquement
+        const sigData = `${file.size}_${fileName}`;
+        hasher.update(new TextEncoder().encode(sigData));
+        // v12.3.4: padStart(16, '0') pour préserver les zéros de tête
+        return `small_${hasher.digest().toString(16).padStart(16, '0')}`;
     }
 
     const hasher = xxhashInstance.create64();
@@ -123,7 +134,8 @@ async function computeQuickHashForFile(file) {
     const lastData = new Uint8Array(await lastChunk.arrayBuffer());
     hasher.update(lastData);
 
-    return hasher.digest().toString(16);
+    // v12.3.4: padStart(16, '0') pour préserver les zéros de tête
+    return hasher.digest().toString(16).padStart(16, '0');
 }
 
 // ============================================================
@@ -203,7 +215,8 @@ async function computeCardSignature(quickManifest) {
     }
     const hasher = xxhashInstance.create64();
     hasher.update(new TextEncoder().encode(signatureString));
-    return hasher.digest().toString(16);
+    // v12.3.4: padStart(16, '0') pour préserver les zéros de tête
+    return hasher.digest().toString(16).padStart(16, '0');
 }
 
 // ============================================================

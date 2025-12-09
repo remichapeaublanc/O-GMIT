@@ -395,12 +395,16 @@ class CardScanner:
                             q_hash = hasher.hexdigest()
                             method = "quick_v1"
                         else:
-                            # Petits fichiers: signature virtuelle (taille + chemin)
+                            # v12.3.2: Petits fichiers: signature virtuelle (taille + nom uniquement)
+                            # Le chemin complet est trop variable entre agents (PWA inclut le dossier
+                            # racine sélectionné, l'agent macOS utilise le chemin relatif au mountpoint).
+                            # Le nom de fichier seul est plus stable et suffisant car le seuil de 1%
+                            # protège contre les faux positifs système.
                             hasher = xxhash.xxh64()
-                            sig_data = f"{f_size}_{relative_path}"
+                            sig_data = f"{f_size}_{file_name}"  # file_name au lieu de relative_path
                             hasher.update(sig_data.encode('utf-8'))
                             q_hash = f"small_{hasher.hexdigest()}"
-                            method = "virtual_sig_v2"
+                            method = "virtual_sig_v3"
 
                         manifest.append({
                             "path": relative_path,
