@@ -193,10 +193,21 @@ class AsyncRsyncWorker:
         # v10.18: Offset pour reprise - taille des fichiers déjà copiés
         self.bytes_already_copied = 0
 
+        # v12.1: Conversion des chemins serveur vers chemin relatif
+        # L'API peut envoyer /nas/... (legacy) ou /app/mnt_data/... (nouveau)
         server_path_raw = job["destination_path"]
-        if server_path_raw.startswith("/nas"):
+        if server_path_raw.startswith("/app/mnt_data/"):
+            # Nouveau format Docker: /app/mnt_data/PROJECT/RUSHES/...
+            self.rel_root_path = server_path_raw[len("/app/mnt_data/"):]
+        elif server_path_raw.startswith("/app/mnt_data"):
+            self.rel_root_path = server_path_raw[len("/app/mnt_data"):].lstrip("/")
+        elif server_path_raw.startswith("/nas/"):
+            # Legacy format: /nas/PROJECT/RUSHES/...
+            self.rel_root_path = server_path_raw[5:]
+        elif server_path_raw.startswith("/nas"):
             self.rel_root_path = server_path_raw[4:].lstrip("/")
         else:
+            # Chemin relatif déjà
             self.rel_root_path = server_path_raw.lstrip("/")
 
         raw_volume_name = os.path.basename(self.source)
@@ -220,15 +231,30 @@ class AsyncRsyncWorker:
             idx += 1
 
     def _local_to_ui_path(self, local_path):
+        """v12.1: Convertit chemin local vers format serveur (/app/mnt_data/...)"""
         if local_path.startswith(NAS_LOCAL_MOUNT):
             rel = os.path.relpath(local_path, NAS_LOCAL_MOUNT)
-            return f"/nas/{rel}"
+            # v12.1: Utiliser le nouveau format /app/mnt_data/ au lieu de /nas/
+            return f"/app/mnt_data/{rel}"
         return local_path
 
     def _ui_to_local_path(self, ui_path):
+        """v12.1: Convertit chemin serveur vers chemin local macOS"""
         # SEC-01: Protection contre path traversal
-        if ui_path.startswith("/nas"):
+        rel = None
+
+        # v12.1: Nouveau format /app/mnt_data/...
+        if ui_path.startswith("/app/mnt_data/"):
+            rel = ui_path[len("/app/mnt_data/"):]
+        elif ui_path.startswith("/app/mnt_data"):
+            rel = ui_path[len("/app/mnt_data"):].lstrip("/")
+        # Legacy format /nas/...
+        elif ui_path.startswith("/nas/"):
             rel = ui_path[5:]
+        elif ui_path.startswith("/nas"):
+            rel = ui_path[4:].lstrip("/")
+
+        if rel is not None:
             # Normaliser et vérifier que le chemin ne sort pas du NAS
             full_path = os.path.normpath(os.path.join(NAS_LOCAL_MOUNT, rel))
             if not full_path.startswith(os.path.normpath(NAS_LOCAL_MOUNT)):
@@ -687,13 +713,11 @@ class AsyncRsyncWorker:
             if prev_path:
                 logger.info(f"🔧 Démarrage direct en mode RESUME: {prev_path} ({prev_progress}%)")
                 mode = "RESUME"
-                # Convertir le path UI en path local si nécessaire
-                if prev_path.startswith("/nas/"):
-                    self.destination = self._ui_to_local_path(prev_path)
-                    self.final_path_for_ui = prev_path
-                else:
-                    self.destination = prev_path
-                    self.final_path_for_ui = self._local_to_ui_path(prev_path)
+                # v12.1: Convertir le chemin serveur en chemin local macOS
+                # Le serveur peut envoyer /nas/... (legacy) ou /app/mnt_data/... (nouveau)
+                self.destination = self._ui_to_local_path(prev_path)
+                self.final_path_for_ui = self._local_to_ui_path(self.destination)
+                logger.debug(f"📂 Chemin converti: {prev_path} -> {self.destination}")
 
                 # v10.18: Calculer la taille totale de la source pour avoir une progression correcte
                 self._compute_card_signature()  # Calcule total_source_size
@@ -828,14 +852,11 @@ class AsyncRsyncWorker:
             # Utiliser le final_path fourni par le serveur
             server_final_path = self.job.get("final_path")
             if server_final_path:
-                # Convertir le path UI en path local
-                if server_final_path.startswith("/nas/"):
-                    self.destination = self._ui_to_local_path(server_final_path)
-                    self.final_path_for_ui = server_final_path
-                else:
-                    self.destination = server_final_path
-                    self.final_path_for_ui = self._local_to_ui_path(server_final_path)
-                logger.info(f"📂 Destination (fournie par serveur): {self.destination}")
+                # v12.1: Convertir le chemin serveur en chemin local macOS
+                # Le serveur peut envoyer /nas/... (legacy) ou /app/mnt_data/... (nouveau)
+                self.destination = self._ui_to_local_path(server_final_path)
+                self.final_path_for_ui = self._local_to_ui_path(self.destination)
+                logger.info(f"📂 Destination (fournie par serveur): {server_final_path} -> {self.destination}")
             else:
                 # Fallback pour compatibilité avec anciens jobs sans final_path
                 # Ce cas ne devrait plus arriver après v10.19.7

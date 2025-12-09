@@ -832,8 +832,9 @@ def find_failed_job_for_card(signature: str = None, anchor_hash: str = None) -> 
     # v10.19.6: Statuts d'erreur uniquement (RESUME_AVAILABLE/REPAIR_AVAILABLE n'existent plus)
     # Les jobs FAILED restent FAILED, les jobs CORRUPTED restent CORRUPTED
     # Le flag source_card_available indique si la carte est disponible pour reprise/réparation
-    # v11.5.4: Ajouter RUNNING pour les jobs PWA orphelins (onglet fermé pendant transfert)
-    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "RUNNING", "DISCONNECTED"}
+    # v12.1: RUNNING retiré car causait des faux positifs (détection RESUMABLE sur jobs actifs)
+    # Les jobs PWA orphelins passent en DISCONNECTED via le timeout de heartbeat
+    FAILED_STATUSES = {"FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED", "DISCONNECTED"}
 
     logger.info(f"🔍 find_failed_job_for_card: signature={signature}, anchor_hash={anchor_hash}")
 
