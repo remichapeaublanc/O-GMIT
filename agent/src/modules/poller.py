@@ -108,8 +108,12 @@ async def poll_server(agent_id: str, available_drives: list):
                         await worker.eject_source_secured(silent=True)
 
                 elif server_status in ["EJECTED", "FAILED_EJECT", "CANCELLED", "FAILED", "CORRUPTED", "VERIFIED_OK"]:
+                    # v12.4: CORRECTION A-09 - Cleanup forcé des workers zombies
+                    # Un worker avec proc=None et stop_waiting_event non set est "zombie"
+                    # Il attend indéfiniment sans rien faire -> le forcer à terminer
                     if worker.proc is None and not worker.stop_waiting_event.is_set():
-                        pass
+                        logger.warning(f"⚠️ Worker zombie détecté pour {job_id} (status={server_status}), cleanup forcé")
+                        worker.stop_waiting_event.set()
 
                     if worker.stop_waiting_event.is_set():
                         logger.info(f"Nettoyage du worker {job_id} (Cycle terminé).")

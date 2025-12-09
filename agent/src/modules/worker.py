@@ -1006,7 +1006,16 @@ class AsyncRsyncWorker:
                     None, lambda: send_verification_request(self.job_id, mhl_data)
                 )
             except Exception as e:
-                logger.error(f"Erreur envoi MHL: {e}")
+                # v12.4: CORRECTION A-04 - Ne pas ignorer l'échec d'envoi MHL
+                # Sans vérification, les fichiers corrompus ne seront pas détectés
+                logger.error(f"❌ Erreur envoi MHL: {e}")
+                await self._report_status("FAILED", error=f"Échec vérification: {e}")
+                return
+        else:
+            # v12.4: Pas de MHL = pas de vérification possible
+            logger.warning("⚠️ Pas de fichier MHL - vérification impossible")
+            await self._report_status("FAILED", error="Fichier MHL manquant - vérification impossible")
+            return
 
         # Étape 9: Enregistrer la carte dans l'index (v10.15)
         try:
