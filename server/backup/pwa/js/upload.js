@@ -129,6 +129,9 @@ async function startUpload() {
 
         uploadState.quickManifest = quickManifest;
         uploadState.cardSignature = cardSignature;
+        // v12.3: Conserver le manifest COMPLET pour l'enregistrement (fix bug DELTA)
+        // En mode DELTA, quickManifest sera filtré, mais fullManifest reste intact
+        uploadState.fullManifest = [...quickManifest];
 
         console.log(`Signature carte: ${cardSignature.substring(0, 16)}... (${quickManifest.length} fichiers)`);
 
@@ -637,7 +640,11 @@ async function completeUpload(filesManifest) {
     recordUpload(filesManifest, config.projectName, config.cadreur, config.camera, config.shootDate);
 
     // Enregistrer la carte dans l'index serveur
-    if (uploadState.quickManifest && uploadState.quickManifest.length > 0) {
+    // v12.3: Utiliser fullManifest (manifest COMPLET) au lieu de quickManifest
+    // qui peut être filtré en mode DELTA. Cela garantit que l'anchor_hash
+    // sera calculé correctement côté serveur pour les futures détections.
+    const manifestForRegistration = uploadState.fullManifest || uploadState.quickManifest;
+    if (manifestForRegistration && manifestForRegistration.length > 0) {
         try {
             const cardId = `${data.job_id || uploadState.uploadId}_${uploadState.cardSignature?.substring(0, 16) || Date.now()}`;
 
@@ -649,7 +656,7 @@ async function completeUpload(filesManifest) {
                 },
                 body: JSON.stringify({
                     card_id: cardId,
-                    files: uploadState.quickManifest.map(qm => ({
+                    files: manifestForRegistration.map(qm => ({
                         path: qm.path,
                         size: qm.size,
                         quick_hash: qm.quick_hash
@@ -664,7 +671,7 @@ async function completeUpload(filesManifest) {
 
             if (registerResponse.ok) {
                 const regData = await registerResponse.json();
-                console.log(`✅ Carte indexée: ${regData.files_indexed || uploadState.quickManifest.length} fichiers`);
+                console.log(`✅ Carte indexée: ${regData.files_indexed || manifestForRegistration.length} fichiers (manifest complet)`);
             }
         } catch (regError) {
             console.warn('Erreur indexation carte (non bloquant):', regError);
@@ -898,6 +905,7 @@ function resetUploader() {
         currentFileIndex: 0,
         cardSignature: null,
         quickManifest: null,
+        fullManifest: null,  // v12.3: Manifest complet pour enregistrement
         pollingInterval: null,
         isResuming: false,
         completedFiles: [],

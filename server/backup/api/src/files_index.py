@@ -39,6 +39,7 @@ _index_lock = threading.RLock()
 # Index en mémoire: {f"{quick_hash}_{size}": card_id}
 _memory_index: Dict[str, str] = {}
 _index_loaded = False
+_db_initialized = False  # v12.1: Flag pour lazy initialization
 _index_stats = {
     "total_files": 0,
     "total_cards": 0,
@@ -78,6 +79,8 @@ def _db_transaction():
 
 def init_database():
     """Initialise la base de données SQLite avec les tables nécessaires."""
+    global _db_initialized
+
     os.makedirs(DATA_DIR, exist_ok=True)
 
     with _db_transaction() as conn:
@@ -140,7 +143,33 @@ def init_database():
             ON cards(project_name)
         """)
 
+    _db_initialized = True
     logger.info(f"✅ Base de données initialisée: {DB_FILE}")
+
+
+def _ensure_database_ready():
+    """
+    v12.1: Vérifie que la base de données existe et est initialisée.
+
+    Cette fonction est appelée avant chaque opération critique sur la base.
+    Elle permet de recréer automatiquement la base si elle a été supprimée
+    après le démarrage de l'API (cas des tests/nettoyages).
+
+    C'est une approche "resilient by design" qui évite les échecs silencieux.
+    """
+    global _db_initialized
+
+    # Vérification rapide si déjà initialisé et fichier existe
+    if _db_initialized and os.path.exists(DB_FILE):
+        return
+
+    # Base supprimée ou jamais créée - (ré)initialiser
+    if not os.path.exists(DB_FILE):
+        logger.warning(f"⚠️ Base de données manquante, création automatique: {DB_FILE}")
+        _db_initialized = False
+
+    if not _db_initialized:
+        init_database()
 
 
 # ============================================================
@@ -153,6 +182,9 @@ def load_index_to_memory():
 
     Cette fonction est appelée au démarrage du serveur.
     Temps attendu: ~300ms pour 200K fichiers.
+
+    Note: Cette fonction est appelée depuis initialize() qui appelle
+    déjà init_database(), donc pas besoin de _ensure_database_ready() ici.
     """
     global _memory_index, _index_loaded, _index_stats
 
@@ -297,6 +329,9 @@ def _check_files_by_project(
     existing = []
     new = []
 
+    # v12.1: S'assurer que la base existe avant d'y accéder
+    _ensure_database_ready()
+
     try:
         conn = _get_db_connection()
 
@@ -356,6 +391,9 @@ def add_files_to_index(
 
     if not files:
         return True
+
+    # v12.1: S'assurer que la base existe avant d'y accéder
+    _ensure_database_ready()
 
     start_time = time.monotonic()
     added_count = 0
@@ -450,6 +488,9 @@ def get_card_by_anchor(anchor_hash: str) -> Optional[Dict]:
     Returns:
         Métadonnées de la carte avec le plus de fichiers, ou None si non trouvée
     """
+    # v12.1: S'assurer que la base existe avant d'y accéder
+    _ensure_database_ready()
+
     try:
         conn = _get_db_connection()
         # v10.17.4: Ordonner par nombre de fichiers décroissant pour retourner
@@ -487,6 +528,9 @@ def get_card_files(card_id: str) -> List[Dict]:
     Returns:
         Liste des fichiers avec {quick_hash, size, file_path}
     """
+    # v12.1: S'assurer que la base existe avant d'y accéder
+    _ensure_database_ready()
+
     try:
         conn = _get_db_connection()
 
@@ -632,17 +676,21 @@ def get_index_stats() -> Dict[str, Any]:
 # CALCUL DU HASH D'ANCRAGE
 # ============================================================
 
-def compute_anchor_hash(files: List[Dict], num_anchors: int = 5) -> str:
+def compute_anchor_hash(files: List[Dict], num_anchors: int = 10) -> str:
     """
-    Calcule un hash d'ancrage stable pour identifier une carte.
+    v12.3: Calcule un hash d'ancrage robuste pour identifier une carte.
 
-    Le hash est basé sur les N premiers fichiers (par ordre alphabétique
-    de chemin), ce qui permet d'identifier une carte même si de nouveaux
-    fichiers ont été ajoutés.
+    Améliorations par rapport à v10.17:
+    - 10 fichiers au lieu de 5 (plus de robustesse)
+    - Exclure les fichiers < 1 MB (métadonnées caméra souvent identiques)
+    - Préférer les fichiers média (.mxf, .mov, .mp4, .r3d, .braw, .ari)
+
+    Cela réduit les faux positifs sur les cartes Sony/Canon fraîchement
+    formatées qui ont des fichiers système identiques.
 
     Args:
         files: Liste de fichiers avec {path, size, quick_hash}
-        num_anchors: Nombre de fichiers à utiliser comme ancres
+        num_anchors: Nombre de fichiers à utiliser comme ancres (défaut: 10)
 
     Returns:
         Hash d'ancrage (format: "anchor_XXXX")
@@ -652,8 +700,32 @@ def compute_anchor_hash(files: List[Dict], num_anchors: int = 5) -> str:
     if not files:
         return "anchor_empty"
 
+    # v12.3: Constantes pour le filtrage intelligent
+    MIN_FILE_SIZE = 1 * 1024 * 1024  # 1 MB - exclure les petits fichiers système
+    MEDIA_EXTENSIONS = {
+        '.mxf', '.mov', '.mp4', '.m4v', '.avi',  # Vidéo standard
+        '.r3d', '.braw', '.ari', '.arx',          # RAW caméra
+        '.dpx', '.exr', '.tif', '.tiff',          # Image sequence
+        '.wav', '.aif', '.aiff', '.mp3'           # Audio
+    }
+
+    # Étape 1: Filtrer pour ne garder que les fichiers média significatifs
+    media_files = [
+        f for f in files
+        if f.get("size", 0) >= MIN_FILE_SIZE
+        and any(f.get("path", "").lower().endswith(ext) for ext in MEDIA_EXTENSIONS)
+    ]
+
+    # Étape 2: Fallback sur tous les fichiers > 1 MB si pas assez de médias
+    if len(media_files) < num_anchors:
+        media_files = [f for f in files if f.get("size", 0) >= MIN_FILE_SIZE]
+
+    # Étape 3: Dernier fallback sur tous les fichiers si vraiment nécessaire
+    if len(media_files) < num_anchors:
+        media_files = files
+
     # Trier par chemin pour déterminisme
-    sorted_files = sorted(files, key=lambda f: f.get("path", ""))
+    sorted_files = sorted(media_files, key=lambda f: f.get("path", ""))
 
     # Prendre les N premiers fichiers comme ancres
     anchors = sorted_files[:num_anchors]

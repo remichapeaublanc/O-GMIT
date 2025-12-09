@@ -24,14 +24,11 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from auth import verify_token, check_permission
 from unified_logs import log as unified_log
 
-# Ancien système JSON (conservé pour rétrocompatibilité)
+# v12.3: Système JSON supprimé - utilisation exclusive de SQLite
+# Seules les fonctions encore nécessaires sont importées
 from card_registry import (
-    check_card,
-    register_card,
-    update_card_status,
     cleanup_old_entries as cleanup_card_registry,
-    get_registry_stats,
-    compute_card_signature
+    compute_card_signature  # Utilisé comme fallback pour générer une signature
 )
 
 # Nouveau système SQLite v10.15 (prioritaire pour identification)
@@ -86,52 +83,56 @@ def _save_available_cards():
 _load_available_cards()
 
 
+# ============================================================
+# ENDPOINTS DÉPRÉCIÉS v12.3
+# Ces endpoints utilisaient le système JSON (card_registry)
+# qui a été supprimé au profit de SQLite (files_index)
+# ============================================================
+
 @router.post("/check-v2")
 def api_check_card_v2(req: CardCheckRequest, token_info: Dict = Depends(verify_token)):
     """
-    Vérifie si une carte (ou ses fichiers) existe déjà.
+    DÉPRÉCIÉ v12.3: Utilisez /api/cards/identify à la place.
 
-    Returns:
-        {
-            "status": "NEW" | "EXACT_MATCH" | "PARTIAL_MATCH",
-            "previous_card": {...} si EXACT_MATCH,
-            "matching_files_count": N si PARTIAL_MATCH,
-            "new_files_count": N si PARTIAL_MATCH,
-            "new_files": [...] si PARTIAL_MATCH
-        }
+    Cet endpoint retourne toujours NEW pour compatibilité.
     """
-    logger.info(f"Vérification carte par {token_info['name']}: {req.signature[:16]}... ({len(req.files)} fichiers)")
-
-    result = check_card(
-        signature=req.signature,
-        files=req.files,
-        project_name=req.project_name
-    )
-
-    return result
+    logger.warning(f"⚠️ Endpoint déprécié /check-v2 appelé par {token_info['name']}")
+    return {
+        "status": "NEW",
+        "deprecated": True,
+        "message": "Utilisez /api/cards/identify à la place"
+    }
 
 
 @router.post("/register")
 def api_register_card(req: CardRegisterRequest, token_info: Dict = Depends(verify_token)):
-    """Enregistre une carte après upload réussi."""
-    logger.info(f"Enregistrement carte par {token_info['name']}: {req.signature[:16]}... (job: {req.job_id})")
+    """
+    DÉPRÉCIÉ v12.3: Utilisez /api/cards/register-v2 à la place.
 
-    success = register_card(
-        signature=req.signature,
-        files=req.files,
-        project_name=req.project_name,
-        job_id=req.job_id,
-        cadreur=req.cadreur,
-        camera=req.camera,
-        shoot_date=req.shoot_date,
-        status=req.status,
-        source="pwa"
-    )
+    Cet endpoint redirige vers register-v2.
+    """
+    logger.warning(f"⚠️ Endpoint déprécié /register appelé par {token_info['name']}")
 
-    if success:
-        return {"status": "success", "signature": req.signature}
-    else:
-        raise HTTPException(status_code=500, detail="Erreur enregistrement carte")
+    # Redirection vers register-v2 via l'appel SQLite
+    try:
+        success = register_completed_card(
+            card_id=req.signature,
+            files=req.files,
+            metadata={
+                "project_name": req.project_name,
+                "cadreur": req.cadreur,
+                "camera": req.camera,
+                "shoot_date": req.shoot_date,
+                "source": "pwa"
+            }
+        )
+        if success:
+            return {"status": "success", "signature": req.signature, "migrated_to": "register-v2"}
+        else:
+            raise HTTPException(status_code=500, detail="Erreur enregistrement carte")
+    except Exception as e:
+        logger.error(f"Erreur migration /register -> /register-v2: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/update-status")
@@ -141,32 +142,29 @@ def api_update_card_status(
     job_id: Optional[str] = None,
     token_info: Dict = Depends(verify_token)
 ):
-    """Met à jour le statut d'une carte (ex: après réparation)."""
-    logger.info(f"Mise à jour carte {signature[:16]}... -> {new_status} par {token_info['name']}")
+    """
+    DÉPRÉCIÉ v12.3: Non supporté avec SQLite.
 
-    success = update_card_status(signature, new_status, job_id)
-
-    if success:
-        return {"status": "success"}
-    else:
-        raise HTTPException(status_code=404, detail="Carte non trouvée")
+    Retourne une erreur indiquant que l'endpoint n'est plus disponible.
+    """
+    logger.warning(f"⚠️ Endpoint déprécié /update-status appelé par {token_info['name']}")
+    raise HTTPException(
+        status_code=410,  # Gone
+        detail="Endpoint déprécié v12.3 - Le système JSON a été supprimé"
+    )
 
 
 @router.get("/stats")
 def api_get_card_stats(token_info: Dict = Depends(verify_token)):
-    """Retourne les statistiques combinées (JSON + SQLite)."""
-    # Stats du système JSON
-    json_stats = get_registry_stats()
-
-    # Stats du système SQLite
+    """v12.3: Retourne les statistiques du système SQLite."""
     try:
         sqlite_stats = files_index.get_index_stats()
     except Exception as e:
         sqlite_stats = {"error": str(e)}
 
     return {
-        "json_registry": json_stats,
-        "sqlite_index": sqlite_stats
+        "sqlite_index": sqlite_stats,
+        "version": "v12.3"
     }
 
 
@@ -323,78 +321,48 @@ def api_identify_card(
         return response
 
     except Exception as e:
-        # Fallback sur l'ancien système en cas d'erreur
-        logger.warning(f"⚠️ Erreur card_identity, fallback sur card_registry: {e}")
+        # v12.3: Plus de fallback JSON - erreur claire pour debugging
+        logger.error(f"❌ Erreur identification carte (SQLite): {e}")
 
-        # v10.19.6: Vérification RESUMABLE via l'ancien système
-        # RESUME_AVAILABLE/REPAIR_AVAILABLE n'existent plus - utiliser les statuts réels
+        # Tentative de récupération minimale via check_duplicate_signature (state.py)
+        # pour les jobs RESUMABLE uniquement
         RESUMABLE_STATUSES = ["FAILED", "TRANSFER_ERROR", "CORRUPTED", "CANCELLED"]
         if signature:
-            existing_job = check_duplicate_signature(signature, exclude_job_id=None)
-            if existing_job and existing_job.get("status") in RESUMABLE_STATUSES:
-                return {
-                    "status": "RESUMABLE",
-                    "failed_job": {
-                        "id": existing_job.get("id"),
-                        "status": existing_job.get("status"),
-                        "project_name": existing_job.get("project_name"),
-                        "cadreur": existing_job.get("cadreur"),
-                        "camera": existing_job.get("camera"),
-                        "destination_path": existing_job.get("destination_path"),
-                        "error_message": existing_job.get("error_message")
-                    },
-                    "user_message": f"Reprise possible ({existing_job.get('status')})",
-                    "prompt_required": True,
-                    "new_files": files,
-                    "new_files_count": len(files)
-                }
+            try:
+                existing_job = check_duplicate_signature(signature, exclude_job_id=None)
+                if existing_job and existing_job.get("status") in RESUMABLE_STATUSES:
+                    logger.info(f"🔄 Job RESUMABLE trouvé via state.py: {existing_job.get('id')}")
+                    return {
+                        "status": "RESUMABLE",
+                        "failed_job": {
+                            "id": existing_job.get("id"),
+                            "status": existing_job.get("status"),
+                            "project_name": existing_job.get("project_name"),
+                            "cadreur": existing_job.get("cadreur"),
+                            "camera": existing_job.get("camera"),
+                            "destination_path": existing_job.get("destination_path"),
+                            "error_message": existing_job.get("error_message")
+                        },
+                        "user_message": f"Reprise possible ({existing_job.get('status')})",
+                        "prompt_required": True,
+                        "new_files": files,
+                        "new_files_count": len(files)
+                    }
+            except Exception as e2:
+                logger.warning(f"⚠️ Erreur vérification RESUMABLE: {e2}")
 
-        # Fallback sur check_card (JSON)
-        if not files:
-            return {
-                "status": "NEW",
-                "new_files": [],
-                "new_files_count": 0,
-                "user_message": "Aucun fichier à transférer"
-            }
-
-        if not signature:
-            signature = compute_card_signature(files)
-
-        result = check_card(signature=signature, files=files, project_name=project_name)
-        status_val = result.get("status", "NEW")
-
-        if status_val == "NEW":
-            return {
-                "status": "NEW",
-                "new_files": files,
-                "new_files_count": len(files),
-                "existing_files_count": 0,
-                "user_message": "Nouvelle carte - transfert complet",
-                "prompt_required": False
-            }
-        elif status_val == "EXACT_MATCH":
-            return {
-                "status": "EXACT_MATCH",
-                "previous_card": result.get("previous_card"),
-                "new_files": [],
-                "new_files_count": 0,
-                "existing_files_count": len(files),
-                "user_message": "Carte déjà transférée intégralement",
-                "prompt_required": True
-            }
-        elif status_val == "PARTIAL_MATCH":
-            new_files = result.get("new_files", [])
-            return {
-                "status": "PARTIAL_MATCH",
-                "new_files": new_files,
-                "new_files_count": len(new_files),
-                "existing_files_count": result.get("matching_files_count", 0),
-                "user_message": f"{len(new_files)} nouveaux fichiers détectés",
-                "prompt_required": True
-            }
-
-        return result
+        # v12.3: En cas d'erreur SQLite, traiter comme nouvelle carte (sécurité)
+        # L'utilisateur pourra toujours détecter un doublon au moment de l'enregistrement
+        logger.warning(f"⚠️ Fallback: carte traitée comme NEW suite à erreur SQLite")
+        return {
+            "status": "NEW",
+            "new_files": files,
+            "new_files_count": len(files),
+            "existing_files_count": 0,
+            "user_message": "Nouvelle carte (erreur identification - traitement par défaut)",
+            "prompt_required": False,
+            "error": str(e)
+        }
 
 
 @router.post("/register-v2")
@@ -403,11 +371,9 @@ def api_register_card_v2(
     token_info: Dict = Depends(verify_token)
 ):
     """
-    v10.17.1: Enregistre une carte après transfert réussi.
+    v12.3: Enregistre une carte après transfert réussi.
 
-    Double enregistrement:
-    - Système JSON (card_registry) pour rétrocompatibilité
-    - Système SQLite (files_index) pour détection rapide
+    Enregistrement unique dans SQLite (système JSON supprimé).
     """
     card_id = req.card_id
     files = req.files
@@ -427,21 +393,7 @@ def api_register_card_v2(
     if not signature:
         signature = compute_card_signature(files)
 
-    # 1. Enregistrer dans le système JSON (rétrocompatibilité)
-    success_json = register_card(
-        signature=signature,
-        files=files,
-        project_name=project_name,
-        job_id=card_id or signature[:16],
-        cadreur=cadreur,
-        camera=camera,
-        shoot_date=shoot_date,
-        status="success",
-        source=source
-    )
-
-    # 2. Enregistrer dans le système SQLite (nouveau)
-    success_sqlite = False
+    # v12.3: Enregistrement unique dans SQLite (JSON supprimé)
     try:
         success_sqlite = register_completed_card(
             card_id=signature,
@@ -470,18 +422,19 @@ def api_register_card_v2(
                     "camera": camera
                 }
             )
-    except Exception as e:
-        logger.warning(f"⚠️ Erreur enregistrement SQLite (non bloquant): {e}")
+            return {
+                "status": "success",
+                "signature": signature,
+                "files_indexed": len(files)
+            }
+        else:
+            raise HTTPException(status_code=500, detail="Erreur enregistrement SQLite")
 
-    if success_json:
-        return {
-            "status": "success",
-            "signature": signature,
-            "files_indexed": len(files),
-            "sqlite_indexed": success_sqlite
-        }
-    else:
-        raise HTTPException(status_code=500, detail="Erreur enregistrement carte")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"❌ Erreur enregistrement carte: {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur enregistrement carte: {str(e)}")
 
 
 @router.post("/notify-available")
