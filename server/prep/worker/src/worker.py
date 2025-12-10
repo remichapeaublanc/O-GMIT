@@ -81,12 +81,21 @@ import time
 import logging
 import subprocess
 import shutil
+import signal
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional, Tuple, List, Dict, Any
 
 import requests
 import yaml
+
+# =============================================================================
+# Variables globales pour contrôle FFmpeg
+# =============================================================================
+_current_ffmpeg_process: Optional[subprocess.Popen] = None
+_current_output_path: Optional[str] = None
+_current_task_id: Optional[str] = None
+_task_killed: bool = False  # Flag pour arrêter la boucle de fichiers
 
 # Configuration logging
 logging.basicConfig(
@@ -310,6 +319,74 @@ class PrepAPIClient:
             pass
         return False
 
+    def send_heartbeat(self, current_file: Optional[str] = None) -> Tuple[bool, bool]:
+        """
+        Envoie un heartbeat à l'API pour signaler que le worker est actif.
+
+        Returns:
+            Tuple[bool, bool]: (success, stop_requested)
+        """
+        try:
+            params = {}
+            if current_file:
+                params["current_file"] = current_file
+            resp = self.session.post(
+                f"{self.base_url}/api/v2/worker/heartbeat",
+                params=params,
+                timeout=5
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                stop_requested = data.get("stop_requested", False)
+                return True, stop_requested
+            return False, False
+        except Exception:
+            return False, False
+
+    def get_task_worker_command(self, task_id: str) -> Optional[str]:
+        """
+        Récupère la commande worker en attente pour une tâche.
+
+        Returns:
+            Commande (PAUSE, RESUME, KILL) ou None
+        """
+        try:
+            resp = self.session.get(
+                f"{self.base_url}/api/v2/tasks/{task_id}/worker-command",
+                timeout=5
+            )
+            if resp.status_code == 200:
+                return resp.json().get("command")
+        except Exception:
+            pass
+        return None
+
+    def clear_task_worker_command(self, task_id: str) -> bool:
+        """Efface la commande worker après exécution."""
+        try:
+            resp = self.session.delete(
+                f"{self.base_url}/api/v2/tasks/{task_id}/worker-command",
+                timeout=5
+            )
+            return resp.status_code == 200
+        except Exception:
+            return False
+
+    def update_task_status(self, task_id: str, status: str, error_message: Optional[str] = None) -> bool:
+        """Met à jour le statut d'une tâche."""
+        try:
+            data = {"status": status}
+            if error_message:
+                data["error_message"] = error_message
+            resp = self.session.patch(
+                f"{self.base_url}/api/v2/tasks/{task_id}/status",
+                json=data,
+                timeout=5
+            )
+            return resp.status_code == 200
+        except Exception:
+            return False
+
 
 # =============================================================================
 # Proxy Generator
@@ -354,30 +431,27 @@ def get_proxy_output_path(
 def generate_proxy(
     source_path: str,
     output_path: str,
-    config: ProxyConfig
+    config: ProxyConfig,
+    api: Optional['PrepAPIClient'] = None,
+    task_id: Optional[str] = None
 ) -> Tuple[bool, Optional[str], Optional[int]]:
     """
     Génère un proxy avec FFmpeg.
 
+    Supporte les commandes:
+    - PAUSE: SIGSTOP pour geler FFmpeg (reprise possible)
+    - RESUME: SIGCONT pour reprendre
+    - KILL: SIGTERM pour arrêter la tâche
+
     # =========================================================================
     # VERSION DÉVELOPPEMENT - SYNOLOGY DS1621+ (CPU AMD Ryzen)
-    # =========================================================================
-    # Cette implémentation utilise l'encodage SOFTWARE (libx264) car le
-    # Synology DS1621+ n'a pas d'accélération matérielle.
-    #
-    # PROBLÈMES IDENTIFIÉS:
-    # 1. Temps de traitement lent (~1x temps réel ou moins)
-    # 2. Charge CPU à 100% pendant toute la durée
-    #
-    # PERFORMANCE ATTENDUE: ~4-6x temps réel (1h = 10-15 min)
-    #
-    # Voir les commentaires en tête de fichier pour la version PRODUCTION
-    # avec Intel QSV sur Orico CF56 Pro.
     # =========================================================================
 
     Returns:
         (success, error_message, duration_ms)
     """
+    global _current_ffmpeg_process, _current_output_path, _current_task_id, _task_killed
+
     if not os.path.exists(source_path):
         return False, f"Source non trouvée: {source_path}", None
 
@@ -417,28 +491,97 @@ def generate_proxy(
     logger.debug(f"Commande: {' '.join(cmd)}")
 
     try:
-        result = subprocess.run(
+        # Utiliser Popen pour pouvoir contrôler le process
+        process = subprocess.Popen(
             cmd,
-            capture_output=True,
-            text=True,
-            timeout=3600  # 1 heure max par fichier
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
+
+        # Stocker dans les variables globales pour contrôle externe
+        _current_ffmpeg_process = process
+        _current_output_path = output_path
+        _current_task_id = task_id
+
+        # Vérifier les commandes toutes les 0.5s
+        CHECK_INTERVAL = 0.5
+        is_paused = False
+
+        while True:
+            # Vérifier si le process est terminé (non-bloquant)
+            return_code = process.poll()
+
+            if return_code is not None:
+                # Process terminé
+                break
+
+            # Vérifier si une commande est en attente
+            if api and task_id:
+                try:
+                    command = api.get_task_worker_command(task_id)
+                    if command:
+                        api.clear_task_worker_command(task_id)
+
+                        if command == "PAUSE" and not is_paused:
+                            logger.info(f"SIGSTOP envoyé à FFmpeg (pid={process.pid})")
+                            process.send_signal(signal.SIGSTOP)
+                            is_paused = True
+                            api.update_task_status(task_id, "PAUSED_MID_TRANSCODE")
+
+                        elif command == "RESUME" and is_paused:
+                            logger.info(f"SIGCONT envoyé à FFmpeg (pid={process.pid})")
+                            process.send_signal(signal.SIGCONT)
+                            is_paused = False
+                            api.update_task_status(task_id, "PROXYING")
+
+                        elif command == "KILL":
+                            logger.warning("KILL demandé - arrêt de FFmpeg et de la tâche")
+                            process.terminate()
+                            try:
+                                process.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                            # Nettoyer le fichier partiel
+                            if os.path.exists(output_path):
+                                os.remove(output_path)
+                                logger.info(f"Fichier partiel supprimé: {output_path}")
+                            # Marquer la tâche comme killed pour arrêter la boucle
+                            _task_killed = True
+                            _current_ffmpeg_process = None
+                            return False, "KILLED_BY_USER", None
+
+                except Exception as e:
+                    logger.debug(f"Erreur vérification commande: {e}")
+
+            time.sleep(CHECK_INTERVAL)
+
+            # Timeout global de 2 heures (augmenté car pause possible)
+            now = time.time()
+            if not is_paused and (now - start_time) > 7200:
+                process.kill()
+                _current_ffmpeg_process = None
+                return False, "Timeout FFmpeg (2h)", None
+
+        # Nettoyer les variables globales
+        _current_ffmpeg_process = None
+        _current_output_path = None
 
         duration_ms = int((time.time() - start_time) * 1000)
 
-        if result.returncode == 0:
+        if return_code == 0:
             if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
                 logger.info(f"Proxy créé: {output_path} ({duration_ms}ms)")
                 return True, None, duration_ms
             else:
                 return False, "Fichier de sortie vide ou absent", duration_ms
         else:
-            error = result.stderr[-500:] if result.stderr else "Erreur inconnue"
-            return False, f"FFmpeg erreur: {error}", duration_ms
+            return False, f"FFmpeg erreur (code {return_code})", duration_ms
 
     except subprocess.TimeoutExpired:
-        return False, "Timeout FFmpeg (1h)", None
+        _current_ffmpeg_process = None
+        return False, "Timeout FFmpeg", None
     except Exception as e:
+        _current_ffmpeg_process = None
         return False, str(e), None
 
 
@@ -505,7 +648,7 @@ def process_rush(
     api: PrepAPIClient,
     rush: Dict[str, Any],
     config: ProxyConfig
-) -> bool:
+) -> Tuple[bool, bool]:
     """
     Traite un rush: génère ou copie son proxy.
 
@@ -514,8 +657,13 @@ def process_rush(
     2. Sinon -> GÉNÉRER le proxy
 
     Returns:
-        True si succès, False sinon
+        Tuple[bool, bool]: (success, task_killed)
+        - success: True si proxy généré/copié avec succès
+        - task_killed: True si la tâche a été killed (arrêter le traitement)
     """
+    global _task_killed
+    _task_killed = False  # Réinitialiser le flag
+
     rush_id = rush["id"]
     task_id = rush["task_id"]
     filename = rush["filename"]
@@ -557,13 +705,15 @@ def process_rush(
                 api.update_rush_proxy_status(rush_id, "COPIED", proxy_id=proxy_id)
                 logger.info(f"OK COPIÉ: {filename}")
                 api.check_task_completion(task_id)
-                return True
+                return True, False
             else:
                 logger.warning(f"Copie échouée pour {filename}: {error}")
                 # Fallback: générer le proxy
 
-    # Générer le proxy
-    success, error, duration_ms = generate_proxy(source_path, output_path, config)
+    # Générer le proxy (avec support pause/resume/kill)
+    success, error, duration_ms = generate_proxy(
+        source_path, output_path, config, api=api, task_id=task_id
+    )
 
     if success:
         proxy_size = os.path.getsize(output_path)
@@ -579,14 +729,23 @@ def process_rush(
 
         api.update_rush_proxy_status(rush_id, "SUCCESS", proxy_id=proxy_id)
         logger.info(f"OK GÉNÉRÉ: {filename}")
+        # Vérifier si la tâche est complète
+        api.check_task_completion(task_id)
+        return True, False
+
+    elif error == "KILLED_BY_USER":
+        # Tâche tuée - mettre la tâche en erreur et arrêter
+        api.update_rush_proxy_status(rush_id, "ERROR", error="Arrêté par l'utilisateur")
+        api.update_task_status(task_id, "ERROR", "Arrêté par l'utilisateur")
+        logger.info(f"TÂCHE TUÉE: {filename} - arrêt du traitement")
+        return False, True  # task_killed = True
+
     else:
         api.update_rush_proxy_status(rush_id, "ERROR", error=error)
         logger.error(f"ERREUR {filename}: {error}")
-
-    # Vérifier si la tâche est complète
-    api.check_task_completion(task_id)
-
-    return success
+        # Vérifier si la tâche est complète (même avec erreur)
+        api.check_task_completion(task_id)
+        return False, False
 
 
 # =============================================================================
@@ -620,11 +779,35 @@ def worker_loop():
     logger.info("API connectée")
 
     # Boucle principale
+    current_file = None
+    paused_logged = False  # Pour éviter de spammer les logs
     while True:
         try:
+            # Envoyer un heartbeat à l'API et vérifier si arrêt demandé
+            # Note: current_file est None sauf pendant le traitement d'un rush
+            hb_success, stop_requested = api.send_heartbeat(current_file)
+
+            # Réinitialiser current_file après le heartbeat
+            # Il sera redéfini juste avant process_rush() si on traite un fichier
+            current_file = None
+
+            # Mode pause forcée : le worker reste actif mais n'encode pas
+            if stop_requested:
+                if not paused_logged:
+                    logger.info("Worker en pause forcée - en attente de reprise...")
+                    paused_logged = True
+                current_file = None
+                time.sleep(POLL_INTERVAL)
+                continue
+            else:
+                if paused_logged:
+                    logger.info("Reprise du worker - sortie du mode pause")
+                    paused_logged = False
+
             # Vérifier si la queue est en pause
             if api.is_queue_paused():
                 logger.debug("Queue en pause, attente...")
+                current_file = None
                 time.sleep(POLL_INTERVAL)
                 continue
 
@@ -635,14 +818,32 @@ def worker_loop():
                 logger.info(f"{len(queue)} rush(es) en attente")
 
                 for rush in queue:
-                    process_rush(api, rush, config)
+                    # Vérifier arrêt entre chaque rush
+                    _, stop_requested = api.send_heartbeat(current_file)
+                    if stop_requested:
+                        logger.info("Pause demandée - arrêt entre les rushes")
+                        break
+                    current_file = rush.get("filename", "unknown")
+
+                    # Traiter le rush (génération ou copie de proxy)
+                    # Retourne (success, task_killed)
+                    success, task_killed = process_rush(api, rush, config)
+
+                    if task_killed:
+                        # La tâche a été killed par l'utilisateur
+                        # Arrêter le traitement de cette tâche et passer à la suivante
+                        logger.info("Tâche killed - arrêt du traitement")
+                        break
+
+                current_file = None
             else:
                 logger.debug("Aucun proxy en attente")
+                current_file = None
 
             time.sleep(POLL_INTERVAL)
 
         except KeyboardInterrupt:
-            logger.info("Arrêt demandé")
+            logger.info("Arrêt demandé (CTRL+C)")
             break
         except Exception as e:
             logger.error(f"Erreur worker: {e}")

@@ -1,6 +1,6 @@
 """
 O-GMIT Brique 2 (Prep) - Module de gestion des chemins
-v12.1.0 - Compatibilité avec chemins Brique 1 (legacy /nas/ et nouveau /app/mnt_data/)
+v12.2.0 - Compatibilité avec chemins Brique 1 (legacy /nas/ et nouveau /app/mnt_data/)
 
 Ce module gère la conversion des chemins reçus de Brique 1 vers le format
 utilisable dans le container Docker de Brique 2.
@@ -9,18 +9,50 @@ Mapping:
     - /nas/PROJECT/...          -> /app/mnt_data/PROJECT/...  (legacy)
     - /app/mnt_data/PROJECT/... -> /app/mnt_data/PROJECT/...  (nouveau, inchangé)
     - PROJECT/RUSHES/...        -> /app/mnt_data/PROJECT/RUSHES/...  (relatif)
+
+Configuration: Voir /shared/config/settings.yaml section "paths"
 """
 import os
 import logging
+from config import get_settings
 
 logger = logging.getLogger(__name__)
 
-# Point de montage des données dans le container Docker
-# Correspond à: /volume1/O-GMIT_Data:/app/mnt_data dans docker-compose.yml
-DATA_MOUNT = os.environ.get("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
 
-# Préfixe legacy utilisé par Brique 1 avant v12.1
-LEGACY_PREFIX = "/nas"
+def _get_data_mount() -> str:
+    """Récupère le point de montage depuis la config centralisée."""
+    # Priorité: variable d'env > settings.yaml > défaut
+    if os.environ.get("NAS_ROOT_MOUNT_POINT"):
+        return os.environ["NAS_ROOT_MOUNT_POINT"]
+    settings = get_settings()
+    return settings.get("paths", {}).get("data_mount", "/app/mnt_data")
+
+
+def _get_legacy_prefix() -> str:
+    """Récupère le préfixe legacy depuis la config centralisée."""
+    settings = get_settings()
+    return settings.get("paths", {}).get("legacy_prefix", "/nas")
+
+
+# Cache des valeurs pour éviter de relire le YAML à chaque appel
+_data_mount_cache = None
+_legacy_prefix_cache = None
+
+
+def get_data_mount() -> str:
+    """Retourne le point de montage des données (avec cache)."""
+    global _data_mount_cache
+    if _data_mount_cache is None:
+        _data_mount_cache = _get_data_mount()
+    return _data_mount_cache
+
+
+def get_legacy_prefix() -> str:
+    """Retourne le préfixe legacy (avec cache)."""
+    global _legacy_prefix_cache
+    if _legacy_prefix_cache is None:
+        _legacy_prefix_cache = _get_legacy_prefix()
+    return _legacy_prefix_cache
 
 
 def to_local_path(path: str) -> str:
@@ -46,26 +78,29 @@ def to_local_path(path: str) -> str:
     if not path:
         return ""
 
+    data_mount = get_data_mount()
+    legacy_prefix = get_legacy_prefix()
+
     # Déjà au bon format
-    if path.startswith(DATA_MOUNT + "/") or path == DATA_MOUNT:
+    if path.startswith(data_mount + "/") or path == data_mount:
         return path
 
     # Format legacy /nas/... -> /app/mnt_data/...
-    if path.startswith(LEGACY_PREFIX + "/"):
-        rel_path = path[len(LEGACY_PREFIX):].lstrip("/")
-        converted = os.path.join(DATA_MOUNT, rel_path)
+    if path.startswith(legacy_prefix + "/"):
+        rel_path = path[len(legacy_prefix):].lstrip("/")
+        converted = os.path.join(data_mount, rel_path)
         logger.debug(f"Conversion legacy: {path} -> {converted}")
         return converted
 
-    if path.startswith(LEGACY_PREFIX) and len(path) > len(LEGACY_PREFIX):
-        rel_path = path[len(LEGACY_PREFIX):].lstrip("/")
-        converted = os.path.join(DATA_MOUNT, rel_path)
+    if path.startswith(legacy_prefix) and len(path) > len(legacy_prefix):
+        rel_path = path[len(legacy_prefix):].lstrip("/")
+        converted = os.path.join(data_mount, rel_path)
         logger.debug(f"Conversion legacy: {path} -> {converted}")
         return converted
 
     # Chemin relatif -> absolu
     if not path.startswith("/"):
-        converted = os.path.join(DATA_MOUNT, path)
+        converted = os.path.join(data_mount, path)
         logger.debug(f"Conversion relatif: {path} -> {converted}")
         return converted
 
@@ -91,19 +126,22 @@ def to_display_path(path: str) -> str:
     if not path:
         return ""
 
-    # Supprimer le préfixe Docker
-    if path.startswith(DATA_MOUNT + "/"):
-        return path[len(DATA_MOUNT) + 1:]
+    data_mount = get_data_mount()
+    legacy_prefix = get_legacy_prefix()
 
-    if path.startswith(DATA_MOUNT):
-        return path[len(DATA_MOUNT):].lstrip("/")
+    # Supprimer le préfixe Docker
+    if path.startswith(data_mount + "/"):
+        return path[len(data_mount) + 1:]
+
+    if path.startswith(data_mount):
+        return path[len(data_mount):].lstrip("/")
 
     # Supprimer le préfixe legacy
-    if path.startswith(LEGACY_PREFIX + "/"):
-        return path[len(LEGACY_PREFIX) + 1:]
+    if path.startswith(legacy_prefix + "/"):
+        return path[len(legacy_prefix) + 1:]
 
-    if path.startswith(LEGACY_PREFIX):
-        return path[len(LEGACY_PREFIX):].lstrip("/")
+    if path.startswith(legacy_prefix):
+        return path[len(legacy_prefix):].lstrip("/")
 
     # Déjà un chemin relatif ou autre
     return path
@@ -121,3 +159,9 @@ def exists(path: str) -> bool:
     """
     local_path = to_local_path(path)
     return os.path.exists(local_path)
+
+
+# Alias au niveau module pour compatibilité legacy (lecture seule)
+# ATTENTION: Ces valeurs sont évaluées à l'import, utiliser get_data_mount() pour les cas dynamiques
+DATA_MOUNT = get_data_mount()
+LEGACY_PREFIX = get_legacy_prefix()

@@ -10,8 +10,8 @@
   --ogmit-border: #2d3548;
   --ogmit-text: #e7e9ea;
   --ogmit-text-muted: #71767b;
-  --ogmit-accent: #1d9bf0;
-  --ogmit-accent-hover: #1a8cd8;
+  --ogmit-accent: #10b981;
+  --ogmit-accent-hover: #059669;
 }
 
 /* Scrollbar styling */
@@ -31,4 +31,33 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--ogmit-text-muted);
+}
+
+/* Toast animation */
+@keyframes slide-in {
+  from {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.animate-slide-in {
+  animation: slide-in 0.3s ease-out;
+}
+
+/* Focus styles */
+input:focus,
+button:focus {
+  outline: none;
+}
+
+/* Responsive font sizing */
+@media (max-width: 640px) {
+  html {
+    font-size: 14px;
+  }
 }

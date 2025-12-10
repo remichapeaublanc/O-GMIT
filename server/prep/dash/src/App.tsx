@@ -1,33 +1,87 @@
-// O-GMIT Prep Dashboard - Brique 2
+// O-GMIT Prep Dashboard - Brique 2 - Workflow Manuel v2
 import { useState, useEffect, useCallback } from 'react';
-import { RefreshCw, FolderInput, Film, AlertCircle, CheckCircle, Clock, Loader2, Play, FileVideo } from 'lucide-react';
-import { fetchTasks, fetchStats, startClassification, startExtraction, startProxyGeneration, syncFromBackup } from './services/api';
+import { LoginForm } from './components/LoginForm';
+import { Header } from './components/Header';
+import { Sidebar } from './components/Sidebar';
+import { StatsCards } from './components/StatsCards';
+import { ActionBar, FilterType } from './components/ActionBar';
+import { TasksList } from './components/TasksList';
+import { ToastProvider, useToast } from './contexts/ToastContext';
+import { AlertCircle, X } from 'lucide-react';
+
+import {
+  isAuthenticated,
+  logout,
+  fetchTasks,
+  fetchStats,
+  fetchWorkerStatus,
+  syncFromBackup,
+  startScan,
+  startProxy,
+  pauseTask,
+  resumeTask,
+  archiveTask,
+  pauseProxyQueue,
+  resumeProxyQueue,
+  stopWorker,
+  allowWorker,
+  pauseFFmpeg,
+  resumeFFmpeg,
+  killTask,
+} from './services/api';
+
 import type { PrepTask, PrepStats } from './types/api';
-import { formatBytes, formatDate, getStatusColor, getStatusLabel, getStatusBgColor, isRunningStatus } from './types/api';
 
 // Intervalle de polling
 const POLL_INTERVAL = 5000;
 
-function App() {
+function Dashboard() {
+  const toast = useToast();
+
+  // Auth state
+  const [authenticated, setAuthenticated] = useState(isAuthenticated());
+  const [userName, setUserName] = useState(isAuthenticated() ? 'Utilisateur' : '');
+
+  // Data state
   const [tasks, setTasks] = useState<PrepTask[]>([]);
   const [stats, setStats] = useState<PrepStats | null>(null);
+  const [workerStatus, setWorkerStatus] = useState<{
+    running: boolean;
+    last_heartbeat: string | null;
+    seconds_since_heartbeat?: number;
+    current_file: string | null;
+    stop_requested?: boolean;
+    message: string;
+  } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
 
+  // UI state
+  const [filter, setFilter] = useState<FilterType>('all');
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncResult, setSyncResult] = useState<{ created: number; skipped: number } | null>(null);
+  const [showSidebar, setShowSidebar] = useState(true);
+
   // Charger les données
   const loadData = useCallback(async () => {
     try {
-      const [tasksData, statsData] = await Promise.all([
+      const [tasksData, statsData, workerData] = await Promise.all([
         fetchTasks(),
         fetchStats(),
+        fetchWorkerStatus().catch(() => null),
       ]);
       setTasks(tasksData.tasks || []);
       setStats(statsData);
+      setWorkerStatus(workerData);
       setError(null);
       setLastUpdate(new Date());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur de connexion');
+      const message = err instanceof Error ? err.message : 'Erreur de connexion';
+      setError(message);
+      if (message === 'Session expirée') {
+        setAuthenticated(false);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -35,288 +89,267 @@ function App() {
 
   // Polling
   useEffect(() => {
+    if (!authenticated) return;
+
     loadData();
     const interval = setInterval(loadData, POLL_INTERVAL);
     return () => clearInterval(interval);
-  }, [loadData]);
+  }, [authenticated, loadData]);
 
-  // Actions sur les tâches
-  const handleClassify = async (taskId: string) => {
-    try {
-      await startClassification(taskId);
-      await loadData();
-    } catch (err) {
-      console.error('Erreur classification:', err);
-    }
+  // Handlers
+  const handleLoginSuccess = (name: string) => {
+    setUserName(name);
+    setAuthenticated(true);
   };
 
-  const handleExtract = async (taskId: string) => {
-    try {
-      await startExtraction(taskId);
-      await loadData();
-    } catch (err) {
-      console.error('Erreur extraction:', err);
-    }
-  };
-
-  const handleProxy = async (taskId: string) => {
-    try {
-      await startProxyGeneration(taskId);
-      await loadData();
-    } catch (err) {
-      console.error('Erreur génération proxy:', err);
-    }
+  const handleLogout = () => {
+    logout();
+    setAuthenticated(false);
+    setUserName('');
+    setTasks([]);
+    setStats(null);
   };
 
   const handleSync = async () => {
+    setIsSyncing(true);
+    setSyncResult(null);
     try {
       const result = await syncFromBackup();
-      console.log('Sync result:', result);
+      setSyncResult({ created: result.tasks_created, skipped: result.tasks_skipped });
+      if (result.tasks_created > 0) {
+        toast.success(`${result.tasks_created} nouvelle${result.tasks_created > 1 ? 's' : ''} tâche${result.tasks_created > 1 ? 's' : ''} importée${result.tasks_created > 1 ? 's' : ''}`);
+      } else {
+        toast.info('Aucune nouvelle tâche à importer');
+      }
       await loadData();
     } catch (err) {
-      console.error('Erreur sync:', err);
+      toast.error(err instanceof Error ? err.message : 'Erreur sync');
+    } finally {
+      setIsSyncing(false);
     }
   };
 
-  // Stats des tâches
-  const runningTasks = tasks.filter(t => isRunningStatus(t.status));
-  const pendingTasks = tasks.filter(t => t.status === 'PENDING');
-  const completedTasks = tasks.filter(t => t.status === 'SUCCESS' || t.status === 'WARNING');
-  const failedTasks = tasks.filter(t => t.status === 'FAILED');
+  const handleStartScan = async (taskId: string) => {
+    try {
+      await startScan(taskId);
+      toast.info('Scan lancé');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur scan');
+    }
+  };
 
+  const handleStartProxy = async (taskId: string) => {
+    try {
+      await startProxy(taskId);
+      toast.info('Génération proxy lancée');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur proxy');
+    }
+  };
+
+  const handlePause = async (taskId: string) => {
+    try {
+      await pauseTask(taskId);
+      toast.info('Tâche mise en pause');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur pause');
+    }
+  };
+
+  const handleResume = async (taskId: string) => {
+    try {
+      await resumeTask(taskId);
+      toast.info('Tâche reprise');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur reprise');
+    }
+  };
+
+  const handleArchive = async (taskId: string) => {
+    try {
+      await archiveTask(taskId);
+      toast.success('Tâche archivée');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur archivage');
+    }
+  };
+
+  const handlePauseQueue = async () => {
+    try {
+      await pauseProxyQueue();
+      toast.info('Queue proxy mise en pause');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur pause queue');
+    }
+  };
+
+  const handleResumeQueue = async () => {
+    try {
+      await resumeProxyQueue();
+      toast.info('Queue proxy reprise');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur reprise queue');
+    }
+  };
+
+  const handleStopWorker = async () => {
+    try {
+      await stopWorker();
+      toast.warning('Arrêt du worker demandé');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur arrêt worker');
+    }
+  };
+
+  const handleAllowWorker = async () => {
+    try {
+      await allowWorker();
+      toast.success('Worker autorisé à redémarrer');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur autorisation worker');
+    }
+  };
+
+  // FFmpeg control handlers
+  const handlePauseFFmpeg = async (taskId: string) => {
+    try {
+      await pauseFFmpeg(taskId);
+      toast.info('FFmpeg mis en pause (SIGSTOP)');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur pause FFmpeg');
+    }
+  };
+
+  const handleResumeFFmpeg = async (taskId: string) => {
+    try {
+      await resumeFFmpeg(taskId);
+      toast.info('FFmpeg repris (SIGCONT)');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur reprise FFmpeg');
+    }
+  };
+
+  const handleKillTask = async (taskId: string) => {
+    try {
+      await killTask(taskId);
+      toast.warning('Tâche arrêtée - passera en ERROR');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur kill tâche');
+    }
+  };
+
+  // Login screen
+  if (!authenticated) {
+    return <LoginForm onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  // Dashboard
   return (
-    <div className="min-h-screen bg-ogmit-bg">
-      {/* Header */}
-      <header className="bg-ogmit-card border-b border-ogmit-border">
-        <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <Film className="w-8 h-8 text-ogmit-accent" />
-            <div>
-              <h1 className="text-xl font-bold text-ogmit-text">O-GMIT Prep</h1>
-              <p className="text-sm text-ogmit-text-muted">Préparation des Rushes</p>
-            </div>
-          </div>
+    <div className="min-h-screen bg-ogmit-bg flex">
+      {/* Sidebar - Desktop */}
+      <div className={`hidden lg:block ${showSidebar ? '' : 'lg:hidden'}`}>
+        <Sidebar
+          stats={stats}
+          workerStatus={workerStatus}
+          onPauseQueue={handlePauseQueue}
+          onResumeQueue={handleResumeQueue}
+          onStopWorker={handleStopWorker}
+          onAllowWorker={handleAllowWorker}
+        />
+      </div>
 
-          <div className="flex items-center gap-4">
-            {lastUpdate && (
-              <span className="text-xs text-ogmit-text-muted">
-                Mise à jour: {lastUpdate.toLocaleTimeString('fr-FR')}
-              </span>
-            )}
-            <button
-              onClick={loadData}
-              disabled={isLoading}
-              className="p-2 rounded-lg bg-ogmit-card-hover hover:bg-ogmit-border transition-colors"
-            >
-              <RefreshCw className={`w-5 h-5 ${isLoading ? 'animate-spin' : ''}`} />
-            </button>
+      {/* Mobile Sidebar Overlay */}
+      {showSidebar && (
+        <div className="lg:hidden fixed inset-0 z-40">
+          <div className="absolute inset-0 bg-black/50" onClick={() => setShowSidebar(false)} />
+          <div className="absolute left-0 top-0 h-full">
+            <Sidebar
+              stats={stats}
+              workerStatus={workerStatus}
+              onPauseQueue={handlePauseQueue}
+              onResumeQueue={handleResumeQueue}
+              onStopWorker={handleStopWorker}
+              onAllowWorker={handleAllowWorker}
+            />
           </div>
         </div>
-      </header>
+      )}
 
       {/* Main content */}
-      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
-        {/* Erreur */}
-        {error && (
-          <div className="p-4 bg-red-500/10 border border-red-500/30 rounded-lg flex items-center gap-3">
-            <AlertCircle className="w-5 h-5 text-red-400" />
-            <span className="text-red-400">{error}</span>
-          </div>
-        )}
+      <div className="flex-1 flex flex-col min-h-screen">
+        <Header
+          userName={userName}
+          lastUpdate={lastUpdate}
+          isLoading={isLoading}
+          onRefresh={loadData}
+          onLogout={handleLogout}
+          onToggleSidebar={() => setShowSidebar(!showSidebar)}
+          showMenuButton
+        />
 
-        {/* Stats */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="bg-ogmit-card border border-ogmit-border rounded-lg p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <Clock className="w-4 h-4 text-gray-400" />
-              <span className="text-sm text-ogmit-text-muted">En attente</span>
-            </div>
-            <span className="text-2xl font-bold text-gray-400">{pendingTasks.length}</span>
-          </div>
-
-          <div className="bg-ogmit-card border border-ogmit-border rounded-lg p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
-              <span className="text-sm text-ogmit-text-muted">En cours</span>
-            </div>
-            <span className="text-2xl font-bold text-blue-400">{runningTasks.length}</span>
-          </div>
-
-          <div className="bg-ogmit-card border border-ogmit-border rounded-lg p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <CheckCircle className="w-4 h-4 text-emerald-400" />
-              <span className="text-sm text-ogmit-text-muted">Terminées</span>
-            </div>
-            <span className="text-2xl font-bold text-emerald-400">{completedTasks.length}</span>
-          </div>
-
-          <div className="bg-ogmit-card border border-ogmit-border rounded-lg p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <AlertCircle className="w-4 h-4 text-red-400" />
-              <span className="text-sm text-ogmit-text-muted">Erreurs</span>
-            </div>
-            <span className="text-2xl font-bold text-red-400">{failedTasks.length}</span>
-          </div>
-        </div>
-
-        {/* Actions */}
-        <div className="flex gap-4">
-          <button
-            onClick={handleSync}
-            className="flex items-center gap-2 px-4 py-2 bg-ogmit-accent hover:bg-ogmit-accent-hover text-white rounded-lg transition-colors"
-          >
-            <FolderInput className="w-4 h-4" />
-            Sync depuis Backup
-          </button>
-        </div>
-
-        {/* Stats globales */}
-        {stats && (
-          <div className="bg-ogmit-card border border-ogmit-border rounded-lg p-4">
-            <h2 className="text-lg font-semibold text-ogmit-text mb-4">Statistiques globales</h2>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-              <div>
-                <span className="text-ogmit-text-muted">Total tâches:</span>
-                <span className="ml-2 text-ogmit-text">
-                  {stats.total_tasks || Object.values(stats.task_stats || {}).reduce((a, b) => a + b, 0)}
-                </span>
+        <main className="flex-1 p-4 md:p-6 space-y-6 overflow-auto">
+          {/* Error banner */}
+          {error && (
+            <div className="p-4 bg-red-500/10 border border-red-500/30 rounded-lg flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <AlertCircle className="w-5 h-5 text-red-400" />
+                <span className="text-red-400">{error}</span>
               </div>
-              <div>
-                <span className="text-ogmit-text-muted">Rushes:</span>
-                <span className="ml-2 text-ogmit-text">
-                  {stats.total_files?.toLocaleString() || stats.totals?.rushes?.toLocaleString() || 0}
-                </span>
-              </div>
-              <div>
-                <span className="text-ogmit-text-muted">Doublons:</span>
-                <span className="ml-2 text-yellow-400">{stats.totals?.duplicates || 0}</span>
-              </div>
-              <div>
-                <span className="text-ogmit-text-muted">Proxies:</span>
-                <span className="ml-2 text-emerald-400">
-                  {stats.proxies_generated || stats.totals?.proxies || 0}
-                </span>
-                {stats.queue_paused && (
-                  <span className="ml-2 text-yellow-400 text-xs">(pause)</span>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Liste des tâches */}
-        <div className="bg-ogmit-card border border-ogmit-border rounded-lg overflow-hidden">
-          <div className="px-4 py-3 border-b border-ogmit-border">
-            <h2 className="text-lg font-semibold text-ogmit-text">Tâches de préparation</h2>
-          </div>
-
-          {tasks.length === 0 ? (
-            <div className="p-8 text-center text-ogmit-text-muted">
-              <FileVideo className="w-12 h-12 mx-auto mb-4 opacity-50" />
-              <p>Aucune tâche de préparation</p>
-              <p className="text-sm mt-2">Cliquez sur "Sync depuis Backup" pour importer les jobs terminés</p>
-            </div>
-          ) : (
-            <div className="divide-y divide-ogmit-border">
-              {tasks.map((task) => (
-                <div key={task.id} className="p-4 hover:bg-ogmit-card-hover transition-colors">
-                  <div className="flex items-start justify-between">
-                    <div className="flex-1">
-                      {/* Header */}
-                      <div className="flex items-center gap-3 mb-2">
-                        <span className={`px-2 py-0.5 rounded text-xs border ${getStatusBgColor(task.status)} ${getStatusColor(task.status)}`}>
-                          {getStatusLabel(task.status)}
-                        </span>
-                        <span className="text-sm text-ogmit-text-muted">{task.source_type}</span>
-                        <span className="text-xs text-ogmit-text-muted">
-                          {formatDate(task.created_at)}
-                        </span>
-                      </div>
-
-                      {/* Nom et infos */}
-                      <h3 className="text-ogmit-text font-medium mb-1">
-                        {task.operator_name || task.cadreur || 'Sans nom'} - {task.shoot_date || 'Date inconnue'}
-                      </h3>
-                      <p className="text-sm text-ogmit-text-muted truncate">
-                        {task.source_path}
-                      </p>
-
-                      {/* Stats */}
-                      <div className="flex gap-4 mt-2 text-xs text-ogmit-text-muted">
-                        <span>{task.total_files || 0} fichiers</span>
-                        <span>{task.rush_count || task.rush_files || 0} rushes</span>
-                        <span>{formatBytes(task.total_size)}</span>
-                        {(task.proxy_generated || task.proxy_success || 0) > 0 && (
-                          <span className="text-emerald-400">
-                            {task.proxy_generated || task.proxy_success} proxies
-                          </span>
-                        )}
-                        {(task.proxy_error || 0) > 0 && (
-                          <span className="text-red-400">
-                            {task.proxy_error} erreurs
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Erreur */}
-                      {task.error_message && (
-                        <p className="text-sm text-red-400 mt-2">
-                          {task.error_message}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Actions */}
-                    <div className="flex gap-2 ml-4">
-                      {task.status === 'PENDING' && (
-                        <button
-                          onClick={() => handleClassify(task.id)}
-                          className="flex items-center gap-1 px-3 py-1.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-400 rounded text-sm transition-colors"
-                        >
-                          <Play className="w-3 h-3" />
-                          Classifier
-                        </button>
-                      )}
-                      {task.status === 'CLASSIFYING' && (
-                        <button
-                          onClick={() => handleExtract(task.id)}
-                          className="flex items-center gap-1 px-3 py-1.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-400 rounded text-sm transition-colors"
-                        >
-                          <Play className="w-3 h-3" />
-                          Extraire
-                        </button>
-                      )}
-                      {(task.status === 'EXTRACTING' || task.status === 'WARNING') && (
-                        <button
-                          onClick={() => handleProxy(task.id)}
-                          className="flex items-center gap-1 px-3 py-1.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 rounded text-sm transition-colors"
-                        >
-                          <Film className="w-3 h-3" />
-                          Proxies
-                        </button>
-                      )}
-                      {isRunningStatus(task.status) && (
-                        <span className="flex items-center gap-1 px-3 py-1.5 text-blue-400 text-sm">
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                          En cours...
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ))}
+              <button onClick={() => setError(null)} className="text-red-400 hover:text-red-300">
+                <X className="w-4 h-4" />
+              </button>
             </div>
           )}
-        </div>
-      </main>
 
-      {/* Footer */}
-      <footer className="border-t border-ogmit-border mt-auto">
-        <div className="max-w-7xl mx-auto px-4 py-3 text-center text-xs text-ogmit-text-muted">
-          O-GMIT Prep Dashboard v2.0.0 - Brique 2
-        </div>
-      </footer>
+          {/* Stats Cards */}
+          <StatsCards stats={stats} />
+
+          {/* Action Bar */}
+          <ActionBar
+            onSync={handleSync}
+            isSyncing={isSyncing}
+            filter={filter}
+            onFilterChange={setFilter}
+            syncResult={syncResult}
+          />
+
+          {/* Tasks List */}
+          <TasksList
+            tasks={tasks}
+            filter={filter}
+            onStartScan={handleStartScan}
+            onStartProxy={handleStartProxy}
+            onPause={handlePause}
+            onResume={handleResume}
+            onArchive={handleArchive}
+            onPauseFFmpeg={handlePauseFFmpeg}
+            onResumeFFmpeg={handleResumeFFmpeg}
+            onKillTask={handleKillTask}
+          />
+        </main>
+      </div>
     </div>
+  );
+}
+
+// App avec providers
+function App() {
+  return (
+    <ToastProvider>
+      <Dashboard />
+    </ToastProvider>
   );
 }
 

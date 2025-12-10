@@ -1,137 +1,241 @@
-// Service API pour O-GMIT Prep (Brique 2)
-import type { PrepTask, PrepFile, TaskReport, PrepStats, BackupJob } from '../types/api';
+// Service API pour O-GMIT Prep (Brique 2) - Workflow Manuel v2
+import type { PrepTask, PrepRush, PrepStats, SyncReport } from '../types/api';
 
-// Configuration API
+// =============================================================================
+// CONFIGURATION
+// =============================================================================
+
 const API_BASE = '/api';
+const TOKEN_KEY = 'ogmit_prep_token';
+
+// Mode sans authentification (prototype)
+// TODO: Activer l'authentification quand l'API B2 aura l'endpoint /auth/validate
+const AUTH_ENABLED = false;
+
+// =============================================================================
+// TOKEN MANAGEMENT
+// =============================================================================
+
+export const getToken = (): string | null => localStorage.getItem(TOKEN_KEY);
+
+export const setToken = (token: string): void => localStorage.setItem(TOKEN_KEY, token);
+
+export const clearToken = (): void => localStorage.removeItem(TOKEN_KEY);
+
+export const isAuthenticated = (): boolean => {
+  if (!AUTH_ENABLED) return true; // Mode sans auth
+  return !!getToken();
+};
 
 // =============================================================================
 // FETCH WRAPPER
 // =============================================================================
 
+class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+    this.name = 'ApiError';
+  }
+}
+
 async function apiFetch<T>(endpoint: string, options?: RequestInit): Promise<T> {
+  const token = getToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options?.headers as Record<string, string>),
+  };
+
+  if (token && AUTH_ENABLED) {
+    headers['X-API-Token'] = token;
+  }
+
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${endpoint}`, {
       ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        ...options?.headers,
-      },
+      headers,
     });
-  } catch (err) {
-    throw new Error('Connexion au serveur perdue');
+  } catch {
+    throw new ApiError('Connexion au serveur perdue', 0);
+  }
+
+  if (response.status === 401 && AUTH_ENABLED) {
+    clearToken();
+    throw new ApiError('Session expirée', 401);
   }
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({ detail: 'Erreur serveur' }));
-    throw new Error(error.detail || `Erreur ${response.status}`);
+    throw new ApiError(error.detail || `Erreur ${response.status}`, response.status);
   }
 
   return response.json();
 }
 
 // =============================================================================
-// TÂCHES PREP
+// AUTH
 // =============================================================================
 
-// Liste des tâches
-export const fetchTasks = (): Promise<{ tasks: PrepTask[] }> =>
-  apiFetch('/tasks');
-
-// Détails d'une tâche
-export const fetchTask = (taskId: string): Promise<PrepTask> =>
-  apiFetch(`/tasks/${taskId}`);
-
-// Fichiers d'une tâche
-export const fetchTaskFiles = (taskId: string): Promise<{ files: PrepFile[] }> =>
-  apiFetch(`/tasks/${taskId}/files`);
-
-// Rapport d'une tâche
-export const fetchTaskReport = (taskId: string): Promise<TaskReport> =>
-  apiFetch(`/tasks/${taskId}/report`);
-
-// Statistiques globales
-export const fetchStats = (): Promise<PrepStats> =>
-  apiFetch('/dashboard/stats');
-
-// =============================================================================
-// ACTIONS SUR LES TÂCHES
-// =============================================================================
-
-// Créer une tâche depuis un job Brique 1
-export interface CreateTaskRequest {
-  job_id: string;
-  priority?: number;
+export interface AuthResponse {
+  valid: boolean;
+  token_name?: string;
+  role?: string;
+  message?: string;
 }
 
-export const createTask = (data: CreateTaskRequest): Promise<{ task_id: string }> =>
-  apiFetch('/tasks/create', {
+export const validateToken = async (token: string): Promise<AuthResponse> => {
+  if (!AUTH_ENABLED) {
+    // Mode sans auth : accepter tout token non-vide
+    setToken(token);
+    return { valid: true, token_name: 'Utilisateur' };
+  }
+
+  const response = await fetch(`${API_BASE}/auth/validate`, {
     method: 'POST',
-    body: JSON.stringify(data),
+    headers: {
+      'Content-Type': 'application/json',
+      'X-API-Token': token,
+    },
   });
 
-// Lancer la classification
-export const startClassification = (taskId: string): Promise<{ status: string }> =>
-  apiFetch(`/tasks/${taskId}/classify`, {
-    method: 'POST',
-  });
+  if (!response.ok) {
+    return { valid: false, message: 'Token invalide' };
+  }
 
-// Lancer l'extraction des métadonnées
-export const startExtraction = (taskId: string): Promise<{ status: string }> =>
-  apiFetch(`/tasks/${taskId}/extract`, {
-    method: 'POST',
-  });
+  return response.json();
+};
 
-// Lancer la génération des proxies
-export const startProxyGeneration = (taskId: string): Promise<{ status: string }> =>
-  apiFetch(`/tasks/${taskId}/proxy/start`, {
-    method: 'POST',
-  });
+export const login = async (token: string): Promise<AuthResponse> => {
+  const result = await validateToken(token);
+  if (result.valid) {
+    setToken(token);
+  }
+  return result;
+};
 
-// Générer le proxy d'un fichier spécifique
-export const generateFileProxy = (fileId: string): Promise<{ status: string; proxy_path?: string }> =>
-  apiFetch(`/files/${fileId}/proxy`, {
-    method: 'POST',
-  });
+export const logout = (): void => {
+  clearToken();
+};
 
-// Supprimer une tâche
+// =============================================================================
+// TASKS - LIST & DETAILS
+// =============================================================================
+
+export const fetchTasks = (): Promise<{ tasks: PrepTask[] }> =>
+  apiFetch('/v2/tasks');
+
+export const fetchTask = (taskId: string): Promise<PrepTask> =>
+  apiFetch(`/v2/tasks/${taskId}`);
+
+export const fetchTaskRushes = (taskId: string): Promise<{ rushes: PrepRush[] }> =>
+  apiFetch(`/v2/tasks/${taskId}/rushes`);
+
+// =============================================================================
+// STATS
+// =============================================================================
+
+export const fetchStats = (): Promise<PrepStats> =>
+  apiFetch('/v2/stats');
+
+// =============================================================================
+// SYNC FROM BACKUP (B1)
+// =============================================================================
+
+export const syncFromBackup = (): Promise<SyncReport> =>
+  apiFetch('/sync', { method: 'POST' });
+
+// =============================================================================
+// WORKFLOW ACTIONS - WORKFLOW MANUEL V2 (2 étapes après sync)
+// =============================================================================
+
+// Lancer le scan + metadata (étape 1 après sync)
+// Le worker-meta fait scan + classification + extraction metadata en une passe
+export const startScan = (taskId: string): Promise<{ status: string; message: string }> =>
+  apiFetch(`/v2/tasks/${taskId}/scan`, { method: 'POST' });
+
+// Lancer la génération proxy (étape 2 après scan)
+export const startProxy = (taskId: string): Promise<{ status: string; message: string }> =>
+  apiFetch(`/v2/tasks/${taskId}/proxy`, { method: 'POST' });
+
+// =============================================================================
+// TASK CONTROL
+// =============================================================================
+
+// Mettre en pause
+export const pauseTask = (taskId: string): Promise<{ status: string }> =>
+  apiFetch(`/v2/tasks/${taskId}/pause`, { method: 'POST' });
+
+// Reprendre
+export const resumeTask = (taskId: string): Promise<{ status: string }> =>
+  apiFetch(`/v2/tasks/${taskId}/resume`, { method: 'POST' });
+
+// Archiver
+export const archiveTask = (taskId: string): Promise<{ status: string }> =>
+  apiFetch(`/v2/tasks/${taskId}/archive`, { method: 'POST' });
+
+// Supprimer
 export const deleteTask = (taskId: string): Promise<{ status: string }> =>
-  apiFetch(`/tasks/${taskId}`, {
-    method: 'DELETE',
-  });
+  apiFetch(`/v2/tasks/${taskId}`, { method: 'DELETE' });
 
 // =============================================================================
-// JOBS BRIQUE 1 (pour import)
+// FFMPEG CONTROL (Pause/Resume/Kill pendant génération proxy)
 // =============================================================================
 
-// Récupérer les jobs terminés de Brique 1 disponibles pour import
-export const fetchAvailableJobs = (): Promise<{ jobs: BackupJob[] }> =>
-  apiFetch('/backup/jobs');
+// Pause FFmpeg (SIGSTOP) - gèle immédiatement, reprise possible
+export const pauseFFmpeg = (taskId: string): Promise<{ status: string; message: string }> =>
+  apiFetch(`/v2/tasks/${taskId}/pause-ffmpeg`, { method: 'POST' });
+
+// Resume FFmpeg (SIGCONT) - reprend là où on en était
+export const resumeFFmpeg = (taskId: string): Promise<{ status: string; message: string }> =>
+  apiFetch(`/v2/tasks/${taskId}/resume-ffmpeg`, { method: 'POST' });
+
+// Kill Task - arrête FFmpeg et met TOUTE la tâche en ERROR
+export const killTask = (taskId: string): Promise<{ status: string; message: string }> =>
+  apiFetch(`/v2/tasks/${taskId}/kill`, { method: 'POST' });
 
 // =============================================================================
-// SYNC AVEC BRIQUE 1
+// PROXY QUEUE CONTROL
 // =============================================================================
 
-// Synchroniser les jobs depuis Brique 1
-export const syncFromBackup = (): Promise<{ message: string; status: string }> =>
-  apiFetch('/sync', {
-    method: 'POST',
-  });
+export const pauseProxyQueue = (): Promise<{ status: string }> =>
+  apiFetch('/v2/queue/pause', { method: 'POST' });
+
+export const resumeProxyQueue = (): Promise<{ status: string }> =>
+  apiFetch('/v2/queue/resume', { method: 'POST' });
+
+export const fetchProxyQueue = (): Promise<{ queue: PrepRush[]; paused: boolean }> =>
+  apiFetch('/v2/proxy/queue');
 
 // =============================================================================
-// FICHIERS
+// WORKER STATUS
 // =============================================================================
 
-// Détails d'un fichier
-export const fetchFile = (fileId: string): Promise<PrepFile> =>
-  apiFetch(`/files/${fileId}`);
+export interface WorkerStatus {
+  running: boolean;
+  last_heartbeat: string | null;
+  seconds_since_heartbeat?: number;
+  current_file: string | null;
+  stop_requested?: boolean;
+  message: string;
+}
 
-// Métadonnées d'un fichier
-export const fetchFileMetadata = (fileId: string): Promise<Record<string, unknown>> =>
-  apiFetch(`/files/${fileId}/metadata`);
+export const fetchWorkerStatus = (): Promise<WorkerStatus> =>
+  apiFetch('/v2/worker/status');
 
-// Extraire les métadonnées d'un fichier spécifique
-export const extractFileMetadata = (fileId: string): Promise<{ status: string }> =>
-  apiFetch(`/files/${fileId}/extract`, {
-    method: 'POST',
-  });
+export const stopWorker = (): Promise<{ status: string; message: string }> =>
+  apiFetch('/v2/worker/stop', { method: 'POST' });
+
+export const allowWorker = (): Promise<{ status: string; message: string }> =>
+  apiFetch('/v2/worker/allow', { method: 'POST' });
+
+// =============================================================================
+// HEALTH CHECK
+// =============================================================================
+
+export const checkHealth = (): Promise<{ status: string; version: string }> =>
+  apiFetch('/health');
+
+export const checkBackupHealth = (): Promise<{ available: boolean; url: string; status?: string; error?: string }> =>
+  apiFetch('/v2/backup/health');

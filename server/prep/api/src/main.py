@@ -29,12 +29,14 @@ from pydantic import BaseModel, Field
 
 import database as db
 from pipeline import (
-    run_pipeline,
     create_task_from_webhook,
     create_manual_task,
     check_task_completion,
+    run_proxy_step,
 )
 from brique1_sync import sync_all_verified_jobs, check_backup_api_health
+from config import get_prep_config, get_api_port
+import database as db_module  # Pour accéder aux statuts
 
 # Configuration logging
 logging.basicConfig(
@@ -43,11 +45,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Configuration
+# Configuration centralisée (depuis shared/config/settings.yaml)
 VERSION = "2.0.0"
-DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
-DASH_DIR = os.environ.get("DASH_DIR", "/app/dash")
-NAS_ROOT = os.environ.get("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
+_config = get_prep_config()
+DATA_DIR = _config.data_dir
+DASH_DIR = os.environ.get("DASH_DIR", "/app/dash")  # Spécifique au container
+NAS_ROOT = _config.data_mount
 
 
 # =============================================================================
@@ -211,17 +214,16 @@ async def get_sync_status():
 # =============================================================================
 
 @app.post("/api/webhook/backup-complete")
-async def webhook_backup_complete(
-    payload: WebhookPayload,
-    background_tasks: BackgroundTasks
-):
+async def webhook_backup_complete(payload: WebhookPayload):
     """
     Webhook appelé par Brique 1 quand un job passe en VERIFIED_OK.
-    Crée une tâche et lance le pipeline en background.
+    Crée une tâche en statut SYNCED (workflow manuel v2).
+
+    L'utilisateur doit ensuite cliquer sur "Scan" dans le dashboard.
     """
     logger.info(f"Webhook reçu: job={payload.job_id}, path={payload.final_path}")
 
-    # Créer la tâche
+    # Créer la tâche (statut SYNCED)
     task_id = create_task_from_webhook(
         job_id=payload.job_id,
         final_path=payload.final_path,
@@ -237,19 +239,10 @@ async def webhook_backup_complete(
             "message": f"Tâche déjà existante pour job {payload.job_id}"
         }
 
-    # Lancer le pipeline en background avec asyncio.create_task
-    # (background_tasks.add_task ne fonctionne pas bien avec les fonctions async)
-    asyncio.create_task(
-        run_pipeline(
-            task_id=task_id,
-            source_path=payload.final_path,
-        )
-    )
-
     return {
         "status": "accepted",
         "task_id": task_id,
-        "message": "Pipeline démarré en arrière-plan"
+        "message": "Tâche créée - En attente de scan (workflow manuel)"
     }
 
 
@@ -278,11 +271,12 @@ async def get_task(task_id: str):
 
 
 @app.post("/api/v2/tasks")
-async def create_task(
-    payload: ManualTaskCreate,
-    background_tasks: BackgroundTasks
-):
-    """Crée une tâche manuelle et lance le pipeline."""
+async def create_task(payload: ManualTaskCreate):
+    """
+    Crée une tâche manuelle en statut SYNCED (workflow manuel v2).
+
+    L'utilisateur doit ensuite cliquer sur "Scan" dans le dashboard.
+    """
     task_id = create_manual_task(
         source_path=payload.source_path,
         operator_name=payload.operator_name,
@@ -291,18 +285,10 @@ async def create_task(
         priority=payload.priority,
     )
 
-    # Lancer le pipeline en background avec asyncio.create_task
-    asyncio.create_task(
-        run_pipeline(
-            task_id=task_id,
-            source_path=payload.source_path,
-        )
-    )
-
     return {
         "status": "created",
         "task_id": task_id,
-        "message": "Pipeline démarré en arrière-plan"
+        "message": "Tâche créée - En attente de scan (workflow manuel)"
     }
 
 
@@ -470,6 +456,493 @@ async def worker_check_task_completion(task_id: str):
     return {"complete": is_complete}
 
 
+# Variable globale pour le heartbeat du worker
+_worker_last_heartbeat: Optional[str] = None
+_worker_current_file: Optional[str] = None
+_worker_stop_requested: bool = False
+
+
+@app.post("/api/v2/worker/heartbeat")
+async def worker_heartbeat(
+    current_file: Optional[str] = None,
+    worker_type: Optional[str] = Query(default="proxy", description="Type de worker: proxy ou meta")
+):
+    """
+    Reçoit un heartbeat du worker (appelé toutes les 5s par le worker).
+    Retourne stop_requested=True si l'arrêt a été demandé.
+
+    Args:
+        current_file: Fichier en cours de traitement
+        worker_type: "proxy" (défaut) ou "meta"
+    """
+    global _worker_last_heartbeat, _worker_current_file
+    global _worker_meta_last_heartbeat, _worker_meta_current_file
+    from datetime import datetime
+
+    now = datetime.now().isoformat()
+
+    if worker_type == "meta":
+        _worker_meta_last_heartbeat = now
+        _worker_meta_current_file = current_file
+    else:
+        _worker_last_heartbeat = now
+        _worker_current_file = current_file
+
+    return {"status": "ok", "stop_requested": _worker_stop_requested}
+
+
+@app.get("/api/v2/worker/status")
+async def get_worker_status():
+    """Retourne l'état du worker."""
+    from datetime import datetime, timedelta
+
+    if _worker_last_heartbeat is None:
+        return {
+            "running": False,
+            "last_heartbeat": None,
+            "current_file": None,
+            "message": "Worker jamais démarré"
+        }
+
+    last_hb = datetime.fromisoformat(_worker_last_heartbeat)
+    now = datetime.now()
+    delta = (now - last_hb).total_seconds()
+
+    # Le worker est considéré actif si heartbeat < 30 secondes
+    is_running = delta < 30
+
+    return {
+        "running": is_running,
+        "last_heartbeat": _worker_last_heartbeat,
+        "seconds_since_heartbeat": int(delta),
+        "current_file": _worker_current_file if is_running else None,
+        "stop_requested": _worker_stop_requested,
+        "message": "Worker actif" if is_running else f"Worker inactif (dernier heartbeat il y a {int(delta)}s)"
+    }
+
+
+@app.post("/api/v2/worker/stop")
+async def request_worker_stop():
+    """
+    Demande l'arrêt gracieux du worker.
+    Le worker s'arrêtera à son prochain heartbeat (dans les 5-10 secondes).
+    """
+    global _worker_stop_requested
+    _worker_stop_requested = True
+    return {"status": "stop_requested", "message": "Arrêt du worker demandé"}
+
+
+@app.post("/api/v2/worker/allow")
+async def allow_worker():
+    """
+    Réinitialise le flag d'arrêt pour permettre au worker de redémarrer.
+    À appeler avant de relancer le container worker.
+    """
+    global _worker_stop_requested
+    _worker_stop_requested = False
+    return {"status": "allowed", "message": "Worker autorisé à fonctionner"}
+
+
+# =============================================================================
+# Endpoints Worker Commands (Pause/Resume/Kill FFmpeg)
+# =============================================================================
+
+@app.get("/api/v2/tasks/{task_id}/worker-command")
+async def get_task_worker_command(task_id: str):
+    """
+    Récupère la commande en attente pour une tâche (utilisé par le worker).
+    Retourne PAUSE, RESUME, KILL ou null.
+    """
+    command = db.get_task_worker_command(task_id)
+    return {"task_id": task_id, "command": command}
+
+
+@app.delete("/api/v2/tasks/{task_id}/worker-command")
+async def clear_task_worker_command(task_id: str):
+    """Efface la commande worker après exécution."""
+    db.clear_task_worker_command(task_id)
+    return {"status": "cleared"}
+
+
+class TaskStatusUpdate(BaseModel):
+    """Mise à jour du statut d'une tâche."""
+    status: str
+    error_message: Optional[str] = None
+
+
+@app.patch("/api/v2/tasks/{task_id}/status")
+async def update_task_status(task_id: str, payload: TaskStatusUpdate):
+    """Met à jour le statut d'une tâche (utilisé par le worker)."""
+    task = db.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {task_id}")
+
+    db.update_task_status(task_id, payload.status, error_message=payload.error_message)
+    return {"status": "updated", "new_status": payload.status}
+
+
+@app.post("/api/v2/tasks/{task_id}/pause-ffmpeg")
+async def pause_task_ffmpeg(task_id: str):
+    """
+    Envoie une commande PAUSE à FFmpeg (SIGSTOP).
+    Le worker vérifie cette commande toutes les 0.5s pendant l'encodage.
+
+    Effet: FFmpeg est gelé immédiatement, le fichier proxy est préservé.
+    Reprise possible via resume-ffmpeg.
+    """
+    task = db.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {task_id}")
+
+    if task["status"] != "PROXYING":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Impossible de pauser: la tâche n'est pas en cours d'encodage (status: {task['status']})"
+        )
+
+    db.set_task_worker_command(task_id, "PAUSE")
+    return {
+        "status": "command_sent",
+        "command": "PAUSE",
+        "message": "Commande PAUSE envoyée au worker (SIGSTOP)"
+    }
+
+
+@app.post("/api/v2/tasks/{task_id}/resume-ffmpeg")
+async def resume_task_ffmpeg(task_id: str):
+    """
+    Envoie une commande RESUME à FFmpeg (SIGCONT).
+    Reprend l'encodage là où il s'était arrêté.
+    """
+    task = db.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {task_id}")
+
+    if task["status"] != "PAUSED_MID_TRANSCODE":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Impossible de reprendre: la tâche n'est pas en pause FFmpeg (status: {task['status']})"
+        )
+
+    db.set_task_worker_command(task_id, "RESUME")
+    return {
+        "status": "command_sent",
+        "command": "RESUME",
+        "message": "Commande RESUME envoyée au worker (SIGCONT)"
+    }
+
+
+@app.post("/api/v2/tasks/{task_id}/kill")
+async def kill_task(task_id: str):
+    """
+    Envoie une commande KILL à FFmpeg et arrête TOUTE la tâche.
+
+    Effet:
+    - FFmpeg est terminé (SIGTERM)
+    - Le fichier proxy en cours est supprimé
+    - La TÂCHE ENTIÈRE passe en ERROR "Arrêté par l'utilisateur"
+    - Le worker passe à la PROCHAINE TÂCHE (pas au fichier suivant)
+
+    La tâche peut être relancée plus tard si nécessaire.
+    """
+    task = db.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {task_id}")
+
+    # On peut kill une tâche en cours (PROXYING ou PAUSED_MID_TRANSCODE)
+    allowed = ["PROXYING", "PAUSED_MID_TRANSCODE"]
+    if task["status"] not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Impossible de kill: la tâche n'est pas en cours (status: {task['status']})"
+        )
+
+    db.set_task_worker_command(task_id, "KILL")
+    return {
+        "status": "command_sent",
+        "command": "KILL",
+        "message": "Commande KILL envoyée - la tâche passera en ERROR"
+    }
+
+
+# =============================================================================
+# Endpoints Worker-Meta v2.0 (scan + classification + métadonnées unifié)
+# =============================================================================
+# Le worker-meta gère maintenant:
+# 1. Scan du dossier source
+# 2. Classification par extension (VIDEO, AUDIO, PHOTO, SYMBIOTE, SYSTEM)
+# 3. FFprobe UNIQUE par fichier vidéo (classification + métadonnées complètes)
+# 4. Envoi des résultats à l'API
+#
+# Workflow simplifié: Sync → Scan+Meta → Proxies (3 étapes au lieu de 4)
+
+# Heartbeat séparé pour le worker-meta
+_worker_meta_last_heartbeat: Optional[str] = None
+_worker_meta_current_task: Optional[str] = None
+
+
+@app.get("/api/v2/scan/queue")
+async def get_scan_queue(limit: int = Query(default=1, le=10)):
+    """
+    Récupère les tâches en attente de scan (workflow unifié).
+    Utilisé par le worker-meta v2.0.
+
+    Retourne les tâches en statut SYNCED ou PENDING.
+    """
+    tasks = db.get_tasks_for_scan(limit=limit)
+    return {"tasks": tasks, "count": len(tasks)}
+
+
+class ScanResultPayload(BaseModel):
+    """Résultat complet du scan unifié (classification + métadonnées)."""
+    task_id: str
+    source_path: str
+    video_masters: List[Dict[str, Any]]
+    video_proxies: List[Dict[str, Any]]
+    video_unknown: List[Dict[str, Any]]
+    audio_files: List[Dict[str, Any]]
+    photo_files: List[Dict[str, Any]]
+    symbiotes: List[Dict[str, Any]]
+    total_scanned: int
+    total_size_bytes: int
+    scan_errors: List[str] = []
+
+
+@app.post("/api/v2/scan/result")
+async def submit_scan_result(payload: ScanResultPayload):
+    """
+    Reçoit les résultats du scan unifié du worker-meta v2.0.
+
+    Ce endpoint:
+    1. Crée les entrées rushes pour tous les fichiers classifiés
+    2. Stocke les métadonnées extraites (pour les VIDEO_MASTER)
+    3. Met à jour le statut de la tâche → SCANNED_WITH_META
+    4. Prépare les masters pour la file d'attente proxy
+    """
+    task = db.get_task(payload.task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {payload.task_id}")
+
+    logger.info(f"Résultat scan reçu pour {payload.task_id}: "
+                f"{len(payload.video_masters)} masters, "
+                f"{len(payload.video_proxies)} proxies, "
+                f"{len(payload.video_unknown)} unknown")
+
+    # Créer les rushes pour les VIDEO_MASTER (avec métadonnées)
+    masters_created = 0
+    for master in payload.video_masters:
+        logger.debug(f"Création rush pour master: {master.get('filename', 'unknown')}")
+        rush_id = db.create_rush_from_scan(
+            task_id=payload.task_id,
+            file_data=master,
+            category="video_master"
+        )
+        logger.info(f"Rush créé: {rush_id} pour {master.get('filename', 'unknown')}")
+        if rush_id:
+            masters_created += 1
+        else:
+            logger.warning(f"Échec création rush pour: {master.get('filename', 'unknown')}")
+
+    # Créer les rushes pour VIDEO_UNKNOWN (nécessitent review manuelle)
+    unknowns_created = 0
+    for unknown in payload.video_unknown:
+        rush_id = db.create_rush_from_scan(
+            task_id=payload.task_id,
+            file_data=unknown,
+            category="video_unknown"
+        )
+        if rush_id:
+            unknowns_created += 1
+
+    # Créer les rushes audio (si traitement audio activé)
+    audios_created = 0
+    for audio in payload.audio_files:
+        rush_id = db.create_rush_from_scan(
+            task_id=payload.task_id,
+            file_data=audio,
+            category="audio"
+        )
+        if rush_id:
+            audios_created += 1
+
+    # Créer les symbiotes (métadonnées liées)
+    symbiotes_created = 0
+    for symbiote in payload.symbiotes:
+        db.create_symbiote_from_scan(
+            task_id=payload.task_id,
+            file_data=symbiote
+        )
+        symbiotes_created += 1
+
+    # Mettre à jour les statistiques de la tâche
+    db.update_task_scan_stats(
+        task_id=payload.task_id,
+        total_scanned=payload.total_scanned,
+        total_size_bytes=payload.total_size_bytes,
+        video_masters_count=len(payload.video_masters),
+        video_proxies_count=len(payload.video_proxies),
+        video_unknown_count=len(payload.video_unknown),
+        audio_count=len(payload.audio_files),
+        photo_count=len(payload.photo_files),
+        symbiote_count=len(payload.symbiotes),
+        scan_errors=payload.scan_errors
+    )
+
+    # Mettre à jour le statut de la tâche
+    # SCANNED_WITH_META = prêt pour génération proxy (ou review si unknowns)
+    if len(payload.video_unknown) > 0:
+        new_status = "NEEDS_REVIEW"  # Des fichiers nécessitent une review
+    else:
+        new_status = "SCANNED"  # Prêt pour proxies
+
+    db.update_task_status(payload.task_id, new_status)
+
+    return {
+        "status": "success",
+        "task_id": payload.task_id,
+        "new_status": new_status,
+        "created": {
+            "video_masters": masters_created,
+            "video_unknown": unknowns_created,
+            "audio": audios_created,
+            "symbiotes": symbiotes_created
+        },
+        "needs_review": len(payload.video_unknown) > 0
+    }
+
+
+@app.post("/api/v2/scan/progress")
+async def update_scan_progress(task_id: str = Query(...), current: int = Query(...), total: int = Query(...)):
+    """Met à jour la progression du scan."""
+    db.update_task_progress(task_id, current, total)
+    return {"status": "ok"}
+
+
+# Legacy endpoint pour rétrocompatibilité
+@app.get("/api/v2/extract/queue")
+async def get_extraction_queue(limit: int = Query(default=10, le=50)):
+    """
+    [LEGACY] Récupère la file d'attente d'extraction metadata.
+    Redirige vers le nouveau workflow scan unifié.
+    """
+    # Dans le nouveau workflow, l'extraction est faite pendant le scan
+    # Cet endpoint retourne une liste vide
+    return {"rushes": [], "count": 0, "message": "Deprecated: use /api/v2/scan/queue"}
+
+
+class MetadataResult(BaseModel):
+    """Résultat d'extraction metadata."""
+    rush_id: str
+    success: bool
+    metadata: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+
+
+@app.post("/api/v2/extract/result")
+async def submit_extraction_result(payload: MetadataResult):
+    """
+    Reçoit le résultat d'extraction du worker-meta.
+    Met à jour les métadonnées du rush et vérifie si la tâche est complète.
+
+    Le worker-meta extrait toutes les métadonnées FFprobe disponibles:
+    - Basiques: duration_ms, framerate, resolution, width, height, codecs
+    - Colorimétrie: color_primaries, color_transfer, color_space, color_range, color_profile
+    - Vidéo avancé: pix_fmt, profile, level, field_order, aspect ratios, bitrate
+    - Audio: channels, sample_rate, bitrate, bit_depth
+    - Conteneur: format, creation_time, encoder
+    """
+    rush = db.get_rush(payload.rush_id)
+    if not rush:
+        raise HTTPException(status_code=404, detail="Rush non trouvé")
+
+    if payload.success and payload.metadata:
+        m = payload.metadata  # Alias pour lisibilité
+
+        # Mise à jour de TOUTES les métadonnées extraites
+        db.update_rush_metadata(
+            rush_id=payload.rush_id,
+            # Métadonnées basiques
+            duration_ms=m.get("duration_ms"),
+            framerate=m.get("framerate"),
+            resolution=m.get("resolution"),
+            width=m.get("width"),
+            height=m.get("height"),
+            codec_video=m.get("codec_video"),
+            codec_audio=m.get("codec_audio"),
+            color_profile=m.get("color_profile"),
+            timecode_start=m.get("timecode_start"),
+            audio_channels=m.get("audio_channels"),
+            audio_sample_rate=m.get("audio_sample_rate"),
+            bit_depth=m.get("bit_depth"),
+            # Colorimétrie (valeurs brutes pour FFmpeg)
+            color_primaries=m.get("color_primaries"),
+            color_transfer=m.get("color_transfer"),
+            color_space=m.get("color_space"),
+            color_range=m.get("color_range"),
+            # Vidéo avancé
+            pix_fmt=m.get("pix_fmt"),
+            profile=m.get("profile"),
+            level=m.get("level"),
+            field_order=m.get("field_order"),
+            sample_aspect_ratio=m.get("sample_aspect_ratio"),
+            display_aspect_ratio=m.get("display_aspect_ratio"),
+            avg_bitrate=m.get("avg_bitrate"),
+            # Audio avancé
+            audio_bitrate=m.get("audio_bitrate"),
+            audio_bit_depth=m.get("audio_bit_depth"),
+            # Conteneur
+            container_format=m.get("container_format"),
+            creation_time=m.get("creation_time"),
+            encoder=m.get("encoder"),
+            # Source
+            metadata_source="ffprobe",
+            metadata_confidence="RELIABLE",
+        )
+    else:
+        # Marquer comme erreur d'extraction
+        db.update_rush_metadata(
+            rush_id=payload.rush_id,
+            metadata_source="error",
+            metadata_confidence="FAILED",
+        )
+
+    # Vérifier si la tâche est complète
+    task_complete = db.check_task_extraction_complete(rush["task_id"])
+
+    return {
+        "status": "updated",
+        "task_complete": task_complete
+    }
+
+
+@app.get("/api/v2/worker-meta/status")
+async def get_worker_meta_status():
+    """Retourne l'état du worker-meta."""
+    from datetime import datetime
+
+    if _worker_meta_last_heartbeat is None:
+        return {
+            "running": False,
+            "last_heartbeat": None,
+            "current_file": None,
+            "message": "Worker-meta jamais démarré"
+        }
+
+    last_hb = datetime.fromisoformat(_worker_meta_last_heartbeat)
+    now = datetime.now()
+    delta = (now - last_hb).total_seconds()
+
+    is_running = delta < 30
+
+    return {
+        "running": is_running,
+        "last_heartbeat": _worker_meta_last_heartbeat,
+        "seconds_since_heartbeat": int(delta),
+        "current_file": _worker_meta_current_file if is_running else None,
+        "message": "Worker-meta actif" if is_running else f"Worker-meta inactif"
+    }
+
+
 # =============================================================================
 # Endpoints Export
 # =============================================================================
@@ -551,104 +1024,109 @@ async def get_task_legacy(task_id: str):
 
 
 # =============================================================================
-# Endpoints Actions sur les Tâches (pour Dashboard)
+# Endpoints Workflow Manuel (Dashboard B2)
 # =============================================================================
 
-@app.post("/api/tasks/{task_id}/classify")
-async def start_classification(task_id: str, background_tasks: BackgroundTasks):
+@app.post("/api/v2/tasks/{task_id}/scan")
+async def start_scan_step(task_id: str):
     """
-    Lance la classification et le hashing d'une tâche.
-    Appelé depuis le dashboard pour démarrer le traitement.
+    Lance l'étape SCAN via worker-meta.
+    Met la tâche en SCANNING - le worker-meta la traitera.
+
+    Workflow manuel v2: Sync → Scan (worker-meta) → Proxy
+    Le worker-meta fait scan + classification + extraction metadata en une passe.
+
+    Statuts autorisés: SYNCED, PENDING, ERROR
     """
     task = db.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {task_id}")
 
-    if task["status"] not in ("PENDING", "ERROR"):
-        return {
-            "status": "skipped",
-            "message": f"Tâche déjà en cours ou terminée (status: {task['status']})"
-        }
-
-    # Lancer le pipeline en background avec asyncio.create_task
-    asyncio.create_task(
-        run_pipeline(
-            task_id=task_id,
-            source_path=task["source_path"],
+    allowed_statuses = ["SYNCED", "PENDING", "ERROR"]
+    if task["status"] not in allowed_statuses:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Impossible de lancer scan: statut actuel '{task['status']}', autorisés: {allowed_statuses}"
         )
-    )
+
+    # Passer en SCANNING - le worker-meta récupèrera cette tâche
+    db.update_task_status(task_id, "SCANNING")
 
     return {
         "status": "started",
-        "message": "Classification démarrée"
+        "message": "Scan démarré (worker-meta)",
+        "task_id": task_id
     }
 
 
-@app.post("/api/tasks/{task_id}/extract")
-async def start_extraction(task_id: str):
+@app.post("/api/v2/tasks/{task_id}/proxy")
+async def start_proxy_step(task_id: str, background_tasks: BackgroundTasks):
     """
-    Lance l'extraction des métadonnées pour une tâche.
-    Note: Dans le flux normal, l'extraction est incluse dans le pipeline.
-    Cet endpoint permet de relancer uniquement l'extraction.
-    """
-    from pipeline import extract_metadata
+    Lance l'étape PROXY (mise en queue pour génération).
+    Le worker-proxy externe traitera la queue.
 
+    Workflow manuel v2: Sync → Scan (worker-meta) → Proxy (ce endpoint)
+
+    Statuts autorisés: SCANNED, ERROR
+    """
     task = db.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {task_id}")
 
-    db.update_task_status(task_id, "EXTRACTING")
+    allowed_statuses = ["SCANNED", "ERROR"]
+    if task["status"] not in allowed_statuses:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Impossible de lancer proxy: statut actuel '{task['status']}', autorisés: {allowed_statuses}"
+        )
 
-    try:
-        stats = extract_metadata(task_id)
-        db.update_task_stats(task_id)
+    # Vérifier qu'il y a des rushes à traiter
+    rush_count = task.get("rush_count", 0) or 0
+    if rush_count == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Aucun rush vidéo dans cette tâche - génération de proxy impossible"
+        )
+
+    # Exécuter directement (rapide - juste mise en queue)
+    report = run_proxy_step(task_id)
+
+    if report["success"]:
         return {
-            "status": "completed",
-            "stats": stats
+            "status": "queued",
+            "message": f"{report['queued_count']} rushes en file d'attente proxy",
+            "task_id": task_id,
+            "queued_count": report["queued_count"]
         }
-    except Exception as e:
-        db.update_task_status(task_id, "ERROR", error_message=str(e))
-        raise HTTPException(status_code=500, detail=str(e))
+    else:
+        raise HTTPException(status_code=500, detail=report["error"])
 
 
-@app.post("/api/tasks/{task_id}/proxy/start")
-async def start_proxy_generation(task_id: str):
-    """
-    Met tous les rushes d'une tâche en file d'attente proxy.
-    Le worker externe traitera la queue.
-    """
-    from pipeline import queue_for_proxy
-
-    task = db.get_task(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {task_id}")
-
-    db.update_task_status(task_id, "PROXYING")
-
-    queued_count = queue_for_proxy(task_id)
-    db.update_task_stats(task_id)
-
-    return {
-        "status": "queued",
-        "queued_count": queued_count,
-        "message": f"{queued_count} rushes en file d'attente proxy"
-    }
-
-
-@app.post("/api/tasks/{task_id}/pause")
-async def pause_task(task_id: str):
+@app.post("/api/v2/tasks/{task_id}/pause")
+async def pause_task_v2(task_id: str):
     """Met une tâche en pause."""
     task = db.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {task_id}")
 
+    # On ne peut pas pauser une tâche déjà terminée
+    final_statuses = ["COMPLETED", "COMPLETED_WITH_ERRORS", "SUCCESS", "WARNING"]
+    if task["status"] in final_statuses:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Impossible de pauser: tâche déjà terminée (status: {task['status']})"
+        )
+
     db.update_task_status(task_id, "PAUSED")
-    return {"status": "paused"}
+    return {"status": "paused", "task_id": task_id}
 
 
-@app.post("/api/tasks/{task_id}/resume")
-async def resume_task(task_id: str, background_tasks: BackgroundTasks):
-    """Reprend une tâche en pause."""
+@app.post("/api/v2/tasks/{task_id}/resume")
+async def resume_task_v2(task_id: str):
+    """
+    Reprend une tâche en pause.
+    Retourne au dernier statut d'attente approprié.
+    """
     task = db.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {task_id}")
@@ -656,15 +1134,85 @@ async def resume_task(task_id: str, background_tasks: BackgroundTasks):
     if task["status"] != "PAUSED":
         return {"status": "skipped", "message": "Tâche non en pause"}
 
-    # Reprendre là où on en était
-    asyncio.create_task(
-        run_pipeline(
-            task_id=task_id,
-            source_path=task["source_path"],
-        )
-    )
+    # Déterminer le statut de reprise basé sur l'avancement
+    rushes = db.get_rushes_by_task(task_id)
+    if not rushes:
+        # Pas encore de rushes = revenir à SYNCED
+        new_status = "SYNCED"
+    else:
+        # Vérifier si les métadonnées sont extraites
+        has_metadata = any(r.get("duration_ms") for r in rushes)
+        if not has_metadata:
+            new_status = "SCANNED"
+        else:
+            # Vérifier si les proxies sont en cours
+            in_proxy_queue = any(r.get("proxy_status") in ("QUEUED", "PROCESSING") for r in rushes)
+            if in_proxy_queue:
+                new_status = "PROXYING"
+            else:
+                new_status = "EXTRACTED"
 
-    return {"status": "resumed"}
+    db.update_task_status(task_id, new_status)
+    return {"status": "resumed", "task_id": task_id, "new_status": new_status}
+
+
+@app.post("/api/v2/tasks/{task_id}/archive")
+async def archive_task(task_id: str):
+    """Archive une tâche terminée."""
+    task = db.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Tâche non trouvée: {task_id}")
+
+    final_statuses = ["COMPLETED", "COMPLETED_WITH_ERRORS", "SUCCESS", "WARNING", "ERROR"]
+    if task["status"] not in final_statuses:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Seules les tâches terminées peuvent être archivées (status: {task['status']})"
+        )
+
+    # TODO: Ajouter un champ 'archived' dans la table tasks
+    # Pour l'instant, on ne fait rien de spécial
+    return {"status": "archived", "task_id": task_id}
+
+
+# =============================================================================
+# Endpoints Legacy (rétrocompatibilité avec ancien dashboard)
+# =============================================================================
+
+@app.post("/api/tasks/{task_id}/classify")
+async def start_classification_legacy(task_id: str, background_tasks: BackgroundTasks):
+    """
+    [LEGACY] Lance la classification. Redirige vers le nouveau workflow.
+    """
+    return await start_scan_step(task_id, background_tasks)
+
+
+@app.post("/api/tasks/{task_id}/extract")
+async def start_extraction_legacy(task_id: str, background_tasks: BackgroundTasks):
+    """
+    [LEGACY] Lance l'extraction. Redirige vers le nouveau workflow.
+    """
+    return await start_extract_step(task_id, background_tasks)
+
+
+@app.post("/api/tasks/{task_id}/proxy/start")
+async def start_proxy_legacy(task_id: str, background_tasks: BackgroundTasks):
+    """
+    [LEGACY] Lance les proxies. Redirige vers le nouveau workflow.
+    """
+    return await start_proxy_step(task_id, background_tasks)
+
+
+@app.post("/api/tasks/{task_id}/pause")
+async def pause_task_legacy(task_id: str):
+    """[LEGACY] Met une tâche en pause."""
+    return await pause_task_v2(task_id)
+
+
+@app.post("/api/tasks/{task_id}/resume")
+async def resume_task_legacy(task_id: str):
+    """[LEGACY] Reprend une tâche en pause."""
+    return await resume_task_v2(task_id)
 
 
 # =============================================================================
@@ -691,4 +1239,4 @@ if os.path.exists(DASH_DIR):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=9002)
+    uvicorn.run(app, host="0.0.0.0", port=get_api_port())

@@ -13,7 +13,9 @@ Tables:
 - symbiotes: Fichiers métadonnées associés (XML, SRT, etc.)
 - proxies: Index des proxies générés
 
-v2.0 - 2025-12-08
+Configuration: Voir /shared/config/settings.yaml
+
+v2.1 - 2025-12-10
 """
 
 import os
@@ -28,10 +30,22 @@ import logging
 import csv
 import io
 
+from config import get_prep_config
+
 logger = logging.getLogger(__name__)
 
-# Chemin de la base de données
-DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
+
+def _get_data_dir() -> str:
+    """Récupère le dossier data depuis la config centralisée."""
+    # Priorité: variable d'env > config
+    if os.environ.get("DATA_DIR"):
+        return os.environ["DATA_DIR"]
+    prep_config = get_prep_config()
+    return prep_config.data_dir
+
+
+# Chemin de la base de données (évalué au chargement du module)
+DATA_DIR = _get_data_dir()
 DB_PATH = os.path.join(DATA_DIR, "prep_index.db")
 
 
@@ -40,17 +54,32 @@ DB_PATH = os.path.join(DATA_DIR, "prep_index.db")
 # =============================================================================
 
 class TaskStatus(Enum):
-    """Statuts des tâches de préparation"""
-    PENDING = "PENDING"           # En attente de traitement
-    SCANNING = "SCANNING"         # Scan des fichiers en cours
-    HASHING = "HASHING"           # Calcul des signatures
-    EXTRACTING = "EXTRACTING"     # Extraction métadonnées
+    """Statuts des tâches de préparation - Workflow manuel v2"""
+    # États d'attente (workflow manuel)
+    PENDING = "PENDING"           # Tâche créée, attend action utilisateur
+    SYNCED = "SYNCED"             # Sync B1 OK, prête pour Scan
+    SCANNED = "SCANNED"           # Scan terminé, prête pour Metadata
+    EXTRACTED = "EXTRACTED"       # Metadata terminée, prête pour Proxy
+
+    # États en cours (traitement actif)
+    SCANNING = "SCANNING"         # Scan + Filter + Hash en cours
+    EXTRACTING = "EXTRACTING"     # Extraction métadonnées en cours
     PROXYING = "PROXYING"         # Génération proxies en cours
-    VERIFYING = "VERIFYING"       # Vérification miroir
-    SUCCESS = "SUCCESS"           # Terminé avec succès
-    WARNING = "WARNING"           # Terminé avec avertissements
-    ERROR = "ERROR"               # Échec
-    PAUSED = "PAUSED"             # Mis en pause manuellement
+    PAUSED_MID_TRANSCODE = "PAUSED_MID_TRANSCODE"  # FFmpeg en pause (SIGSTOP)
+
+    # États finaux
+    COMPLETED = "COMPLETED"       # Toutes étapes terminées avec succès
+    COMPLETED_WITH_ERRORS = "COMPLETED_WITH_ERRORS"  # Terminé mais erreurs sur certains fichiers
+
+    # États spéciaux
+    PAUSED = "PAUSED"             # Mis en pause par utilisateur (queue)
+    ERROR = "ERROR"               # Erreur bloquante
+
+    # Legacy (rétrocompatibilité)
+    HASHING = "HASHING"           # Ancien statut, redirigé vers SCANNING
+    VERIFYING = "VERIFYING"       # Ancien statut
+    SUCCESS = "SUCCESS"           # Ancien statut, redirigé vers COMPLETED
+    WARNING = "WARNING"           # Ancien statut, redirigé vers COMPLETED_WITH_ERRORS
 
 
 class TaskSource(Enum):
@@ -115,20 +144,33 @@ CREATE TABLE IF NOT EXISTS tasks (
     camera_name TEXT,
     shoot_date TEXT,
     manufacturer TEXT,                  -- RED, SONY, GOPRO, etc.
+    project_name TEXT,                  -- Nom du projet (depuis B1)
 
     -- Priorité et statut
     priority INTEGER DEFAULT 1,
     status TEXT DEFAULT 'PENDING',
     error_message TEXT,
 
+    -- Infos B1 (attendu avant scan)
+    expected_files INTEGER DEFAULT 0,   -- Nombre fichiers annoncé par B1
+    expected_size INTEGER DEFAULT 0,    -- Taille totale annoncée par B1 (bytes)
+
     -- Statistiques (mises à jour pendant le traitement)
-    total_files INTEGER DEFAULT 0,
-    rush_count INTEGER DEFAULT 0,
-    symbiote_count INTEGER DEFAULT 0,
+    total_files INTEGER DEFAULT 0,      -- TOUS les fichiers trouvés par scan
+    rush_count INTEGER DEFAULT 0,       -- Fichiers vidéo master (avec proxy)
+    audio_count INTEGER DEFAULT 0,      -- Fichiers audio (WAV, MP3, etc.)
+    photo_count INTEGER DEFAULT 0,      -- Fichiers photo (JPG, DNG, etc.)
+    symbiote_count INTEGER DEFAULT 0,   -- Fichiers métadonnées (XML, etc.)
+    parasite_count INTEGER DEFAULT 0,   -- Fichiers ignorés (ZIP, .DS_Store, etc.)
+    other_count INTEGER DEFAULT 0,      -- Fichiers divers (proxy cam, unknown, etc.)
     duplicate_count INTEGER DEFAULT 0,
     proxy_generated INTEGER DEFAULT 0,
     proxy_copied INTEGER DEFAULT 0,
     proxy_error INTEGER DEFAULT 0,
+
+    -- Commande worker (pour pause/resume/kill FFmpeg)
+    -- NULL = aucune commande, PAUSE = SIGSTOP, RESUME = SIGCONT, KILL = tuer tâche
+    worker_command TEXT,
 
     -- Timestamps
     created_at TEXT,
@@ -162,14 +204,40 @@ CREATE TABLE IF NOT EXISTS rushes (
     -- Métadonnées techniques (extraites par FFprobe)
     duration_ms INTEGER,
     framerate TEXT,                     -- "23.976", "25", "29.97"
-    resolution TEXT,                    -- "3840x2160"
+    resolution TEXT,                    -- "3840x2160" (legacy, gardé pour compatibilité)
+    width INTEGER,                      -- Largeur en pixels
+    height INTEGER,                     -- Hauteur en pixels
     codec_video TEXT,
     codec_audio TEXT,
-    color_profile TEXT,                 -- "S-Log3", "Rec709", "HLG"
+    color_profile TEXT,                 -- "S-Log3", "Rec709", "HLG" (simplifié pour affichage)
     timecode_start TEXT,                -- "01:00:00:00"
     audio_channels INTEGER,
     audio_sample_rate INTEGER,
     bit_depth INTEGER,
+
+    -- Métadonnées colorimétrie (valeurs brutes FFprobe pour FFmpeg)
+    color_primaries TEXT,               -- bt709, bt2020, etc.
+    color_transfer TEXT,                -- bt709, smpte2084, arib-std-b67, etc.
+    color_space TEXT,                   -- bt709, bt2020nc, bt2020c, etc.
+    color_range TEXT,                   -- tv (limited), pc (full)
+
+    -- Métadonnées vidéo avancées
+    pix_fmt TEXT,                       -- yuv420p, yuv420p10le, etc.
+    profile TEXT,                       -- Main, Main 10, High, etc.
+    level TEXT,                         -- 5.1, 51, etc.
+    field_order TEXT,                   -- progressive, tt, bb, tb, bt
+    sample_aspect_ratio TEXT,           -- 1:1, etc.
+    display_aspect_ratio TEXT,          -- 16:9, etc.
+    avg_bitrate INTEGER,                -- Bitrate moyen en bps
+
+    -- Métadonnées audio avancées
+    audio_bitrate INTEGER,              -- Bitrate audio en bps
+    audio_bit_depth INTEGER,            -- Profondeur bits audio (16, 24, etc.)
+
+    -- Métadonnées conteneur
+    container_format TEXT,              -- mov, mxf, mp4, etc.
+    creation_time TEXT,                 -- Date création fichier (si présente)
+    encoder TEXT,                       -- Encodeur utilisé
 
     -- Fiabilité des métadonnées
     metadata_source TEXT,               -- ffprobe, sidecar, both, copied
@@ -331,17 +399,83 @@ def init_database() -> None:
         else:
             logger.info(f"Base de données OK: {len(existing)} tables existantes")
 
+    # Migration: ajouter les nouvelles colonnes si elles n'existent pas
+    _migrate_schema()
+
     logger.info(f"Base de données initialisée: {DB_PATH}")
+
+
+def _migrate_schema() -> None:
+    """
+    Ajoute les nouvelles colonnes aux tables existantes (migration).
+    SQLite supporte ADD COLUMN mais pas DROP COLUMN.
+    """
+    migrations = [
+        # Colonnes ajoutées pour récupérer plus d'infos depuis B1
+        ("tasks", "project_name", "TEXT"),
+        ("tasks", "expected_files", "INTEGER DEFAULT 0"),
+        ("tasks", "expected_size", "INTEGER DEFAULT 0"),
+        ("tasks", "parasite_count", "INTEGER DEFAULT 0"),
+        # Colonnes ajoutées pour métadonnées complètes (v0.4.1)
+        ("rushes", "width", "INTEGER"),
+        ("rushes", "height", "INTEGER"),
+        ("rushes", "color_primaries", "TEXT"),
+        ("rushes", "color_transfer", "TEXT"),
+        ("rushes", "color_space", "TEXT"),
+        ("rushes", "color_range", "TEXT"),
+        ("rushes", "pix_fmt", "TEXT"),
+        ("rushes", "profile", "TEXT"),
+        ("rushes", "level", "TEXT"),
+        ("rushes", "field_order", "TEXT"),
+        ("rushes", "sample_aspect_ratio", "TEXT"),
+        ("rushes", "display_aspect_ratio", "TEXT"),
+        ("rushes", "avg_bitrate", "INTEGER"),
+        ("rushes", "audio_bitrate", "INTEGER"),
+        ("rushes", "audio_bit_depth", "INTEGER"),
+        ("rushes", "container_format", "TEXT"),
+        ("rushes", "creation_time", "TEXT"),
+        ("rushes", "encoder", "TEXT"),
+        # v2.2 - Comptage détaillé des fichiers (2025-12-10)
+        ("tasks", "audio_count", "INTEGER DEFAULT 0"),
+        ("tasks", "photo_count", "INTEGER DEFAULT 0"),
+        ("tasks", "other_count", "INTEGER DEFAULT 0"),
+        # v2.3 - Commande worker pour pause/resume/kill (2025-12-10)
+        ("tasks", "worker_command", "TEXT"),
+    ]
+
+    with get_connection() as conn:
+        # Récupérer les colonnes existantes des tables
+        existing_tasks_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        existing_rushes_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(rushes)").fetchall()
+        }
+
+        for table, column, col_type in migrations:
+            existing_columns = existing_tasks_columns if table == "tasks" else existing_rushes_columns
+            if column not in existing_columns:
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+                    logger.info(f"Migration: colonne {table}.{column} ajoutée")
+                except Exception as e:
+                    logger.warning(f"Migration {table}.{column}: {e}")
+
+        conn.commit()
 
 
 @contextmanager
 def get_connection():
-    """Context manager pour les connexions SQLite."""
+    """Context manager pour les connexions SQLite avec auto-commit."""
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
+        conn.commit()  # Auto-commit si pas d'exception
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -369,9 +503,26 @@ def create_task(
     camera_name: Optional[str] = None,
     shoot_date: Optional[str] = None,
     manufacturer: Optional[str] = None,
+    project_name: Optional[str] = None,
+    expected_files: int = 0,
+    expected_size: int = 0,
     priority: int = 1,
 ) -> str:
-    """Crée une nouvelle tâche de préparation."""
+    """Crée une nouvelle tâche de préparation.
+
+    Args:
+        source_path: Chemin du dossier source
+        source_type: Type de source (backup, manual)
+        job_id: ID du job B1 (si sync depuis B1)
+        operator_name: Nom du cadreur
+        camera_name: Nom de la caméra
+        shoot_date: Date de tournage
+        manufacturer: Fabricant caméra
+        project_name: Nom du projet (depuis B1)
+        expected_files: Nombre de fichiers attendu (depuis B1)
+        expected_size: Taille totale attendue en bytes (depuis B1)
+        priority: Niveau de priorité
+    """
     task_id = _generate_id("task")
     now = _now()
 
@@ -380,16 +531,18 @@ def create_task(
             INSERT INTO tasks (
                 id, source_type, job_id, source_path,
                 operator_name, camera_name, shoot_date, manufacturer,
+                project_name, expected_files, expected_size,
                 priority, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             task_id, source_type, job_id, source_path,
             operator_name, camera_name, shoot_date, manufacturer,
+            project_name, expected_files, expected_size,
             priority, TaskStatus.PENDING.value, now, now
         ))
         conn.commit()
 
-    logger.info(f"Tâche créée: {task_id} (source: {source_path})")
+    logger.info(f"Tâche créée: {task_id} (source: {source_path}, expected={expected_files} fichiers)")
     return task_id
 
 
@@ -442,13 +595,26 @@ def update_task_status(
     """Met à jour le statut d'une tâche."""
     now = _now()
 
+    # Statuts qui démarrent le traitement
+    start_statuses = [TaskStatus.SCANNING.value]
+
+    # Statuts finaux (terminés)
+    final_statuses = [
+        TaskStatus.COMPLETED.value,
+        TaskStatus.COMPLETED_WITH_ERRORS.value,
+        TaskStatus.ERROR.value,
+        # Legacy
+        TaskStatus.SUCCESS.value,
+        TaskStatus.WARNING.value,
+    ]
+
     with get_connection() as conn:
-        if status == TaskStatus.SCANNING.value:
+        if status in start_statuses:
             conn.execute("""
-                UPDATE tasks SET status = ?, started_at = ?, updated_at = ?
+                UPDATE tasks SET status = ?, started_at = COALESCE(started_at, ?), updated_at = ?
                 WHERE id = ?
             """, (status, now, now, task_id))
-        elif status in [TaskStatus.SUCCESS.value, TaskStatus.WARNING.value, TaskStatus.ERROR.value]:
+        elif status in final_statuses:
             conn.execute("""
                 UPDATE tasks SET status = ?, error_message = ?, completed_at = ?, updated_at = ?
                 WHERE id = ?
@@ -462,11 +628,18 @@ def update_task_status(
 
 
 def update_task_stats(task_id: str) -> None:
-    """Recalcule et met à jour les statistiques d'une tâche."""
+    """Met à jour les statistiques proxy d'une tâche.
+
+    ATTENTION: Cette fonction NE recalcule PAS total_files, rush_count, etc.
+    Ces valeurs sont définies par update_task_scan_stats() lors du scan
+    et ne doivent pas être écrasées lors de la génération des proxies.
+
+    Cette fonction met à jour UNIQUEMENT:
+    - duplicate_count, proxy_generated, proxy_copied, proxy_error
+    """
     with get_connection() as conn:
         stats = conn.execute("""
             SELECT
-                COUNT(*) as rush_count,
                 SUM(CASE WHEN is_duplicate = 1 THEN 1 ELSE 0 END) as duplicate_count,
                 SUM(CASE WHEN proxy_status = 'SUCCESS' THEN 1 ELSE 0 END) as proxy_generated,
                 SUM(CASE WHEN proxy_status = 'COPIED' THEN 1 ELSE 0 END) as proxy_copied,
@@ -474,17 +647,8 @@ def update_task_stats(task_id: str) -> None:
             FROM rushes WHERE task_id = ?
         """, (task_id,)).fetchone()
 
-        symbiote_count = conn.execute(
-            "SELECT COUNT(*) FROM symbiotes WHERE task_id = ?", (task_id,)
-        ).fetchone()[0]
-
-        total_files = (stats["rush_count"] or 0) + (symbiote_count or 0)
-
         conn.execute("""
             UPDATE tasks SET
-                total_files = ?,
-                rush_count = ?,
-                symbiote_count = ?,
                 duplicate_count = ?,
                 proxy_generated = ?,
                 proxy_copied = ?,
@@ -492,9 +656,6 @@ def update_task_stats(task_id: str) -> None:
                 updated_at = ?
             WHERE id = ?
         """, (
-            total_files,
-            stats["rush_count"] or 0,
-            symbiote_count or 0,
             stats["duplicate_count"] or 0,
             stats["proxy_generated"] or 0,
             stats["proxy_copied"] or 0,
@@ -513,6 +674,74 @@ def update_task_priority(task_id: str, priority: int) -> None:
             WHERE id = ?
         """, (priority, _now(), task_id))
         conn.commit()
+
+
+# =============================================================================
+# WORKER COMMANDS (pause/resume/kill FFmpeg)
+# =============================================================================
+
+def set_task_worker_command(task_id: str, command: str) -> None:
+    """
+    Définit une commande pour le worker FFmpeg.
+
+    Args:
+        task_id: ID de la tâche
+        command: PAUSE (SIGSTOP), RESUME (SIGCONT), KILL (tuer tâche)
+    """
+    valid_commands = ("PAUSE", "RESUME", "KILL")
+    if command not in valid_commands:
+        raise ValueError(f"Commande invalide: {command}. Valides: {valid_commands}")
+
+    with get_connection() as conn:
+        conn.execute("""
+            UPDATE tasks SET worker_command = ?, updated_at = ?
+            WHERE id = ?
+        """, (command, _now(), task_id))
+        conn.commit()
+
+    logger.info(f"Commande worker {command} définie pour tâche {task_id}")
+
+
+def get_task_worker_command(task_id: str) -> Optional[str]:
+    """
+    Récupère la commande worker en attente pour une tâche.
+
+    Returns:
+        Commande (PAUSE, RESUME, KILL) ou None si aucune
+    """
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT worker_command FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        return row["worker_command"] if row else None
+
+
+def clear_task_worker_command(task_id: str) -> None:
+    """Efface la commande worker après exécution."""
+    with get_connection() as conn:
+        conn.execute("""
+            UPDATE tasks SET worker_command = NULL, updated_at = ?
+            WHERE id = ?
+        """, (_now(), task_id))
+        conn.commit()
+
+
+def get_current_proxying_task() -> Optional[Dict[str, Any]]:
+    """
+    Récupère la tâche actuellement en cours de génération proxy.
+    Utilisé pour cibler les commandes pause/resume/kill.
+
+    Returns:
+        La tâche en statut PROXYING ou PAUSED_MID_TRANSCODE, ou None
+    """
+    with get_connection() as conn:
+        row = conn.execute("""
+            SELECT * FROM tasks
+            WHERE status IN ('PROXYING', 'PAUSED_MID_TRANSCODE')
+            ORDER BY started_at DESC
+            LIMIT 1
+        """).fetchone()
+        return dict(row) if row else None
 
 
 # =============================================================================
@@ -646,6 +875,8 @@ def update_rush_metadata(
     duration_ms: Optional[int] = None,
     framerate: Optional[str] = None,
     resolution: Optional[str] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
     codec_video: Optional[str] = None,
     codec_audio: Optional[str] = None,
     color_profile: Optional[str] = None,
@@ -653,16 +884,39 @@ def update_rush_metadata(
     audio_channels: Optional[int] = None,
     audio_sample_rate: Optional[int] = None,
     bit_depth: Optional[int] = None,
+    # Colorimétrie (valeurs brutes FFprobe)
+    color_primaries: Optional[str] = None,
+    color_transfer: Optional[str] = None,
+    color_space: Optional[str] = None,
+    color_range: Optional[str] = None,
+    # Vidéo avancé
+    pix_fmt: Optional[str] = None,
+    profile: Optional[str] = None,
+    level: Optional[str] = None,
+    field_order: Optional[str] = None,
+    sample_aspect_ratio: Optional[str] = None,
+    display_aspect_ratio: Optional[str] = None,
+    avg_bitrate: Optional[int] = None,
+    # Audio avancé
+    audio_bitrate: Optional[int] = None,
+    audio_bit_depth: Optional[int] = None,
+    # Conteneur
+    container_format: Optional[str] = None,
+    creation_time: Optional[str] = None,
+    encoder: Optional[str] = None,
+    # Métadonnées
     metadata_source: Optional[str] = None,
     metadata_confidence: Optional[str] = None,
 ) -> None:
-    """Met à jour les métadonnées d'un rush."""
+    """Met à jour les métadonnées d'un rush (toutes les colonnes extraites par FFprobe)."""
     with get_connection() as conn:
         conn.execute("""
             UPDATE rushes SET
                 duration_ms = COALESCE(?, duration_ms),
                 framerate = COALESCE(?, framerate),
                 resolution = COALESCE(?, resolution),
+                width = COALESCE(?, width),
+                height = COALESCE(?, height),
                 codec_video = COALESCE(?, codec_video),
                 codec_audio = COALESCE(?, codec_audio),
                 color_profile = COALESCE(?, color_profile),
@@ -670,24 +924,52 @@ def update_rush_metadata(
                 audio_channels = COALESCE(?, audio_channels),
                 audio_sample_rate = COALESCE(?, audio_sample_rate),
                 bit_depth = COALESCE(?, bit_depth),
+                color_primaries = COALESCE(?, color_primaries),
+                color_transfer = COALESCE(?, color_transfer),
+                color_space = COALESCE(?, color_space),
+                color_range = COALESCE(?, color_range),
+                pix_fmt = COALESCE(?, pix_fmt),
+                profile = COALESCE(?, profile),
+                level = COALESCE(?, level),
+                field_order = COALESCE(?, field_order),
+                sample_aspect_ratio = COALESCE(?, sample_aspect_ratio),
+                display_aspect_ratio = COALESCE(?, display_aspect_ratio),
+                avg_bitrate = COALESCE(?, avg_bitrate),
+                audio_bitrate = COALESCE(?, audio_bitrate),
+                audio_bit_depth = COALESCE(?, audio_bit_depth),
+                container_format = COALESCE(?, container_format),
+                creation_time = COALESCE(?, creation_time),
+                encoder = COALESCE(?, encoder),
                 metadata_source = COALESCE(?, metadata_source),
                 metadata_confidence = COALESCE(?, metadata_confidence),
                 updated_at = ?
             WHERE id = ?
         """, (
-            duration_ms, framerate, resolution, codec_video, codec_audio,
-            color_profile, timecode_start, audio_channels, audio_sample_rate,
-            bit_depth, metadata_source, metadata_confidence, _now(), rush_id
+            duration_ms, framerate, resolution, width, height,
+            codec_video, codec_audio, color_profile, timecode_start,
+            audio_channels, audio_sample_rate, bit_depth,
+            color_primaries, color_transfer, color_space, color_range,
+            pix_fmt, profile, level, field_order,
+            sample_aspect_ratio, display_aspect_ratio, avg_bitrate,
+            audio_bitrate, audio_bit_depth,
+            container_format, creation_time, encoder,
+            metadata_source, metadata_confidence, _now(), rush_id
         ))
         conn.commit()
 
 
 def copy_metadata_from_duplicate(rush_id: str, original_id: str) -> None:
-    """Copie les métadonnées d'un rush original vers un doublon."""
+    """Copie les métadonnées d'un rush original vers un doublon (toutes les colonnes)."""
     with get_connection() as conn:
         original = conn.execute(
-            """SELECT duration_ms, framerate, resolution, codec_video, codec_audio,
-                      color_profile, timecode_start, audio_channels, audio_sample_rate, bit_depth
+            """SELECT duration_ms, framerate, resolution, width, height,
+                      codec_video, codec_audio, color_profile, timecode_start,
+                      audio_channels, audio_sample_rate, bit_depth,
+                      color_primaries, color_transfer, color_space, color_range,
+                      pix_fmt, profile, level, field_order,
+                      sample_aspect_ratio, display_aspect_ratio, avg_bitrate,
+                      audio_bitrate, audio_bit_depth,
+                      container_format, creation_time, encoder
                FROM rushes WHERE id = ?""",
             (original_id,)
         ).fetchone()
@@ -695,17 +977,30 @@ def copy_metadata_from_duplicate(rush_id: str, original_id: str) -> None:
         if original:
             conn.execute("""
                 UPDATE rushes SET
-                    duration_ms = ?, framerate = ?, resolution = ?, codec_video = ?,
-                    codec_audio = ?, color_profile = ?, timecode_start = ?,
+                    duration_ms = ?, framerate = ?, resolution = ?, width = ?, height = ?,
+                    codec_video = ?, codec_audio = ?, color_profile = ?, timecode_start = ?,
                     audio_channels = ?, audio_sample_rate = ?, bit_depth = ?,
+                    color_primaries = ?, color_transfer = ?, color_space = ?, color_range = ?,
+                    pix_fmt = ?, profile = ?, level = ?, field_order = ?,
+                    sample_aspect_ratio = ?, display_aspect_ratio = ?, avg_bitrate = ?,
+                    audio_bitrate = ?, audio_bit_depth = ?,
+                    container_format = ?, creation_time = ?, encoder = ?,
                     metadata_source = 'copied', metadata_confidence = 'COPIED',
                     updated_at = ?
                 WHERE id = ?
             """, (
                 original["duration_ms"], original["framerate"], original["resolution"],
+                original["width"], original["height"],
                 original["codec_video"], original["codec_audio"], original["color_profile"],
                 original["timecode_start"], original["audio_channels"],
-                original["audio_sample_rate"], original["bit_depth"], _now(), rush_id
+                original["audio_sample_rate"], original["bit_depth"],
+                original["color_primaries"], original["color_transfer"],
+                original["color_space"], original["color_range"],
+                original["pix_fmt"], original["profile"], original["level"], original["field_order"],
+                original["sample_aspect_ratio"], original["display_aspect_ratio"], original["avg_bitrate"],
+                original["audio_bitrate"], original["audio_bit_depth"],
+                original["container_format"], original["creation_time"], original["encoder"],
+                _now(), rush_id
             ))
             conn.commit()
             logger.debug(f"Métadonnées copiées de {original_id} vers {rush_id}")
@@ -740,6 +1035,80 @@ def update_rush_manual_action(rush_id: str, action: str, notes: Optional[str] = 
             WHERE id = ?
         """, (action, notes, _now(), rush_id))
         conn.commit()
+
+
+# =============================================================================
+# WORKER-META: EXTRACTION QUEUE
+# =============================================================================
+
+def get_extraction_queue(limit: int = 10) -> List[Dict[str, Any]]:
+    """
+    Récupère les rushes en attente d'extraction metadata.
+
+    Retourne les rushes dont:
+    - La tâche est en statut EXTRACTING
+    - Le rush n'a pas encore de métadonnées (duration_ms est NULL)
+    - Le rush n'est pas en erreur d'extraction
+
+    Args:
+        limit: Nombre max de rushes à retourner
+
+    Returns:
+        Liste de rushes avec id, source_path, filename, task_id
+    """
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT r.id, r.source_path, r.filename, r.task_id, r.is_duplicate, r.duplicate_of_id
+            FROM rushes r
+            JOIN tasks t ON r.task_id = t.id
+            WHERE t.status = 'EXTRACTING'
+              AND r.duration_ms IS NULL
+              AND r.metadata_source IS NULL
+            ORDER BY t.priority ASC, r.created_at ASC
+            LIMIT ?
+        """, (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+
+def mark_rush_extracting(rush_id: str) -> None:
+    """Marque un rush comme en cours d'extraction."""
+    with get_connection() as conn:
+        conn.execute("""
+            UPDATE rushes SET metadata_source = 'extracting', updated_at = ?
+            WHERE id = ?
+        """, (_now(), rush_id))
+        conn.commit()
+
+
+def check_task_extraction_complete(task_id: str) -> bool:
+    """
+    Vérifie si tous les rushes d'une tâche ont été extraits.
+    Si oui, passe la tâche en EXTRACTED.
+
+    Returns:
+        True si extraction complète
+    """
+    with get_connection() as conn:
+        # Compter les rushes sans métadonnées
+        pending = conn.execute("""
+            SELECT COUNT(*) FROM rushes
+            WHERE task_id = ? AND duration_ms IS NULL AND metadata_source != 'error'
+        """, (task_id,)).fetchone()[0]
+
+        if pending == 0:
+            # Tous les rushes sont extraits
+            conn.execute("""
+                UPDATE tasks SET status = 'EXTRACTED', updated_at = ?
+                WHERE id = ? AND status = 'EXTRACTING'
+            """, (_now(), task_id))
+            conn.commit()
+
+            # Mettre à jour les stats
+            update_task_stats(task_id)
+            logger.info(f"Tâche {task_id}: extraction complète -> EXTRACTED")
+            return True
+
+        return False
 
 
 # =============================================================================
@@ -880,7 +1249,10 @@ def get_proxy_for_hash(deep_hash: str) -> Optional[Dict[str, Any]]:
 def get_proxy_queue(limit: int = 50) -> List[Dict[str, Any]]:
     """
     Récupère les rushes en attente de proxy, triés par priorité.
-    Gère la logique de copie pour les doublons.
+
+    WORKFLOW MANUEL: Seuls les rushes en status 'QUEUED' sont retournés.
+    Les rushes 'PENDING' attendent que l'utilisateur clique sur "Proxy"
+    pour être mis en 'QUEUED'.
     """
     # Vérifier si la queue est en pause
     if is_queue_paused():
@@ -891,7 +1263,7 @@ def get_proxy_queue(limit: int = 50) -> List[Dict[str, Any]]:
             SELECT r.*, t.priority, t.operator_name, t.camera_name
             FROM rushes r
             JOIN tasks t ON r.task_id = t.id
-            WHERE r.proxy_status IN ('PENDING', 'QUEUED')
+            WHERE r.proxy_status = 'QUEUED'
               AND (r.manual_action IS NULL OR r.manual_action NOT IN ('SKIP'))
               AND t.status NOT IN ('PAUSED', 'ERROR')
             ORDER BY t.priority ASC, r.proxy_queued_at ASC NULLS LAST, r.created_at ASC
@@ -1061,9 +1433,62 @@ def export_all_csv() -> str:
 # =============================================================================
 
 def get_dashboard_stats() -> Dict[str, Any]:
-    """Récupère les statistiques globales pour le dashboard."""
+    """
+    Récupère les statistiques globales pour le dashboard.
+
+    Retourne 4 catégories de stats:
+    - pending: tâches en attente (SYNCED, SCANNED, EXTRACTED)
+    - running: tâches en cours (SCANNING, EXTRACTING, PROXYING)
+    - completed: tâches terminées (COMPLETED, COMPLETED_WITH_ERRORS)
+    - totals: totaux globaux
+
+    Chaque catégorie contient: tasks, files, rushes, proxies, size_bytes
+    """
     with get_connection() as conn:
-        # Tâches par statut
+        # Définir les groupes de statuts
+        pending_statuses = ('PENDING', 'SYNCED', 'SCANNED', 'EXTRACTED', 'PAUSED')
+        running_statuses = ('SCANNING', 'EXTRACTING', 'PROXYING')
+        completed_statuses = ('COMPLETED', 'COMPLETED_WITH_ERRORS')
+
+        # Stats par catégorie
+        def get_category_stats(statuses):
+            placeholders = ','.join('?' * len(statuses))
+            row = conn.execute(f"""
+                SELECT
+                    COUNT(*) as tasks,
+                    COALESCE(SUM(total_files), 0) as files,
+                    COALESCE(SUM(rush_count), 0) as rushes,
+                    COALESCE(SUM(proxy_generated + proxy_copied), 0) as proxies,
+                    0 as size_bytes
+                FROM tasks WHERE status IN ({placeholders})
+            """, statuses).fetchone()
+            return {
+                "tasks": row["tasks"] or 0,
+                "files": row["files"] or 0,
+                "rushes": row["rushes"] or 0,
+                "proxies": row["proxies"] or 0,
+                "size_bytes": row["size_bytes"] or 0,
+            }
+
+        pending_stats = get_category_stats(pending_statuses)
+        running_stats = get_category_stats(running_statuses)
+        completed_stats = get_category_stats(completed_statuses)
+
+        # Totaux globaux
+        totals_row = conn.execute("""
+            SELECT
+                COUNT(*) as tasks,
+                COALESCE(SUM(total_files), 0) as files,
+                COALESCE(SUM(rush_count), 0) as rushes,
+                COALESCE(SUM(proxy_generated + proxy_copied), 0) as proxies
+            FROM tasks
+        """).fetchone()
+
+        total_size = conn.execute(
+            "SELECT COALESCE(SUM(file_size), 0) FROM rushes"
+        ).fetchone()[0]
+
+        # Tâches par statut (pour compatibilité)
         task_stats = conn.execute("""
             SELECT status, COUNT(*) as count FROM tasks GROUP BY status
         """).fetchall()
@@ -1072,13 +1497,6 @@ def get_dashboard_stats() -> Dict[str, Any]:
         proxy_stats = conn.execute("""
             SELECT proxy_status, COUNT(*) as count FROM rushes GROUP BY proxy_status
         """).fetchall()
-
-        # Totaux
-        total_rushes = conn.execute("SELECT COUNT(*) FROM rushes").fetchone()[0]
-        total_proxies = conn.execute("SELECT COUNT(*) FROM proxies").fetchone()[0]
-        total_duplicates = conn.execute(
-            "SELECT COUNT(*) FROM rushes WHERE is_duplicate = 1"
-        ).fetchone()[0]
 
         # État de la queue
         queue_paused = is_queue_paused()
@@ -1090,13 +1508,257 @@ def get_dashboard_stats() -> Dict[str, Any]:
         """).fetchall()
 
         return {
+            # Nouvelles stats par catégorie
+            "pending": pending_stats,
+            "running": running_stats,
+            "completed": completed_stats,
+            "totals": {
+                "tasks": totals_row["tasks"] or 0,
+                "files": totals_row["files"] or 0,
+                "rushes": totals_row["rushes"] or 0,
+                "proxies": totals_row["proxies"] or 0,
+                "size_bytes": total_size or 0,
+            },
+            # Legacy (compatibilité)
             "task_stats": {row["status"]: row["count"] for row in task_stats},
             "proxy_stats": {row["proxy_status"]: row["count"] for row in proxy_stats},
-            "totals": {
-                "rushes": total_rushes,
-                "proxies": total_proxies,
-                "duplicates": total_duplicates,
-            },
             "queue_paused": queue_paused,
             "recent_tasks": [dict(row) for row in recent],
         }
+
+
+# =============================================================================
+# WORKFLOW UNIFIÉ v2.0 (Scan + Classification + Métadonnées)
+# =============================================================================
+
+def get_tasks_for_scan(limit: int = 1) -> List[Dict[str, Any]]:
+    """
+    Récupère les tâches en attente de scan (workflow manuel v2).
+
+    Retourne les tâches en statut SCANNING, ordonnées par priorité.
+    Le statut SCANNING est posé par l'endpoint /api/v2/tasks/{id}/scan
+    quand l'utilisateur clique sur le bouton "Scan" du dashboard.
+    """
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT id as task_id, source_path, operator_name, camera_name, shoot_date, priority
+            FROM tasks
+            WHERE status = 'SCANNING'
+            ORDER BY priority ASC, created_at ASC
+            LIMIT ?
+        """, (limit,)).fetchall()
+
+        return [dict(row) for row in rows]
+
+
+def create_rush_from_scan(
+    task_id: str,
+    file_data: Dict[str, Any],
+    category: str = "video_master"
+) -> Optional[str]:
+    """
+    Crée un rush à partir des données du scan unifié (worker-meta).
+
+    Args:
+        task_id: ID de la tâche
+        file_data: Dict avec toutes les infos du fichier (classification + métadonnées)
+        category: "video_master", "video_unknown", "audio"
+
+    Returns:
+        rush_id si créé, None si erreur
+    """
+    import hashlib
+
+    rush_id = _generate_id("rush")
+    file_path = file_data.get("file_path", "")
+    file_size = file_data.get("file_size", 0)
+
+    # Générer un pseudo-hash basé sur path + size (pour compatibilité schéma)
+    # Note: pas de vraie déduplication, juste un identifiant unique
+    hash_input = f"{file_path}:{file_size}".encode('utf-8')
+    pseudo_hash = hashlib.sha256(hash_input).hexdigest()[:32]
+
+    # Résolution combinée si width/height présents
+    width = file_data.get("width")
+    height = file_data.get("height")
+    resolution = f"{width}x{height}" if width and height else file_data.get("resolution")
+
+    with get_connection() as conn:
+        try:
+            conn.execute("""
+                INSERT INTO rushes (
+                    id, task_id, deep_hash, file_size, source_path, relative_path,
+                    filename, extension, category,
+                    -- Métadonnées vidéo
+                    width, height, duration_ms, framerate, resolution,
+                    codec_video, codec_audio, color_profile,
+                    -- Métadonnées avancées
+                    color_primaries, color_transfer, color_space,
+                    audio_channels, audio_sample_rate,
+                    container_format, avg_bitrate, creation_time, timecode_start,
+                    -- Statut
+                    proxy_status, metadata_source, metadata_confidence,
+                    first_seen_at, created_at, updated_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?
+                )
+            """, (
+                rush_id, task_id, pseudo_hash, file_size, file_path, file_path,
+                file_data.get("filename"),
+                file_data.get("extension"),
+                category,
+                # Métadonnées vidéo
+                width,
+                height,
+                file_data.get("duration_ms"),
+                file_data.get("framerate"),
+                resolution,
+                file_data.get("codec_video"),
+                file_data.get("codec_audio"),
+                file_data.get("color_profile"),
+                # Métadonnées avancées
+                file_data.get("color_primaries"),
+                file_data.get("color_transfer"),
+                file_data.get("color_space"),
+                file_data.get("audio_channels"),
+                file_data.get("audio_sample_rate"),
+                file_data.get("container_format"),
+                file_data.get("avg_bitrate"),
+                file_data.get("creation_time"),
+                file_data.get("timecode_start"),
+                # Statut initial
+                "PENDING" if category == "video_master" else "SKIPPED",
+                "ffprobe" if width else "extension",
+                "RELIABLE" if width else "LOW",
+                _now(), _now(), _now()
+            ))
+
+            # Mettre à jour le compteur de rushes
+            conn.execute("""
+                UPDATE tasks SET rush_count = rush_count + 1, updated_at = ?
+                WHERE id = ?
+            """, (_now(), task_id))
+
+            return rush_id
+
+        except sqlite3.IntegrityError as e:
+            logger.debug(f"Rush déjà existant: {e}")
+            return None
+        except sqlite3.Error as e:
+            logger.error(f"Erreur SQLite création rush: {e}")
+            return None
+        except Exception as e:
+            logger.error(f"Erreur inattendue création rush: {e}")
+            return None
+
+
+def create_symbiote_from_scan(task_id: str, file_data: Dict[str, Any]) -> Optional[str]:
+    """Crée un symbiote à partir des données du scan."""
+    symbiote_id = _generate_id("sym")
+
+    # Calculer relative_path depuis source_path
+    source_path = file_data.get("file_path", "")
+    filename = file_data.get("filename", "")
+    relative_path = file_data.get("relative_path", filename)
+
+    # Déterminer le type de symbiote depuis l'extension
+    ext = file_data.get("extension", "")
+    symbiote_type = ext.lstrip(".").upper() if ext else None
+
+    with get_connection() as conn:
+        try:
+            conn.execute("""
+                INSERT INTO symbiotes (
+                    id, task_id, rush_id, source_path, relative_path,
+                    filename, extension, file_size, symbiote_type, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                symbiote_id,
+                task_id,
+                None,  # rush_id - liaison ultérieure
+                source_path,
+                relative_path,
+                filename,
+                ext,
+                file_data.get("file_size", 0),
+                symbiote_type,
+                _now()
+            ))
+            return symbiote_id
+        except sqlite3.IntegrityError:
+            return None
+
+
+def update_task_scan_stats(
+    task_id: str,
+    total_scanned: int,
+    total_size_bytes: int,
+    video_masters_count: int,
+    video_proxies_count: int,
+    video_unknown_count: int,
+    audio_count: int,
+    photo_count: int,
+    symbiote_count: int,
+    scan_errors: List[str] = None
+) -> None:
+    """Met à jour les statistiques de scan d'une tâche.
+
+    Stocke le comptage détaillé dans les colonnes dédiées:
+    - rush_count: vidéos master uniquement (nécessitant proxy)
+    - audio_count: fichiers audio
+    - photo_count: fichiers photo
+    - symbiote_count: fichiers métadonnées (XML, SRT, etc.)
+    - parasite_count: fichiers système ignorés (.DS_Store, etc.)
+    - other_count: fichiers divers (proxy caméra, unknown, etc.)
+
+    total_files = somme de toutes les catégories
+    """
+    # rush_count = masters uniquement (vidéos nécessitant proxy)
+    # other_count = proxy caméra + unknown (ne nécessitent pas de proxy)
+    other_total = video_proxies_count + video_unknown_count
+
+    with get_connection() as conn:
+        conn.execute("""
+            UPDATE tasks SET
+                total_files = ?,
+                rush_count = ?,
+                audio_count = ?,
+                photo_count = ?,
+                symbiote_count = ?,
+                parasite_count = ?,
+                other_count = ?,
+                expected_size = ?,
+                updated_at = ?
+            WHERE id = ?
+        """, (
+            total_scanned,
+            video_masters_count,  # Uniquement les vidéos master
+            audio_count,
+            photo_count,
+            symbiote_count,
+            0,  # parasite_count sera mis à jour séparément si besoin
+            other_total,  # proxy caméra + unknown
+            total_size_bytes,
+            _now(),
+            task_id
+        ))
+
+
+def update_task_progress(task_id: str, current: int, total: int) -> None:
+    """Met à jour la progression du scan."""
+    with get_connection() as conn:
+        progress = int((current / total) * 100) if total > 0 else 0
+        conn.execute("""
+            UPDATE tasks SET
+                scan_progress = ?,
+                updated_at = ?
+            WHERE id = ?
+        """, (progress, _now(), task_id))

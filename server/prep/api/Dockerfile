@@ -1,13 +1,12 @@
 # O-GMIT Prep API - Dockerfile
 # Backend FastAPI pour la préparation des rushes (Brique 2)
+# v2.3 - Image Alpine légère (scan/metadata délégués au worker-meta)
 
-FROM python:3.11-slim
+FROM python:3.11-alpine
 
-# Installer FFmpeg pour la génération des proxies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+# Installer uniquement curl pour healthcheck
+# FFprobe est dans worker-meta qui gère scan + classification + métadonnées
+RUN apk add --no-cache curl
 
 WORKDIR /app
 
@@ -21,5 +20,9 @@ COPY src/ .
 # Port API
 EXPOSE 9002
 
+# Healthcheck
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD curl -f http://localhost:9002/health || exit 1
+
 # Lancer l'API FastAPI
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "9002", "--reload"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "9002"]

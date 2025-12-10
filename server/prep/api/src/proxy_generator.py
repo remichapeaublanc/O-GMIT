@@ -3,7 +3,7 @@ O-GMIT Brique 2 - Proxy Generator
 ==================================
 Génération de proxies vidéo avec FFmpeg.
 
-Configuration par défaut (YAML):
+Configuration: Voir /shared/config/settings.yaml section "prep.ffmpeg"
 - Resolution: 1280x720
 - Codec: HEVC (avec fallback CPU si QSV indisponible)
 - Container: MOV
@@ -19,16 +19,14 @@ La structure après RUSHES est reproduite identiquement dans PROXIES.
 import os
 import subprocess
 import logging
-import yaml
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
 from dataclasses import dataclass
 from datetime import datetime
 
-logger = logging.getLogger(__name__)
+from config import get_prep_config
 
-# Timeout FFmpeg (10 minutes par défaut, ajusté selon durée)
-DEFAULT_TIMEOUT = 600  # 10 minutes
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -41,47 +39,27 @@ class ProxyConfig:
     container: str = "mov"
     suffix: str = "_Proxy"
     audio_codec: str = "copy"  # copy pour préserver l'audio original
+    timeout: int = 600  # 10 minutes par défaut
 
 
 def load_proxy_config() -> ProxyConfig:
     """
-    Charge la configuration proxy depuis settings.yaml.
+    Charge la configuration proxy depuis le module config centralisé.
 
     Returns:
-        ProxyConfig avec les valeurs du fichier ou défauts
+        ProxyConfig avec les valeurs de settings.yaml ou défauts
     """
-    config = ProxyConfig()
+    prep_config = get_prep_config()
 
-    # Chemins possibles pour settings.yaml
-    config_paths = [
-        "/app/config/settings.yaml",
-        "/volume1/O-GMIT_Server/shared/config/settings.yaml",
-        os.environ.get("CONFIG_DIR", "") + "/settings.yaml",
-    ]
-
-    settings = None
-    for path in config_paths:
-        if path and os.path.exists(path):
-            try:
-                with open(path, 'r') as f:
-                    settings = yaml.safe_load(f)
-                    logger.info(f"Config chargée depuis {path}")
-                    break
-            except Exception as e:
-                logger.warning(f"Erreur lecture config {path}: {e}")
-
-    if settings and "prep" in settings:
-        prep = settings["prep"]
-        if "ffmpeg" in prep:
-            ffmpeg = prep["ffmpeg"]
-            config.hwaccel = ffmpeg.get("hwaccel", config.hwaccel)
-            config.resolution = ffmpeg.get("resolution", config.resolution)
-            config.codec = ffmpeg.get("codec", config.codec)
-            config.quality = ffmpeg.get("quality", config.quality)
-            config.container = ffmpeg.get("container", config.container)
-            config.suffix = ffmpeg.get("suffix", config.suffix)
-
-    return config
+    return ProxyConfig(
+        hwaccel=prep_config.ffmpeg_hwaccel,
+        resolution=prep_config.ffmpeg_resolution,
+        codec=prep_config.ffmpeg_codec,
+        quality=prep_config.ffmpeg_quality,
+        container=prep_config.ffmpeg_container,
+        suffix=prep_config.ffmpeg_suffix,
+        timeout=prep_config.ffmpeg_timeout,
+    )
 
 
 def check_hwaccel_available(hwaccel: str) -> bool:
@@ -280,13 +258,14 @@ def generate_proxy(
     # Sortie
     cmd.append(output_path)
 
-    # Calculer le timeout
+    # Calculer le timeout (utilise config.timeout comme base)
+    base_timeout = config.timeout
     if duration_ms:
         # Timeout = 2x la durée + 60 secondes (pour l'overhead d'encodage)
         timeout = int(duration_ms / 1000 * 2) + 60
-        timeout = max(timeout, DEFAULT_TIMEOUT)
+        timeout = max(timeout, base_timeout)
     else:
-        timeout = DEFAULT_TIMEOUT * 3  # 30 min si durée inconnue
+        timeout = base_timeout * 3  # 30 min si durée inconnue
 
     logger.info(f"FFmpeg proxy: {os.path.basename(source_path)} → {os.path.basename(output_path)}")
     logger.debug(f"Commande: {' '.join(cmd)}")
@@ -350,36 +329,24 @@ def generate_proxy(
 
 def get_proxy_root() -> str:
     """
-    Récupère le dossier racine des proxies depuis la config.
+    Récupère le dossier racine des proxies depuis la config centralisée.
 
     Returns:
         Chemin du dossier proxy
     """
-    # Chemins possibles pour settings.yaml
-    config_paths = [
-        "/app/config/settings.yaml",
-        os.environ.get("CONFIG_DIR", "") + "/settings.yaml",
-    ]
-
-    for path in config_paths:
-        if path and os.path.exists(path):
-            try:
-                with open(path, 'r') as f:
-                    settings = yaml.safe_load(f)
-                    if settings and "prep" in settings:
-                        return settings["prep"].get("proxy_root", "/volume1/Proxies")
-            except Exception:
-                pass
-
-    # Défaut
-    return os.environ.get("PROXY_ROOT", "/app/mnt_data/Proxies")
+    prep_config = get_prep_config()
+    return prep_config.proxy_root
 
 
 class ProxyQueue:
     """Gestionnaire de file d'attente de proxies."""
 
-    def __init__(self, nas_root: str = "/app/mnt_data"):
+    def __init__(self, nas_root: Optional[str] = None):
         self.config = load_proxy_config()
+        # Utiliser la config centralisée si nas_root non fourni
+        if nas_root is None:
+            prep_config = get_prep_config()
+            nas_root = prep_config.data_mount
         self.nas_root = nas_root
         self.current_file_id: Optional[str] = None
         self.is_running = False

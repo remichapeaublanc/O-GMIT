@@ -1,39 +1,58 @@
-// Types pour l'API O-GMIT Prep (Brique 2)
+// Types pour l'API O-GMIT Prep (Brique 2) - Workflow Manuel v2
+//
+// WORKFLOW SIMPLIFIÉ À 3 ÉTAPES:
+//   1. SYNC    - Récupération des jobs depuis B1
+//   2. SCAN    - Classification + FFprobe (métadonnées incluses)
+//   3. PROXY   - Génération des proxies vidéo
+//
+// L'étape "Metadata" est maintenant fusionnée avec "Scan" dans le worker-meta.
 
 // =============================================================================
-// STATUTS DES TÂCHES PREP
+// STATUTS DES TÂCHES PREP - WORKFLOW MANUEL
 // =============================================================================
 
 export type TaskStatus =
-  | 'PENDING'           // Tâche en attente
-  | 'CLASSIFYING'       // Classification en cours
-  | 'EXTRACTING'        // Extraction métadonnées en cours
-  | 'PROXYING'          // Génération proxies en cours
-  | 'SUCCESS'           // Tâche terminée avec succès
-  | 'WARNING'           // Succès partiel (erreurs mineures)
-  | 'FAILED';           // Échec
+  // États d'attente (workflow manuel)
+  | 'PENDING'           // Tâche créée, aucune étape lancée
+  | 'SYNCED'            // Sync B1 OK, prête pour Scan
+  | 'SCANNED'           // Scan + Metadata terminés, prête pour Proxy
+  | 'EXTRACTED'         // [LEGACY] Alias de SCANNED (rétrocompatibilité)
+  | 'NEEDS_REVIEW'      // Scan terminé, certains fichiers nécessitent validation
+  // États en cours
+  | 'SCANNING'          // Scan + Classification + Metadata en cours
+  | 'EXTRACTING'        // [LEGACY] Alias de SCANNING
+  | 'PROXYING'          // Génération proxy en cours
+  | 'PAUSED_MID_TRANSCODE'  // FFmpeg en pause (SIGSTOP), reprise possible
+  // États finaux
+  | 'COMPLETED'         // Toutes étapes terminées
+  | 'COMPLETED_WITH_ERRORS'  // Terminé mais certains fichiers en erreur
+  // États spéciaux
+  | 'PAUSED'            // Mis en pause par l'utilisateur (queue)
+  | 'ERROR';            // Erreur bloquante
 
-export type ProxyStatus =
+export type RushStatus =
   | 'PENDING'           // En attente
-  | 'PROCESSING'        // En cours
-  | 'SUCCESS'           // Généré
+  | 'QUEUED'            // En queue pour proxy
+  | 'PROCESSING'        // Proxy en cours
+  | 'SUCCESS'           // Proxy généré
   | 'ERROR'             // Erreur
-  | 'SKIPPED';          // Non vidéo
+  | 'SKIPPED';          // Ignoré (non vidéo)
 
 export type FileType =
-  | 'RUSH'              // Fichier vidéo principal
-  | 'METADATA'          // Fichier métadonnées (XML, etc.)
-  | 'AUDIO'             // Fichier audio séparé
-  | 'PROXY'             // Proxy existant
-  | 'THUMBNAIL'         // Miniature
-  | 'OTHER';            // Autre
+  | 'rush'              // Fichier vidéo principal
+  | 'photo'             // Photo
+  | 'metadata'          // Fichier métadonnées (XML, BIM, etc.)
+  | 'system'            // Fichier système (.DS_Store, etc.)
+  | 'other';            // Autre
 
-export type MetadataConfidence =
-  | 'CERTAIN'           // Toutes sources concordent
-  | 'RELIABLE'          // Sources fiables concordent
-  | 'UNCERTAIN'         // Sources divergent légèrement
-  | 'INCONSISTENT'      // Sources contradictoires
-  | 'ABSENT';           // Aucune source
+export type Priority = 0 | 1 | 2 | 3 | 4;
+export const PRIORITY_LABELS: Record<Priority, string> = {
+  0: 'URGENT',
+  1: 'HIGH',
+  2: 'NORMAL',
+  3: 'LOW',
+  4: 'BATCH'
+};
 
 // =============================================================================
 // INTERFACES
@@ -41,167 +60,240 @@ export type MetadataConfidence =
 
 export interface PrepTask {
   id: string;
-  job_id?: string;                   // ID du job Brique 1
-  source_path: string;               // Chemin des rushes
-  status: TaskStatus | string;       // Statut (API peut renvoyer SCANNING, HASHING, etc.)
-  priority: number;                  // 0=URGENT, 1=FIFO, 2=BATCH
-  source_type: string;               // webhook, poll, manual
+  job_id?: string;              // ID du job Brique 1
+  source_path: string;          // Chemin des rushes
+  source_type: string;          // backup, manual
+  status: TaskStatus;           // Statut workflow manuel
+  priority: Priority;           // 0=URGENT, 1=HIGH, 2=NORMAL, 3=LOW, 4=BATCH
 
-  // Métadonnées du job Backup (API utilise operator_name, camera_name)
-  project_name?: string;
-  operator_name?: string;            // Nom de l'opérateur (API)
-  cadreur?: string;                  // Alias pour compatibilité
-  camera_name?: string;              // Nom de la caméra (API)
-  camera?: string;                   // Alias pour compatibilité
-  shoot_date?: string;
-  manufacturer?: string;             // RED, SONY, GOPRO, etc.
+  // Métadonnées
+  operator_name?: string;       // Nom du cadreur
+  camera_name?: string;         // Nom de la caméra
+  shoot_date?: string;          // Date de tournage
 
-  // Stats (API utilise rush_count, symbiote_count)
-  total_files: number;
-  rush_count?: number;               // Nombre de rushes (API)
-  rush_files?: number;               // Alias pour compatibilité
-  symbiote_count?: number;           // Fichiers métadonnées (API)
-  metadata_files?: number;           // Alias pour compatibilité
-  other_files?: number;
-  total_size?: number;               // Peut être null
+  // Stats fichiers (depuis B1)
+  expected_files?: number;      // Nombre fichiers annoncé par B1
+  expected_size?: number;       // Taille totale annoncée par B1 (bytes)
+  project_name?: string;        // Nom du projet depuis B1
 
-  // Progression proxy (API)
-  duplicate_count?: number;
-  proxy_generated?: number;
-  proxy_copied?: number;
-  proxy_error?: number;
+  // Stats fichiers (après scan) - comptage détaillé
+  total_files?: number;         // Nombre total après scan
+  rush_count?: number;          // Vidéos master (nécessitant proxy)
+  audio_count?: number;         // Fichiers audio (WAV, MP3, etc.)
+  photo_count?: number;         // Fichiers photo (JPG, DNG, etc.)
+  symbiote_count?: number;      // Fichiers métadonnées (XML, SRT, etc.)
+  parasite_count?: number;      // Fichiers système ignorés (.DS_Store, etc.)
+  other_count?: number;         // Fichiers divers (proxy cam, unknown, etc.)
+  total_size?: number;          // Taille totale en bytes
 
-  // Anciens champs (compatibilité)
-  files_extracted?: number;
-  files_proxied?: number;
-  proxy_success?: number;
+  // Progression proxy
+  proxy_queued?: number;        // En queue
+  proxy_success?: number;       // Générés avec succès
+  proxy_error?: number;         // Erreurs proxy
 
-  // Timestamps (API renvoie ISO strings)
-  created_at: string | number;
-  started_at?: string | number;
-  completed_at?: string | number;
+  // Timestamps
+  created_at: string;
+  started_at?: string;
+  completed_at?: string;
   updated_at?: string;
 
   // Erreur
   error_message?: string;
+
+  // Étape actuelle (pour affichage)
+  current_step?: 'sync' | 'scan' | 'extract' | 'proxy';
+  current_file?: string;        // Fichier en cours de traitement
 }
 
-export interface PrepFile {
+export interface PrepRush {
   id: string;
   task_id: string;
   filename: string;
   relative_path: string;
   file_type: FileType;
   size: number;
+  hash?: string;
 
-  // Métadonnées techniques
+  // Métadonnées techniques (FFprobe)
   duration_ms?: number;
   width?: number;
   height?: number;
   fps?: number;
   codec?: string;
+  bitrate?: number;
 
-  // Métadonnées extraites
+  // Métadonnées caméra
   timecode?: string;
   record_date?: string;
   camera_model?: string;
-  lens?: string;
-  iso?: number;
-  shutter_speed?: string;
-  aperture?: string;
-  white_balance?: string;
-
-  // Confiance
-  metadata_confidence?: MetadataConfidence;
-  metadata_sources?: string[];
 
   // Proxy
-  proxy_status: ProxyStatus;
+  proxy_status: RushStatus;
   proxy_path?: string;
   proxy_error?: string;
 
-  created_at: number;
+  created_at: string;
 }
 
-export interface TaskReport {
-  task_id: string;
-  task_name: string;
-  status: TaskStatus;
-  source_type: string;
-
-  // Stats fichiers
-  total_files: number;
-  rush_files: number;
-  metadata_files: number;
-  other_files: number;
-
-  // Métadonnées
-  files_with_metadata: number;
-  metadata_confidence_breakdown: Record<MetadataConfidence, number>;
-
-  // Proxies
-  proxies_generated: number;
-  proxies_pending: number;
-  proxies_error: number;
-  total_proxy_size: number;
-
-  // Timing
-  created_at: number;
-  completed_at?: number;
-  duration_seconds?: number;
+// Stats par catégorie (en attente, en cours, terminées, total)
+export interface CategoryStats {
+  tasks: number;
+  files: number;
+  rushes: number;
+  proxies: number;
+  size_bytes: number;
 }
 
 export interface PrepStats {
-  // Structure API v2
-  task_stats?: Record<string, number>;
-  proxy_stats?: Record<string, number>;
-  totals?: {
-    rushes: number;
-    proxies: number;
-    duplicates: number;
-  };
-  queue_paused?: boolean;
+  // Stats par catégorie (nouveau format)
+  pending?: CategoryStats;
+  running?: CategoryStats;
+  completed?: CategoryStats;
+  totals?: CategoryStats;
+
+  // Stats par statut (legacy)
+  task_stats: Record<string, number>;
+
+  // Stats proxy (format dynamique)
+  proxy_stats: Record<string, number>;
+
+  // État de la queue
+  queue_paused: boolean;
+
+  // Tâches récentes (pour affichage rapide)
   recent_tasks?: PrepTask[];
-
-  // Anciennes propriétés (compatibilité)
-  total_tasks?: number;
-  tasks_by_status?: Record<TaskStatus, number>;
-  total_files?: number;
-  total_size?: number;
-  proxies_generated?: number;
-  proxies_pending?: number;
 }
 
-export interface BackupJob {
-  id: string;
-  status: string;
-  destination_path: string;
-  final_path?: string;
-  project_name: string;
-  cadreur: string;
-  camera: string;
-  shoot_date: string;
-  total_files: number;
-  total_size: number;
-  created_at: number;
-  completed_at?: number;
+export interface SyncReport {
+  timestamp: string;
+  total_verified_jobs: number;
+  tasks_created: number;
+  tasks_skipped: number;
+  errors: number;
 }
 
 // =============================================================================
-// HELPERS
+// HELPERS - STATUS
 // =============================================================================
+
+// Statuts considérés comme "en cours"
+// Note: EXTRACTING est legacy (alias de SCANNING dans le nouveau workflow)
+const RUNNING_STATUSES: TaskStatus[] = ['SCANNING', 'EXTRACTING', 'PROXYING'];
+
+// Statuts où l'on peut lancer une étape (workflow 3 étapes)
+// Note: 'extract' est conservé pour rétrocompatibilité mais redirige vers 'scan'
+const ACTIONABLE_STATUSES: Record<string, TaskStatus[]> = {
+  scan: ['PENDING', 'SYNCED', 'ERROR', 'NEEDS_REVIEW'],
+  extract: ['SCANNED', 'ERROR'],  // [LEGACY] Alias de scan
+  proxy: ['SCANNED', 'EXTRACTED', 'NEEDS_REVIEW', 'ERROR'],  // EXTRACTED = SCANNED (legacy)
+};
 
 export const isRunningStatus = (status: TaskStatus | string): boolean =>
-  ['CLASSIFYING', 'EXTRACTING', 'PROXYING', 'SCANNING', 'HASHING', 'VERIFYING'].includes(status);
+  RUNNING_STATUSES.includes(status as TaskStatus);
 
 export const isErrorStatus = (status: TaskStatus | string): boolean =>
-  status === 'FAILED' || status === 'ERROR';
+  status === 'ERROR' || status === 'COMPLETED_WITH_ERRORS';
 
-export const isSuccessStatus = (status: TaskStatus | string): boolean =>
-  ['SUCCESS', 'WARNING'].includes(status);
+export const isCompletedStatus = (status: TaskStatus | string): boolean =>
+  status === 'COMPLETED' || status === 'COMPLETED_WITH_ERRORS';
 
 export const isPendingStatus = (status: TaskStatus | string): boolean =>
-  status === 'PENDING';
+  ['PENDING', 'SYNCED', 'SCANNED', 'EXTRACTED', 'NEEDS_REVIEW'].includes(status);
+
+export const isPausedStatus = (status: TaskStatus | string): boolean =>
+  status === 'PAUSED';
+
+export const isPausedMidTranscode = (status: TaskStatus | string): boolean =>
+  status === 'PAUSED_MID_TRANSCODE';
+
+export const canStartStep = (status: TaskStatus | string, step: 'scan' | 'extract' | 'proxy'): boolean =>
+  ACTIONABLE_STATUSES[step]?.includes(status as TaskStatus) ?? false;
+
+// =============================================================================
+// HELPERS - DISPLAY
+// =============================================================================
+
+export const getStatusColor = (status: TaskStatus | string): string => {
+  switch (status) {
+    case 'COMPLETED': return 'text-emerald-400';
+    case 'COMPLETED_WITH_ERRORS': return 'text-orange-400';
+    case 'SCANNING':
+    case 'EXTRACTING':
+    case 'PROXYING': return 'text-blue-400';
+    case 'PAUSED_MID_TRANSCODE': return 'text-yellow-400';  // FFmpeg en pause
+    case 'SYNCED':
+    case 'SCANNED':
+    case 'EXTRACTED': return 'text-cyan-400';
+    case 'PAUSED': return 'text-yellow-400';
+    case 'ERROR': return 'text-red-400';
+    case 'PENDING':
+    default: return 'text-gray-400';
+  }
+};
+
+export const getStatusBgColor = (status: TaskStatus | string): string => {
+  switch (status) {
+    case 'COMPLETED': return 'bg-emerald-500/20 border-emerald-500/30';
+    case 'COMPLETED_WITH_ERRORS': return 'bg-orange-500/20 border-orange-500/30';
+    case 'SCANNING':
+    case 'EXTRACTING':
+    case 'PROXYING': return 'bg-blue-500/20 border-blue-500/30';
+    case 'PAUSED_MID_TRANSCODE': return 'bg-yellow-500/20 border-yellow-500/30';  // FFmpeg en pause
+    case 'SYNCED':
+    case 'SCANNED':
+    case 'EXTRACTED': return 'bg-cyan-500/20 border-cyan-500/30';
+    case 'PAUSED': return 'bg-yellow-500/20 border-yellow-500/30';
+    case 'ERROR': return 'bg-red-500/20 border-red-500/30';
+    case 'PENDING':
+    default: return 'bg-gray-500/20 border-gray-500/30';
+  }
+};
+
+export const getStatusLabel = (status: TaskStatus | string): string => {
+  switch (status) {
+    case 'PENDING': return 'En attente';
+    case 'SYNCED': return 'Synchronisé';
+    case 'SCANNED': return 'Scanné';  // Scan + Metadata terminés
+    case 'EXTRACTED': return 'Scanné';  // [LEGACY] Alias de SCANNED
+    case 'NEEDS_REVIEW': return 'À vérifier';  // Fichiers nécessitent validation
+    case 'SCANNING': return 'Scan...';  // Scan + Classification + Metadata
+    case 'EXTRACTING': return 'Scan...';  // [LEGACY] Alias de SCANNING
+    case 'PROXYING': return 'Proxies...';
+    case 'PAUSED_MID_TRANSCODE': return 'Pause FFmpeg';  // FFmpeg en pause SIGSTOP
+    case 'COMPLETED': return 'Terminé';
+    case 'COMPLETED_WITH_ERRORS': return 'Terminé (erreurs)';
+    case 'PAUSED': return 'En pause';
+    case 'ERROR': return 'Erreur';
+    default: return status;
+  }
+};
+
+export const getPriorityColor = (priority: Priority): string => {
+  switch (priority) {
+    case 0: return 'text-red-400';      // URGENT
+    case 1: return 'text-orange-400';   // HIGH
+    case 2: return 'text-gray-400';     // NORMAL
+    case 3: return 'text-blue-400';     // LOW
+    case 4: return 'text-purple-400';   // BATCH
+    default: return 'text-gray-400';
+  }
+};
+
+export const getRushStatusColor = (status: RushStatus): string => {
+  switch (status) {
+    case 'SUCCESS': return 'text-emerald-400';
+    case 'PROCESSING': return 'text-blue-400';
+    case 'QUEUED': return 'text-cyan-400';
+    case 'ERROR': return 'text-red-400';
+    case 'PENDING': return 'text-gray-400';
+    case 'SKIPPED': return 'text-gray-500';
+    default: return 'text-gray-400';
+  }
+};
+
+// =============================================================================
+// HELPERS - FORMAT
+// =============================================================================
 
 export const formatBytes = (bytes?: number | null): string => {
   if (bytes === undefined || bytes === null || isNaN(bytes)) return '0 o';
@@ -212,42 +304,22 @@ export const formatBytes = (bytes?: number | null): string => {
   return `${bytes} o`;
 };
 
-export const formatBytesRound = (bytes: number): string => {
-  if (bytes >= 1e12) return `${Math.round(bytes / 1e12)} To`;
-  if (bytes >= 1e9) return `${Math.round(bytes / 1e9)} Go`;
-  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} Mo`;
-  if (bytes >= 1e3) return `${Math.round(bytes / 1e3)} Ko`;
-  return `${bytes} o`;
-};
-
-export const formatDuration = (ms: number): string => {
+export const formatDuration = (ms?: number | null): string => {
+  if (!ms) return '-';
   const seconds = Math.floor(ms / 1000);
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
 
   if (hours > 0) {
-    return `${hours}h ${minutes % 60}m ${seconds % 60}s`;
+    return `${hours}:${String(minutes % 60).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   }
-  if (minutes > 0) {
-    return `${minutes}m ${seconds % 60}s`;
-  }
-  return `${seconds}s`;
+  return `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
 };
 
-export const formatDate = (value?: string | number | null): string => {
+export const formatDate = (value?: string | null): string => {
   if (!value) return '-';
-
-  let date: Date;
-  if (typeof value === 'number') {
-    // Unix timestamp
-    date = new Date(value * 1000);
-  } else {
-    // ISO string ou autre format string
-    date = new Date(value);
-  }
-
+  const date = new Date(value);
   if (isNaN(date.getTime())) return '-';
-
   return date.toLocaleString('fr-FR', {
     day: '2-digit',
     month: '2-digit',
@@ -256,93 +328,103 @@ export const formatDate = (value?: string | number | null): string => {
   });
 };
 
-export const getStatusColor = (status: TaskStatus | string): string => {
+export const formatDateShort = (value?: string | null): string => {
+  if (!value) return '-';
+  const date = new Date(value);
+  if (isNaN(date.getTime())) return '-';
+  return date.toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+};
+
+// =============================================================================
+// STEP HELPERS - WORKFLOW 3 ÉTAPES
+// =============================================================================
+// Le workflow est maintenant simplifié à 3 étapes:
+//   1. SYNC   - Récupération des jobs depuis B1
+//   2. SCAN   - Classification + FFprobe (métadonnées incluses) via worker-meta
+//   3. PROXY  - Génération des proxies vidéo via worker-proxy
+//
+// L'ancienne étape 'extract' est conservée pour rétrocompatibilité mais
+// redirige vers 'scan' car les métadonnées sont maintenant extraites
+// pendant le scan.
+
+export type Step = 'sync' | 'scan' | 'extract' | 'proxy';
+
+// Workflow visuel: 3 étapes (extract masqué car fusionné avec scan)
+export const STEPS: Step[] = ['sync', 'scan', 'proxy'];
+
+// Tous les steps pour rétrocompatibilité API
+export const ALL_STEPS: Step[] = ['sync', 'scan', 'extract', 'proxy'];
+
+export const getStepLabel = (step: Step): string => {
+  switch (step) {
+    case 'sync': return 'Sync';
+    case 'scan': return 'Scan';  // Inclut maintenant classification + metadata
+    case 'extract': return 'Scan';  // [LEGACY] Alias de scan
+    case 'proxy': return 'Proxy';
+  }
+};
+
+export const getStepFromStatus = (status: TaskStatus): Step | null => {
   switch (status) {
-    case 'SUCCESS': return 'text-emerald-400';
-    case 'WARNING': return 'text-yellow-400';
-    case 'FAILED': return 'text-red-400';
-    case 'CLASSIFYING':
-    case 'EXTRACTING':
-    case 'PROXYING':
-    case 'SCANNING':
-    case 'HASHING':
-    case 'VERIFYING': return 'text-blue-400';
-    case 'PENDING': return 'text-gray-400';
-    default: return 'text-gray-400';
+    case 'PENDING': return null;
+    case 'SYNCED': return 'sync';
+    case 'SCANNING': return 'scan';
+    case 'EXTRACTING': return 'scan';  // [LEGACY] = SCANNING
+    case 'SCANNED': return 'scan';
+    case 'EXTRACTED': return 'scan';   // [LEGACY] = SCANNED
+    case 'NEEDS_REVIEW': return 'scan';
+    case 'PROXYING': return 'proxy';
+    case 'COMPLETED':
+    case 'COMPLETED_WITH_ERRORS': return 'proxy';
+    default: return null;
   }
 };
 
-export const getStatusBgColor = (status: TaskStatus | string): string => {
+export const isStepCompleted = (status: TaskStatus, step: Step): boolean => {
+  // Une étape est complétée quand on est au moins au statut d'attente suivant
+  // SYNCED = sync terminé, SCANNED = scan terminé (inclut metadata)
+  // Note: 'extract' est considéré terminé en même temps que 'scan'
+  const stepOrder: Record<Step, number> = { sync: 1, scan: 2, extract: 2, proxy: 3 };
+  const statusOrder: Record<TaskStatus, number> = {
+    PENDING: 0,
+    SYNCED: 1,            // sync terminé
+    SCANNING: 1.5,
+    EXTRACTING: 1.5,      // [LEGACY] = SCANNING
+    SCANNED: 2,           // scan + metadata terminés
+    EXTRACTED: 2,         // [LEGACY] = SCANNED
+    NEEDS_REVIEW: 2,      // scan terminé mais review nécessaire
+    PROXYING: 2.5,
+    PAUSED_MID_TRANSCODE: 2.5,  // FFmpeg en pause pendant proxy
+    COMPLETED: 3,         // proxy terminé
+    COMPLETED_WITH_ERRORS: 3,
+    PAUSED: 0,            // On ne sait pas où on en est
+    ERROR: 0,
+  };
+  return statusOrder[status] >= stepOrder[step];
+};
+
+export const isStepRunning = (status: TaskStatus, step: Step): boolean => {
+  switch (step) {
+    case 'scan': return status === 'SCANNING' || status === 'EXTRACTING';
+    case 'extract': return status === 'SCANNING' || status === 'EXTRACTING';  // [LEGACY]
+    case 'proxy': return status === 'PROXYING' || status === 'PAUSED_MID_TRANSCODE';
+    default: return false;
+  }
+};
+
+export const getNextStep = (status: TaskStatus): Step | null => {
+  // Workflow 3 étapes: sync → scan → proxy
   switch (status) {
-    case 'SUCCESS': return 'bg-emerald-500/20 border-emerald-500/30';
-    case 'WARNING': return 'bg-yellow-500/20 border-yellow-500/30';
-    case 'FAILED': return 'bg-red-500/20 border-red-500/30';
-    case 'CLASSIFYING':
-    case 'EXTRACTING':
-    case 'PROXYING':
-    case 'SCANNING':
-    case 'HASHING':
-    case 'VERIFYING': return 'bg-blue-500/20 border-blue-500/30';
-    case 'PENDING': return 'bg-gray-500/20 border-gray-500/30';
-    default: return 'bg-gray-500/20 border-gray-500/30';
-  }
-};
-
-export const getStatusLabel = (status: TaskStatus | string): string => {
-  switch (status) {
-    case 'PENDING': return 'En attente';
-    case 'CLASSIFYING': return 'Classification...';
-    case 'EXTRACTING': return 'Extraction...';
-    case 'PROXYING': return 'Proxies...';
-    case 'SCANNING': return 'Scan...';
-    case 'HASHING': return 'Hachage...';
-    case 'VERIFYING': return 'Vérification...';
-    case 'SUCCESS': return 'Terminé';
-    case 'WARNING': return 'Terminé (avertissements)';
-    case 'FAILED': return 'Échec';
-    default: return status;
-  }
-};
-
-export const getConfidenceColor = (confidence: MetadataConfidence): string => {
-  switch (confidence) {
-    case 'CERTAIN': return 'text-emerald-400';
-    case 'RELIABLE': return 'text-green-400';
-    case 'UNCERTAIN': return 'text-yellow-400';
-    case 'INCONSISTENT': return 'text-orange-400';
-    case 'ABSENT': return 'text-gray-400';
-    default: return 'text-gray-400';
-  }
-};
-
-export const getPriorityLabel = (priority: number): string => {
-  switch (priority) {
-    case 0: return 'URGENT';
-    case 1: return 'FIFO';
-    case 2: return 'BATCH';
-    case 3: return 'ON_DEMAND';
-    default: return `P${priority}`;
-  }
-};
-
-export const getProxyStatusLabel = (status: ProxyStatus): string => {
-  switch (status) {
-    case 'PENDING': return 'En attente';
-    case 'PROCESSING': return 'En cours...';
-    case 'SUCCESS': return 'Généré';
-    case 'ERROR': return 'Erreur';
-    case 'SKIPPED': return 'Ignoré';
-    default: return status;
-  }
-};
-
-export const getProxyStatusColor = (status: ProxyStatus): string => {
-  switch (status) {
-    case 'SUCCESS': return 'text-emerald-400';
-    case 'PROCESSING': return 'text-blue-400';
-    case 'ERROR': return 'text-red-400';
-    case 'PENDING': return 'text-gray-400';
-    case 'SKIPPED': return 'text-gray-500';
-    default: return 'text-gray-400';
+    case 'PENDING':
+    case 'SYNCED': return 'scan';
+    case 'SCANNED':
+    case 'EXTRACTED':       // [LEGACY] = SCANNED
+    case 'NEEDS_REVIEW': return 'proxy';
+    default: return null;
   }
 };

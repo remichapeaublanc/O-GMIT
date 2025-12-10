@@ -1,9 +1,9 @@
 # B2 PREP - Contexte Claude Code
 
-**Version brique:** v0.3.0
+**Version brique:** v0.4.0
 **Version globale:** v12.5.0
-**Statut:** DÉVELOPPEMENT (~33% complet)
-**Date:** 2025-12-09
+**Statut:** DÉVELOPPEMENT (~40% complet)
+**Date:** 2025-12-10
 **Audit:** [AUDIT_BRIQUE2_CODE_VS_SPECS_2025-12-09.md](docs/AUDIT_BRIQUE2_CODE_VS_SPECS_2025-12-09.md)
 
 ---
@@ -14,11 +14,29 @@
 
 ### Containers Docker
 
-| Container | Port | Description |
-|-----------|------|-------------|
-| `ogmit-prep-api` | 9002 | Backend FastAPI - Orchestration |
-| `ogmit-prep-dash` | 8502 | Dashboard React - Interface |
-| `ogmit-prep-worker` | - | Worker FFmpeg - Encodage (interne) |
+| Container | Image | Port | Description |
+|-----------|-------|------|-------------|
+| `ogmit-prep-api` | Alpine (~50MB) | 9002 | Backend FastAPI - Orchestration |
+| `ogmit-prep-dash` | nginx:alpine | 8502 | Dashboard React - Interface |
+| `ogmit-prep-worker-meta` | Debian+FFmpeg | - | Worker FFprobe - Extraction metadata |
+| `ogmit-prep-worker-proxy` | Debian+FFmpeg | - | Worker FFmpeg - Encodage proxies |
+
+### Architecture Workers (v0.4.0)
+
+```
+┌─────────────────┐     ┌─────────────────────┐     ┌─────────────────────┐
+│   prep-api      │     │  prep-worker-meta   │     │  prep-worker-proxy  │
+│   (Alpine)      │     │  (Debian+FFmpeg)    │     │  (Debian+FFmpeg)    │
+│   ~50MB         │     │  ~600MB             │     │  ~600MB             │
+├─────────────────┤     ├─────────────────────┤     ├─────────────────────┤
+│ - REST API      │     │ - ffprobe metadata  │     │ - ffmpeg encode     │
+│ - Orchestration │     │ - Rapide (~5s/file) │     │ - Génération proxy  │
+│ - Base SQLite   │     │ - Parallélisable    │     │ - Lent (minutes)    │
+└─────────────────┘     └─────────────────────┘     └─────────────────────┘
+        │                        │                           │
+        └────────────────────────┴───────────────────────────┘
+                         Communication via API
+```
 
 ---
 
@@ -49,10 +67,11 @@
 
 ```
 /Volumes/O-GMIT_Server/prep/
-├── api/src/                    # ✅ Backend FastAPI
-├── dash/                       # ✅ Dashboard Streamlit
-├── worker/                     # ✅ Worker FFmpeg
-└── Dockerfile                  # ✅ Build container
+├── api/src/                    # ✅ Backend FastAPI (Alpine)
+├── dash/                       # ✅ Dashboard React
+├── worker/src/                 # ✅ Worker Proxy FFmpeg
+├── worker-meta/src/            # ✅ Worker Metadata FFprobe
+└── */Dockerfile                # ✅ Build containers
 ```
 
 ### Ce que cette brique NE PEUT PAS modifier
@@ -94,14 +113,38 @@ src/
 └── mnt_data/                   # Point de montage NAS
 ```
 
-### Structure Worker (`prep/worker/`)
+### Structure Workers (`prep/worker/` et `prep/worker-meta/`)
 
 ```
-worker/
+worker/                         # Worker Proxy (FFmpeg encodage)
 ├── src/
-│   └── ...                     # Worker FFmpeg
-├── Dockerfile                  # Container avec FFmpeg + QSV
+│   └── worker.py               # Boucle génération proxies
+├── Dockerfile                  # Debian + FFmpeg
 └── requirements.txt
+
+worker-meta/                    # Worker Metadata (FFprobe extraction)
+├── src/
+│   └── worker_meta.py          # Boucle extraction metadata
+├── Dockerfile                  # Debian + FFmpeg (pour ffprobe)
+└── requirements.txt
+```
+
+### Flux de travail avec Workers
+
+```
+User clique "Scan"     → API traite directement (scan + hash + index)
+                         → Statut passe à SCANNED
+
+User clique "Extract"  → API passe la tâche en EXTRACTING
+                         → Worker-meta récupère les rushes via /api/v2/extract/queue
+                         → Worker-meta extrait avec FFprobe
+                         → Worker-meta renvoie via /api/v2/extract/result
+                         → Statut passe à EXTRACTED quand tous rushes traités
+
+User clique "Proxy"    → API met les rushes en queue (QUEUED)
+                         → Worker-proxy récupère via /api/v2/proxy/queue
+                         → Worker-proxy encode avec FFmpeg
+                         → Statut passe à COMPLETED
 ```
 
 ---
@@ -245,14 +288,25 @@ prep:
 # Logs API Prep
 ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-api --tail 100"
 
-# Logs Worker
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-worker --tail 100"
+# Logs Worker Metadata
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-worker-meta --tail 100"
 
-# Redémarrer
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-prep-api ogmit-prep-worker"
+# Logs Worker Proxy
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-worker-proxy --tail 100"
+
+# Redémarrer tous les containers B2
+ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-prep-api ogmit-prep-worker-meta ogmit-prep-worker-proxy"
+
+# Rebuild B2 complet
+ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build prep-api prep-dash prep-worker-meta prep-worker-proxy"
+ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose up -d prep-api prep-dash prep-worker-meta prep-worker-proxy"
 
 # Test API
 curl -s http://192.168.1.200:9002/api/health | python3 -m json.tool
+
+# Status workers
+curl -s http://192.168.1.200:9002/api/v2/worker/status | python3 -m json.tool
+curl -s http://192.168.1.200:9002/api/v2/worker-meta/status | python3 -m json.tool
 ```
 
 ---
@@ -284,6 +338,7 @@ curl -s http://192.168.1.200:9002/api/health | python3 -m json.tool
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2025-12-10 | **v0.4.0** | Architecture workers séparés (meta + proxy), API sur Alpine |
 | 2025-12-09 | v0.3.0 | Audit complet code vs specs (~33% complet) |
 | 2025-12-06 | v0.2.0 | Proxy Factory QSV |
 | 2025-12-03 | v0.1.0 | Structure initiale |
