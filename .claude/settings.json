@@ -1,4 +1,8 @@
 {
+  "statusLine": {
+    "type": "command",
+    "command": "/Users/example/Documents/O-GMIT_Master/.claude/scripts/statusline.sh"
+  },
   "permissions": {
     "allow": [
       "Read(*)",
