@@ -1,9 +1,9 @@
 # B3 NOTES - Contexte Claude Code
 
-**Version brique:** v0.1.0
+**Version brique:** v0.2.0
 **Version globale:** v12.5.0
-**Statut:** PROTOTYPE
-**Date:** 2025-12-09
+**Statut:** PROTOTYPE (fonctionnel)
+**Date:** 2025-12-15
 
 ---
 
@@ -13,10 +13,28 @@
 
 ### Containers Docker
 
-| Container | Port | Description |
-|-----------|------|-------------|
-| `ogmit-notes-api` | 9003 | Backend FastAPI |
-| `ogmit-notes-pwa` | 8030 | PWA Offline-First |
+| Container | Image | Port | Description |
+|-----------|-------|------|-------------|
+| `ogmit-notes-api` | Python FastAPI | 9003 | Backend API + SQLite |
+| `ogmit-notes-pwa` | nginx:alpine | 8030 | PWA Offline-First |
+
+### Architecture
+
+```
+┌─────────────────┐     ┌─────────────────────┐
+│   notes-api     │     │     notes-pwa       │
+│   (FastAPI)     │     │   (nginx:alpine)    │
+│   Port 9003     │     │   Port 8030         │
+├─────────────────┤     ├─────────────────────┤
+│ - REST API      │     │ - HTML/CSS/JS       │
+│ - SQLite DB     │     │ - Service Worker    │
+│ - Sync conflicts│     │ - IndexedDB/Dexie   │
+│ - Auth tokens   │     │ - Offline-first     │
+└─────────────────┘     └─────────────────────┘
+        │                        │
+        └────────────────────────┘
+              Sync bidirectionnel
+```
 
 ---
 
@@ -49,7 +67,8 @@
 /Volumes/O-GMIT_Server/notes/
 ├── api/src/                    # ✅ Backend FastAPI
 ├── pwa/                        # ✅ PWA HTML/JS/CSS
-└── Dockerfile                  # ✅ Build container
+├── docs/                       # ✅ Documentation B3
+└── */Dockerfile                # ✅ Build containers
 ```
 
 ### Ce que cette brique NE PEUT PAS modifier
@@ -59,7 +78,7 @@
 ❌ /Volumes/O-GMIT_Server/prep/           # Brique 2
 ❌ /Volumes/O-GMIT_Server/edit/           # Brique 4
 ❌ /Volumes/O-GMIT_Server/hub/            # Brique 0
-❌ /Volumes/O-GMIT_Server/shared/         # Config partagée
+❌ /Volumes/O-GMIT_Server/shared/config/  # Config partagée (lecture seule)
 ```
 
 ---
@@ -70,52 +89,129 @@
 
 ```
 src/
-├── main.py                     # Point d'entrée FastAPI (15691 lignes)
-├── data/                       # Données runtime
-└── mnt_data/                   # Point de montage NAS
+├── main.py                     # Point d'entrée FastAPI (~550 lignes)
+├── auth.py                     # Authentification par token (partagé B1)
+└── data/                       # Données runtime (operators_notes.db)
 ```
 
 ### Structure PWA (`notes/pwa/`)
 
 ```
 pwa/
-├── index.html                  # Point d'entrée (6852 lignes)
+├── index.html                  # Interface principale (~200 lignes)
 ├── manifest.json               # Manifest PWA
 ├── sw.js                       # Service Worker (offline)
 ├── nginx.conf                  # Config serveur
-├── js/                         # JavaScript
-├── css/                        # Styles
-└── assets/                     # Images, icônes
+├── js/
+│   ├── app.js                  # Logique principale
+│   ├── db.js                   # IndexedDB via Dexie.js
+│   └── sync.js                 # Synchronisation serveur
+├── css/
+│   └── main.css                # Styles
+└── assets/
+    └── icons/                  # Icônes PWA
+```
+
+### Base de données
+
+```
+/shared/data/operators_notes.db
+
+Tables:
+├── notes           # Notes terrain (id, content, operator, scene, shot, camera, day, tags)
+├── images          # Images attachées (id, note_id, filename, mime_type)
+└── devices         # Devices sync (device_id, last_seen)
 ```
 
 ---
 
-## FONCTIONNALITÉS PRÉVUES
+## AUTHENTIFICATION
 
-### 1. Prise de notes terrain
+### Système de tokens (partagé avec B1/B2)
 
-Interface simple utilisable :
-- Avec des gants
-- En plein soleil
-- Sans connexion réseau
+```yaml
+# Le même fichier tokens.yaml est utilisé par B1, B2 et B3
+# Monté en lecture seule depuis B1:
+# ./backup/api/tokens.yaml:/app/tokens.yaml:ro
+```
 
-### 2. Offline-First
+### Rôles et permissions B3
 
-- Service Worker pour fonctionnement hors-ligne
-- Stockage local (IndexedDB)
-- Sync automatique quand réseau disponible
+| Rôle | Lire notes | Créer notes | Supprimer | Sync |
+|------|------------|-------------|-----------|------|
+| admin | ✅ | ✅ | ✅ | ✅ |
+| team | ✅ | ✅ | ❌ | ✅ |
+| operator | ✅ | ✅ | ❌ | ✅ |
+| guest | ❌ | ❌ | ❌ | ❌ |
 
-### 3. Matching note → fichier
+### Routes protégées
+
+| Type | Description | Exemple |
+|------|-------------|---------|
+| PUBLIC | Health check | `/health` |
+| PROTÉGÉ | Opérations notes | `/api/notes/*` |
+| ADMIN | Suppression | `DELETE /api/notes/*` |
+
+---
+
+## ENDPOINTS API
+
+### Health & Info
+| Endpoint | Méthode | Auth | Description |
+|----------|---------|------|-------------|
+| `/health` | GET | - | Health check |
+| `/api/info` | GET | - | Infos service |
+
+### Notes
+| Endpoint | Méthode | Auth | Description |
+|----------|---------|------|-------------|
+| `/api/notes` | GET | Token | Liste toutes les notes |
+| `/api/notes/{id}` | GET | Token | Détails d'une note |
+| `/api/notes` | POST | Token | Créer une note |
+| `/api/notes/{id}` | PUT | Token | Modifier une note |
+| `/api/notes/{id}` | DELETE | **Admin** | Supprimer une note |
+| `/api/notes/sync` | POST | Token | Sync bidirectionnelle |
+
+### Images
+| Endpoint | Méthode | Auth | Description |
+|----------|---------|------|-------------|
+| `/api/images/upload` | POST | Token | Upload image |
+| `/api/images/{id}` | GET | Token | Télécharger image |
+
+### Auth
+| Endpoint | Méthode | Auth | Description |
+|----------|---------|------|-------------|
+| `/api/auth/validate` | GET | Token | Valide token |
+
+---
+
+## FONCTIONNALITÉS
+
+### 1. Offline-First
+
+- **Service Worker** pour cache et fonctionnement hors-ligne
+- **IndexedDB** (via Dexie.js) pour stockage local
+- **Sync automatique** quand réseau disponible
+
+### 2. Prise de notes terrain
+
+Interface optimisée pour :
+- Utilisation avec des gants
+- Lecture en plein soleil
+- Saisie rapide (grands boutons)
+
+### 3. Gestion des conflits
+
+Sync basée sur versions :
+- Version serveur > client → conflit signalé
+- Résolution manuelle possible
+
+### 4. Matching note → fichier (futur)
 
 Lier une note à un rush vidéo via :
 - Timecode
 - Numéro de clip
 - Heure approximative
-- IA (futur)
-
-### 4. Multi-cadreurs
-
-Identifier les plans filmés par plusieurs cadreurs (même scène, angles différents).
 
 ---
 
@@ -124,7 +220,7 @@ Identifier les plans filmés par plusieurs cadreurs (même scène, angles diffé
 > "J'ai filmé une moto qui doublait une autre moto, devant un magnifique coucher de soleil aujourd'hui vers 19h30 et il y avait aussi Sandro qui a filmé cette scène sous un autre angle"
 
 La note doit :
-1. S'enregistrer même sans réseau
+1. S'enregistrer même sans réseau (IndexedDB)
 2. Se synchroniser quand réseau disponible
 3. Être liée aux fichiers vidéo correspondants (REMI + SANDRO)
 4. Être accessible dans B4 Edit pour le monteur
@@ -137,13 +233,15 @@ La note doit :
 
 | Ressource | Consommateur | Description |
 |-----------|--------------|-------------|
-| `notes.db` | B4 Edit | Notes pour le monteur |
+| `operators_notes.db` | B4 Edit | Notes pour le monteur |
 
 ### Ce que B3 consomme
 
 | Ressource | Source | Description |
 |-----------|--------|-------------|
-| Liste opérateurs | shared/config/operators.json | Pour sélection cadreur |
+| `tokens.yaml` | B1 Backup | Authentification partagée |
+| `operators.json` | shared/config/ | Liste des opérateurs |
+| `cameras.json` | shared/config/ | Liste des caméras |
 
 ---
 
@@ -156,11 +254,14 @@ ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-notes-api --tail 100"
 # Logs PWA (Nginx)
 ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-notes-pwa --tail 100"
 
-# Redémarrer
+# Redémarrer B3
 ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-notes-api ogmit-notes-pwa"
 
-# Test API
-curl -s http://192.168.1.200:9003/api/health | python3 -m json.tool
+# Test API avec token
+curl -s -H "X-API-Token: YOUR_TOKEN" http://192.168.1.200:9003/api/notes | python3 -m json.tool
+
+# Health check (public)
+curl -s http://192.168.1.200:9003/health | python3 -m json.tool
 
 # Accès PWA
 open http://192.168.1.200:8030
@@ -172,18 +273,35 @@ open http://192.168.1.200:8030
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-06 | v0.1.0 | Structure initiale, prototype |
+| 2025-12-15 | **v0.2.0** | Ajout authentification token (identique B1/B2) |
+| 2025-12-06 | v0.1.0 | Structure initiale, prototype API + PWA |
+
+---
+
+## DOCUMENTS DE RÉFÉRENCE
+
+| Document | Description |
+|----------|-------------|
+| `docs/SPECS_PWA_OFFLINE_FIRST.md` | Spécifications PWA offline-first |
+| `docs/ARCHITECTURE_BRIQUE_3_OPERATORS_NOTES.md` | Architecture complète |
+| `docs/BRIQUE_3_QUESTIONS_ARCHITECTURE.md` | Questions d'architecture |
 
 ---
 
 ## TODO DÉVELOPPEMENT
 
-- [ ] Modèle de données notes
-- [ ] Service Worker complet
-- [ ] IndexedDB pour offline
-- [ ] Sync bidirectionnel
-- [ ] Matching note → fichier
-- [ ] Interface terrain optimisée
+### Implémenté
+- [x] API sync avec gestion conflits
+- [x] PWA avec Dexie.js (IndexedDB)
+- [x] Service Worker basique
+- [x] Authentification par token
+
+### À faire
+- [ ] Améliorer Service Worker (Workbox)
+- [ ] Interface terrain optimisée (gros boutons, contraste)
+- [ ] Matching note → fichier vidéo
+- [ ] Support multi-cadreurs
+- [ ] Export vers B4 Edit
 
 ---
 

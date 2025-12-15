@@ -4,37 +4,64 @@ O-GMIT Brique 3 - Operators Notes API
 Backend pour la PWA Offline-First de notes terrain.
 
 Port: 9003
-Version: 0.1.0
+Version: 0.2.0
 
 Fonctionnalités:
 - Synchronisation des notes (avec gestion conflits)
 - Upload d'images (invités)
-- Authentification simple par token
+- Authentification par token (partagée avec B1/B2)
 """
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Header
+import os
+import logging
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Dict
 from datetime import datetime
-import os
 import sqlite3
 import uuid
 import json
 from pathlib import Path
 
+from auth import verify_token, verify_token_optional, require_admin, reload_tokens
+
+# Configuration du logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
 app = FastAPI(
     title="O-GMIT Brique 3 - Operators Notes",
     description="API pour la PWA Offline-First de notes terrain",
-    version="0.1.0"
+    version="0.2.0"
 )
+
+# =============================================================================
+# CORS - Origines autorisées
+# =============================================================================
+CORS_ORIGINS = [
+    "http://localhost:8030",       # PWA B3 local
+    "http://127.0.0.1:8030",       # PWA B3 local
+    "http://192.168.1.200:8030",   # PWA B3 NAS
+    "http://ogmit-notes-pwa",      # PWA B3 Docker interne
+    "http://ogmit-notes-pwa:80",   # PWA B3 Docker interne
+    "http://localhost:9003",       # API elle-même (dev)
+    "http://192.168.1.200:9003",   # API NAS
+]
+
+# En dev, ajouter wildcard si variable d'environnement
+if os.environ.get("CORS_ALLOW_ALL", "").lower() == "true":
+    CORS_ORIGINS = ["*"]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Token", "Authorization"],
 )
 
 # Configuration
@@ -136,46 +163,69 @@ def init_db():
 
     conn.commit()
     conn.close()
+    logger.info(f"Base de données initialisée: {DB_PATH}")
 
 
 # ============================================================
-# Endpoints
+# Lifecycle
 # ============================================================
 
 @app.on_event("startup")
 async def startup():
+    logger.info("=" * 60)
+    logger.info("O-GMIT B3 Notes API - Démarrage")
+    logger.info("=" * 60)
     init_db()
+    logger.info(f"Configuration:")
+    logger.info(f"  - DATA_DIR: {DATA_DIR}")
+    logger.info(f"  - UPLOADS_DIR: {UPLOADS_DIR}")
+    logger.info("=" * 60)
+    logger.info("API prête - http://0.0.0.0:9003")
+    logger.info("=" * 60)
 
+
+# ============================================================
+# Endpoints PUBLICS (pas d'auth)
+# ============================================================
 
 @app.get("/health")
 async def health_check():
-    """Healthcheck de la Brique 3"""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM notes WHERE deleted = 0")
-    notes_count = cursor.fetchone()[0]
-    conn.close()
+    """Healthcheck de la Brique 3 (PUBLIC)"""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM notes WHERE deleted = 0")
+        notes_count = cursor.fetchone()[0]
+        conn.close()
+        db_status = "ok"
+    except Exception as e:
+        notes_count = 0
+        db_status = f"error: {e}"
 
     return {
-        "status": "healthy",
+        "status": "ok",
         "service": "operators-notes",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "notes_count": notes_count,
+        "database": db_status,
+        "auth_enabled": True,
+        "timestamp": datetime.utcnow().isoformat(),
     }
 
 
 @app.get("/api/info")
 async def get_info():
-    """Informations sur la Brique 3"""
+    """Informations sur la Brique 3 (PUBLIC)"""
     return {
         "name": "Operators Notes",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "description": "PWA Offline-First pour notes terrain et uploads invités",
         "features": [
             "Offline-First avec IndexedDB",
             "Synchronisation automatique",
             "Gestion des conflits",
             "Upload d'images compressées",
+            "Authentification par token",
         ],
         "paths": {
             "data_dir": DATA_DIR,
@@ -184,10 +234,45 @@ async def get_info():
     }
 
 
-# --- Synchronisation ---
+# ============================================================
+# Authentification
+# ============================================================
+
+@app.get("/api/auth/validate")
+async def validate_token_endpoint(token_info: Dict = Depends(verify_token)):
+    """
+    Valide un token API et retourne les informations utilisateur.
+    Utilisé par la PWA pour vérifier l'authentification.
+
+    Header requis: X-API-Token
+    """
+    return {
+        "valid": True,
+        "name": token_info.get("name"),
+        "role": token_info.get("role"),
+        "permissions": token_info.get("permissions", {}),
+    }
+
+
+@app.post("/api/auth/reload")
+async def reload_tokens_endpoint(token_info: Dict = Depends(verify_token)):
+    """Recharge les tokens depuis le fichier (admin uniquement)."""
+    if token_info.get("role") != "admin":
+        raise HTTPException(403, "Permission refusée: admin requis")
+
+    reload_tokens()
+    return {"status": "reloaded", "message": "Tokens rechargés"}
+
+
+# ============================================================
+# Synchronisation (PROTÉGÉ)
+# ============================================================
 
 @app.post("/api/notes/sync", response_model=SyncResponse)
-async def sync_notes(request: SyncRequest):
+async def sync_notes(
+    request: SyncRequest,
+    token_info: Dict = Depends(verify_token)
+):
     """
     Synchronise les notes entre client et serveur.
 
@@ -310,6 +395,8 @@ async def sync_notes(request: SyncRequest):
     conn.commit()
     conn.close()
 
+    logger.info(f"Sync: {len(synced)} synced, {len(conflicts)} conflicts, {len(server_notes)} server notes")
+
     return SyncResponse(
         synced=synced,
         conflicts=conflicts,
@@ -318,13 +405,16 @@ async def sync_notes(request: SyncRequest):
     )
 
 
-# --- Notes CRUD ---
+# ============================================================
+# Notes CRUD (PROTÉGÉ)
+# ============================================================
 
 @app.get("/api/notes")
 async def get_all_notes(
     operator: Optional[str] = None,
     day: Optional[str] = None,
-    limit: int = 100
+    limit: int = 100,
+    token_info: Dict = Depends(verify_token)
 ):
     """Récupère les notes (filtres optionnels)"""
     conn = sqlite3.connect(DB_PATH)
@@ -368,7 +458,10 @@ async def get_all_notes(
 
 
 @app.get("/api/notes/{note_id}")
-async def get_note(note_id: str):
+async def get_note(
+    note_id: str,
+    token_info: Dict = Depends(verify_token)
+):
     """Récupère une note par son ID"""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -403,8 +496,12 @@ async def get_note(note_id: str):
 
 
 @app.delete("/api/notes/{note_id}")
-async def delete_note(note_id: str):
-    """Supprime une note (soft delete)"""
+async def delete_note(
+    note_id: str,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_admin())
+):
+    """Supprime une note (soft delete) - ADMIN ONLY"""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
 
@@ -420,16 +517,20 @@ async def delete_note(note_id: str):
     if affected == 0:
         raise HTTPException(status_code=404, detail="Note non trouvée")
 
+    logger.info(f"Note {note_id} supprimée par {token_info.get('name')}")
     return {"success": True, "deleted": note_id}
 
 
-# --- Upload d'images ---
+# ============================================================
+# Upload d'images (PROTÉGÉ)
+# ============================================================
 
 @app.post("/api/images/upload")
 async def upload_image(
     file: UploadFile = File(...),
     note_id: Optional[str] = Form(None),
     uploaded_by: str = Form(...),
+    token_info: Dict = Depends(verify_token)
 ):
     """
     Upload une image (compressée par le client).
@@ -473,6 +574,8 @@ async def upload_image(
     conn.commit()
     conn.close()
 
+    logger.info(f"Image {image_id} uploadée par {token_info.get('name')}")
+
     return {
         "success": True,
         "image_id": image_id,
@@ -483,7 +586,10 @@ async def upload_image(
 
 
 @app.get("/api/images/{image_id}")
-async def get_image_info(image_id: str):
+async def get_image_info(
+    image_id: str,
+    token_info: Dict = Depends(verify_token)
+):
     """Récupère les infos d'une image"""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -507,10 +613,12 @@ async def get_image_info(image_id: str):
     }
 
 
-# --- Statistiques ---
+# ============================================================
+# Statistiques (PROTÉGÉ)
+# ============================================================
 
 @app.get("/api/statistics")
-async def get_statistics():
+async def get_statistics(token_info: Dict = Depends(verify_token)):
     """Statistiques globales"""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
@@ -540,6 +648,10 @@ async def get_statistics():
         "days": days,
     }
 
+
+# ============================================================
+# Main
+# ============================================================
 
 if __name__ == "__main__":
     import uvicorn

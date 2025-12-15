@@ -379,10 +379,13 @@ services:
       - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
       # Code source (hot-reload en dev)
       - ./notes/api/src:/app
+      # Tokens d'authentification (partagé avec B1 - même source de vérité)
+      - ./backup/api/tokens.yaml:/app/tokens.yaml:ro
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - DATA_DIR=/app/data
       - NAS_ROOT_MOUNT_POINT=/app/mnt_data
+      - TOKENS_FILE=/app/tokens.yaml
       - TZ=Europe/Paris
       - PYTHONUNBUFFERED=1
     healthcheck:
