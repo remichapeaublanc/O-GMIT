@@ -24,6 +24,7 @@ _tokens_cache: Optional[Dict] = None
 def load_tokens() -> Dict:
     """
     Charge les tokens depuis le fichier YAML.
+    Convertit la liste de tokens en dictionnaire {token_value: token_info}.
     Utilise un cache en mémoire pour éviter les lectures répétées.
     """
     global _tokens_cache
@@ -38,9 +39,34 @@ def load_tokens() -> Dict:
     try:
         with open(TOKENS_FILE, 'r') as f:
             data = yaml.safe_load(f) or {}
-            _tokens_cache = data.get('tokens', {})
-            logger.info(f"Tokens chargés: {len(_tokens_cache)} token(s)")
-            return _tokens_cache
+
+        # Récupérer les settings pour vérifier guest_enabled
+        settings = data.get('settings', {})
+        guest_enabled = settings.get('guest_enabled', False)
+
+        # Convertir la liste de tokens en dictionnaire {token: info}
+        tokens_list = data.get('tokens', [])
+        tokens_dict = {}
+
+        for token_entry in tokens_list:
+            token_value = token_entry.get('token')
+            if not token_value:
+                continue
+
+            is_active = token_entry.get('active', True)
+            is_guest = token_entry.get('role') == 'guest'
+
+            # Token invité: actif seulement si guest_enabled ET active
+            if is_guest and not guest_enabled:
+                continue
+
+            if is_active:
+                tokens_dict[token_value] = token_entry
+
+        _tokens_cache = tokens_dict
+        logger.info(f"Tokens chargés: {len(tokens_dict)} token(s) actif(s)")
+        return _tokens_cache
+
     except Exception as e:
         logger.error(f"Erreur lecture tokens: {e}")
         return {}
