@@ -184,6 +184,8 @@ services:
           create_host_path: true
       # Code source (hot-reload en dev)
       - ./prep/api/src:/app
+      # Tokens d'authentification (partagé avec B1 - même source de vérité)
+      - ./backup/api/tokens.yaml:/app/tokens.yaml:ro
       # Volume de données NAS (rushes + proxies)
       - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
     environment:
@@ -225,14 +227,14 @@ services:
       - ogmit-network
 
   # ============================================================
-  # BRIQUE 2: PREP - Worker (FFmpeg)
-  # Worker dédié à la génération des proxies vidéo
-  # Isolé pour ne pas impacter l'API
+  # BRIQUE 2: PREP - Worker Metadata (FFprobe)
+  # Worker dédié à l'extraction des métadonnées vidéo
+  # Léger et rapide (~1-5s par fichier)
   # ============================================================
-  prep-worker:
+  prep-worker-meta:
     build:
-      context: ./prep/worker
-    container_name: ogmit-prep-worker
+      context: ./prep/worker-meta
+    container_name: ogmit-prep-worker-meta
     restart: unless-stopped
     volumes:
       # Configuration partagée
@@ -241,15 +243,113 @@ services:
         target: /app/config
         bind:
           create_host_path: true
-      # Volume de données NAS (rushes + proxies)
-      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+      # Volume de données NAS (rushes pour lecture metadata)
+      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:ro
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - PREP_API_URL=http://ogmit-prep-api:9002
       - NAS_ROOT_MOUNT_POINT=/app/mnt_data
       - CONFIG_DIR=/app/config
       - POLL_INTERVAL=5
-      - MAX_CONCURRENT=1
+      - MAX_CONCURRENT=4
+      - FFPROBE_TIMEOUT=30
+      - TZ=Europe/Paris
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      - prep-api
+    networks:
+      - ogmit-network
+
+  # ============================================================
+  # BRIQUE 2: PREP - Workers Proxy (FFmpeg) - Architecture Multi-Workers v1.0
+  # 3 workers indépendants pour génération parallèle de proxies
+  # Chaque worker traite UNE tâche complète à la fois
+  #
+  # ACTIVATION:
+  # - Worker 1: Activé par défaut
+  # - Worker 2 & 3: Désactivés par défaut (activer via Dashboard)
+  #
+  # COMMANDES UTILES:
+  # - Démarrer tous: docker-compose up -d prep-worker-1 prep-worker-2 prep-worker-3
+  # - Logs worker 1: docker logs -f ogmit-prep-worker-1
+  # - Logs worker 2: docker logs -f ogmit-prep-worker-2
+  # - Logs worker 3: docker logs -f ogmit-prep-worker-3
+  # ============================================================
+
+  # Worker 1 - Activé par défaut
+  prep-worker-1:
+    build:
+      context: ./prep/worker
+    container_name: ogmit-prep-worker-1
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./shared/config
+        target: /app/config
+        bind:
+          create_host_path: true
+      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+    environment:
+      - WORKER_ID=1
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - PREP_API_URL=http://ogmit-prep-api:9002
+      - NAS_ROOT_MOUNT_POINT=/app/mnt_data
+      - CONFIG_DIR=/app/config
+      - POLL_INTERVAL=5
+      - TZ=Europe/Paris
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      - prep-api
+    networks:
+      - ogmit-network
+
+  # Worker 2 - Désactivé par défaut (activer via Dashboard)
+  prep-worker-2:
+    build:
+      context: ./prep/worker
+    container_name: ogmit-prep-worker-2
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./shared/config
+        target: /app/config
+        bind:
+          create_host_path: true
+      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+    environment:
+      - WORKER_ID=2
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - PREP_API_URL=http://ogmit-prep-api:9002
+      - NAS_ROOT_MOUNT_POINT=/app/mnt_data
+      - CONFIG_DIR=/app/config
+      - POLL_INTERVAL=5
+      - TZ=Europe/Paris
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      - prep-api
+    networks:
+      - ogmit-network
+
+  # Worker 3 - Désactivé par défaut (activer via Dashboard)
+  prep-worker-3:
+    build:
+      context: ./prep/worker
+    container_name: ogmit-prep-worker-3
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./shared/config
+        target: /app/config
+        bind:
+          create_host_path: true
+      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+    environment:
+      - WORKER_ID=3
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - PREP_API_URL=http://ogmit-prep-api:9002
+      - NAS_ROOT_MOUNT_POINT=/app/mnt_data
+      - CONFIG_DIR=/app/config
+      - POLL_INTERVAL=5
       - TZ=Europe/Paris
       - PYTHONUNBUFFERED=1
     depends_on:

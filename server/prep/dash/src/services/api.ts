@@ -8,8 +8,8 @@ import type { PrepTask, PrepRush, PrepStats, SyncReport, WorkerStatus as TypesWo
 const API_BASE = '/api';
 const TOKEN_KEY = 'ogmit_prep_token';
 
-// Mode sans authentification (prototype)
-const AUTH_ENABLED = false;
+// Authentification activée (production)
+const AUTH_ENABLED = true;
 
 // =============================================================================
 // TOKEN MANAGEMENT
@@ -91,9 +91,8 @@ export const validateToken = async (token: string): Promise<AuthResponse> => {
   }
 
   try {
-    // Vérifier le token en appelant /api/stats (comme B1 fait avec /api/state)
-    // Si le token est valide, l'API répond 200, sinon 401/403
-    const response = await fetch(`${API_BASE}/stats`, {
+    // Vérifier le token via /api/auth/validate
+    const response = await fetch(`${API_BASE}/auth/validate`, {
       method: 'GET',
       headers: {
         'Content-Type': 'application/json',
@@ -102,10 +101,17 @@ export const validateToken = async (token: string): Promise<AuthResponse> => {
     });
 
     if (response.ok) {
-      // Token valide - retourner les infos utilisateur
-      return { valid: true, token_name: 'Utilisateur', role: 'team' };
+      // Token valide - récupérer les infos utilisateur
+      const data = await response.json();
+      return {
+        valid: true,
+        token_name: data.name || 'Utilisateur',
+        role: data.role || 'team'
+      };
     } else if (response.status === 401 || response.status === 403) {
       return { valid: false, message: 'Token invalide ou expiré' };
+    } else if (response.status === 503) {
+      return { valid: false, message: 'Service non configuré (tokens.yaml manquant)' };
     }
 
     return { valid: false, message: `Erreur serveur (${response.status})` };

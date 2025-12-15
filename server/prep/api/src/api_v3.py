@@ -3,21 +3,26 @@ O-GMIT B2 Prep - API Router
 ============================
 Routeur API principal utilisant l'architecture 3 bases de données.
 
-Version: 3.0.0
-Date: 2025-12-13
+Version: 3.1.0
+Date: 2025-12-15
 
 Endpoints:
-    /api/tasks           - CRUD tâches
-    /api/workers         - Gestion workers
-    /api/config          - Configuration pipeline
-    /api/files           - Fichiers et proxies
+    /api/tasks           - CRUD tâches (protégé par token)
+    /api/workers         - Gestion workers (protégé par token)
+    /api/config          - Configuration pipeline (protégé par token)
+    /api/files           - Fichiers et proxies (protégé par token)
+
+Authentification:
+    - Routes publiques: /api/health, /api/stats (monitoring)
+    - Routes protégées: toutes les autres (X-API-Token requis)
+    - Routes admin: /debug/reset, kill-ffmpeg, delete tasks (admin requis)
 """
 
 import logging
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel, Field
 
 from db import (
@@ -27,6 +32,7 @@ from db import (
     WorkerStatus,
     FileClassification,
 )
+from auth import verify_token, verify_token_optional, require_admin, check_permission
 
 logger = logging.getLogger(__name__)
 
@@ -155,9 +161,10 @@ async def get_stats():
 @router.get("/tasks")
 async def list_tasks(
     status: Optional[str] = None,
-    limit: int = Query(100, ge=1, le=1000)
+    limit: int = Query(100, ge=1, le=1000),
+    token_info: Dict = Depends(verify_token)
 ):
-    """Liste les tâches."""
+    """Liste les tâches. Nécessite authentification."""
     db = get_db()
 
     if status:
@@ -176,8 +183,8 @@ async def list_tasks(
 
 
 @router.get("/tasks/{task_id}")
-async def get_task(task_id: int):
-    """Récupère une tâche."""
+async def get_task(task_id: int, token_info: Dict = Depends(verify_token)):
+    """Récupère une tâche. Nécessite authentification."""
     db = get_db()
     task = db.tasks.get_task(task_id)
 
@@ -188,8 +195,8 @@ async def get_task(task_id: int):
 
 
 @router.post("/tasks")
-async def create_task(data: TaskCreate):
-    """Crée une nouvelle tâche."""
+async def create_task(data: TaskCreate, token_info: Dict = Depends(verify_token)):
+    """Crée une nouvelle tâche. Nécessite authentification."""
     db = get_db()
 
     # Vérifier si la tâche existe déjà
@@ -222,9 +229,9 @@ async def create_task(data: TaskCreate):
 
 
 @router.post("/tasks/{task_id}/scan")
-async def start_scan(task_id: int):
+async def start_scan(task_id: int, token_info: Dict = Depends(verify_token)):
     """
-    Démarre le scan d'une tâche.
+    Démarre le scan d'une tâche. Nécessite authentification.
 
     Accepte les tâches en READY ou ERROR (pour relancer après erreur).
     """
@@ -251,9 +258,9 @@ async def start_scan(task_id: int):
 
 
 @router.post("/tasks/{task_id}/queue")
-async def queue_for_proxy(task_id: int):
+async def queue_for_proxy(task_id: int, token_info: Dict = Depends(verify_token)):
     """
-    Met une tâche en queue pour génération proxy.
+    Met une tâche en queue pour génération proxy. Nécessite authentification.
 
     Accepte les tâches en SCANNED ou ERROR (pour relancer après erreur).
     """
@@ -291,8 +298,8 @@ async def queue_for_proxy(task_id: int):
 
 
 @router.post("/tasks/{task_id}/pause")
-async def pause_task(task_id: int):
-    """Met une tâche en pause."""
+async def pause_task(task_id: int, token_info: Dict = Depends(verify_token)):
+    """Met une tâche en pause. Nécessite authentification."""
     db = get_db()
 
     if db.tasks.pause_task(task_id):
@@ -302,8 +309,8 @@ async def pause_task(task_id: int):
 
 
 @router.post("/tasks/{task_id}/resume")
-async def resume_task(task_id: int):
-    """Reprend une tâche en pause."""
+async def resume_task(task_id: int, token_info: Dict = Depends(verify_token)):
+    """Reprend une tâche en pause. Nécessite authentification."""
     db = get_db()
 
     if db.tasks.resume_task(task_id):
@@ -313,8 +320,8 @@ async def resume_task(task_id: int):
 
 
 @router.get("/tasks/{task_id}/history")
-async def get_task_history(task_id: int):
-    """Récupère l'historique d'une tâche."""
+async def get_task_history(task_id: int, token_info: Dict = Depends(verify_token)):
+    """Récupère l'historique d'une tâche. Nécessite authentification."""
     db = get_db()
 
     history = db.tasks.get_task_history(task_id)
@@ -338,8 +345,8 @@ async def get_task_history(task_id: int):
 # =============================================================================
 
 @router.get("/config")
-async def get_config():
-    """Récupère la configuration globale."""
+async def get_config(token_info: Optional[Dict] = Depends(verify_token_optional)):
+    """Récupère la configuration globale. Auth optionnelle (workers internes)."""
     db = get_db()
     config = db.queues.get_config()
 
@@ -353,8 +360,8 @@ async def get_config():
 
 
 @router.post("/config")
-async def update_config(data: ConfigUpdate):
-    """Met à jour la configuration."""
+async def update_config(data: ConfigUpdate, token_info: Dict = Depends(verify_token)):
+    """Met à jour la configuration. Nécessite authentification."""
     db = get_db()
 
     updates = {}
@@ -386,8 +393,8 @@ async def update_config(data: ConfigUpdate):
 
 
 @router.post("/config/pause")
-async def set_global_pause(pause: bool = True):
-    """Active/désactive la pause globale."""
+async def set_global_pause(pause: bool = True, token_info: Dict = Depends(verify_token)):
+    """Active/désactive la pause globale. Nécessite authentification."""
     db = get_db()
     db.queues.set_global_pause(pause)
     return {"global_pause": pause}
@@ -398,15 +405,15 @@ async def set_global_pause(pause: bool = True):
 # =============================================================================
 
 @router.get("/workers")
-async def list_workers():
-    """Liste les workers et leur état."""
+async def list_workers(token_info: Dict = Depends(verify_token)):
+    """Liste les workers et leur état. Nécessite authentification."""
     db = get_db()
     return db.queues.get_workers_summary()
 
 
 @router.get("/workers/{worker_id}")
-async def get_worker(worker_id: int):
-    """Récupère l'état d'un worker."""
+async def get_worker(worker_id: int, token_info: Dict = Depends(verify_token)):
+    """Récupère l'état d'un worker. Nécessite authentification."""
     db = get_db()
     worker = db.queues.get_worker(worker_id)
 
@@ -610,8 +617,8 @@ async def worker_heartbeat(
 
 
 @router.post("/workers/{worker_id}/pause")
-async def pause_worker(worker_id: int):
-    """Met un worker en pause."""
+async def pause_worker(worker_id: int, token_info: Dict = Depends(verify_token)):
+    """Met un worker en pause. Nécessite authentification."""
     db = get_db()
 
     if db.queues.pause_worker(worker_id):
@@ -621,8 +628,8 @@ async def pause_worker(worker_id: int):
 
 
 @router.post("/workers/{worker_id}/resume")
-async def resume_worker(worker_id: int):
-    """Reprend un worker en pause."""
+async def resume_worker(worker_id: int, token_info: Dict = Depends(verify_token)):
+    """Reprend un worker en pause. Nécessite authentification."""
     db = get_db()
 
     if db.queues.resume_worker(worker_id):
@@ -638,9 +645,10 @@ async def resume_worker(worker_id: int):
 @router.get("/tasks/{task_id}/files")
 async def list_task_files(
     task_id: int,
-    classification: Optional[str] = None
+    classification: Optional[str] = None,
+    token_info: Optional[Dict] = Depends(verify_token_optional)
 ):
-    """Liste les fichiers d'une tâche."""
+    """Liste les fichiers d'une tâche. Auth optionnelle (workers internes)."""
     db = get_db()
 
     if classification:
@@ -660,8 +668,8 @@ async def list_task_files(
 
 
 @router.get("/tasks/{task_id}/proxies")
-async def list_task_proxies(task_id: int):
-    """Liste les proxies d'une tâche."""
+async def list_task_proxies(task_id: int, token_info: Dict = Depends(verify_token)):
+    """Liste les proxies d'une tâche. Nécessite authentification."""
     db = get_db()
     proxies = db.files.get_proxies_by_task(task_id)
 
@@ -936,8 +944,8 @@ async def submit_proxy_result(data: ProxyResult):
 
 
 @router.get("/queue/files")
-async def get_file_queue(task_id: Optional[int] = None):
-    """Récupère la file d'attente des fichiers."""
+async def get_file_queue(task_id: Optional[int] = None, token_info: Dict = Depends(verify_token)):
+    """Récupère la file d'attente des fichiers. Nécessite authentification."""
     db = get_db()
 
     stats = db.queues.get_queue_stats(task_id)
@@ -976,8 +984,8 @@ async def worker_claim_file(worker_id: int, task_id: int):
 # =============================================================================
 
 @router.get("/profiles")
-async def list_profiles():
-    """Liste les profils FFmpeg."""
+async def list_profiles(token_info: Optional[Dict] = Depends(verify_token_optional)):
+    """Liste les profils FFmpeg. Auth optionnelle (workers internes)."""
     db = get_db()
     profiles = db.queues.get_all_profiles()
     config = db.queues.get_config()
@@ -1001,8 +1009,8 @@ async def list_profiles():
 
 
 @router.post("/profiles/{profile_id}/activate")
-async def activate_profile(profile_id: str):
-    """Active un profil FFmpeg."""
+async def activate_profile(profile_id: str, token_info: Dict = Depends(verify_token)):
+    """Active un profil FFmpeg. Nécessite authentification."""
     db = get_db()
 
     if db.queues.set_active_profile(profile_id):
@@ -1022,8 +1030,8 @@ class AutoSyncConfig(BaseModel):
 
 
 @router.get("/sync/status")
-async def get_sync_status():
-    """Récupère le statut de synchronisation B1."""
+async def get_sync_status(token_info: Dict = Depends(verify_token)):
+    """Récupère le statut de synchronisation B1. Nécessite authentification."""
     db = get_db()
     config = db.queues.get_config()
 
@@ -1041,9 +1049,9 @@ async def get_sync_status():
 
 
 @router.post("/sync/now")
-async def trigger_sync():
+async def trigger_sync(token_info: Dict = Depends(verify_token)):
     """
-    Déclenche une synchronisation immédiate depuis B1.
+    Déclenche une synchronisation immédiate depuis B1. Nécessite authentification.
 
     Fonctionne quel que soit le mode (MANUAL, SEMI_AUTO, FULL_AUTO).
     """
@@ -1068,9 +1076,9 @@ async def trigger_sync():
 
 
 @router.post("/sync/config")
-async def update_auto_sync_config(data: AutoSyncConfig):
+async def update_auto_sync_config(data: AutoSyncConfig, token_info: Dict = Depends(verify_token)):
     """
-    Configure l'auto-sync depuis B1.
+    Configure l'auto-sync depuis B1. Nécessite authentification.
 
     L'auto-sync fonctionne uniquement en mode SEMI_AUTO ou FULL_AUTO.
     En mode MANUAL, il faut utiliser /sync/now manuellement.
@@ -1094,8 +1102,8 @@ async def update_auto_sync_config(data: AutoSyncConfig):
 
 
 @router.get("/orchestrator/status")
-async def get_orchestrator_status():
-    """Récupère le statut de l'orchestrateur."""
+async def get_orchestrator_status(token_info: Dict = Depends(verify_token)):
+    """Récupère le statut de l'orchestrateur. Nécessite authentification."""
     from orchestrator_v3 import get_orchestrator
 
     orchestrator = get_orchestrator()
@@ -1113,8 +1121,8 @@ async def get_orchestrator_status():
 
 
 @router.post("/orchestrator/force-sync")
-async def force_orchestrator_sync():
-    """Force l'orchestrateur à synchroniser au prochain cycle."""
+async def force_orchestrator_sync(token_info: Dict = Depends(verify_token)):
+    """Force l'orchestrateur à synchroniser au prochain cycle. Nécessite authentification."""
     from orchestrator_v3 import get_orchestrator
 
     orchestrator = get_orchestrator()
@@ -1128,9 +1136,10 @@ async def force_orchestrator_sync():
 # =============================================================================
 
 @router.post("/tasks/{task_id}/process")
-async def process_task(task_id: int):
+async def process_task(task_id: int, token_info: Dict = Depends(verify_token)):
     """
     Lance le traitement complet d'une tâche (scan puis proxy).
+    Nécessite authentification.
 
     Utilisé en mode SEMI_AUTO quand l'utilisateur clique "Traiter".
     Accepte aussi les tâches ERROR pour les relancer.
@@ -1210,8 +1219,8 @@ async def process_task(task_id: int):
 
 
 @router.post("/tasks/{task_id}/archive")
-async def archive_task(task_id: int):
-    """Archive une tâche terminée."""
+async def archive_task(task_id: int, token_info: Dict = Depends(verify_token)):
+    """Archive une tâche terminée. Nécessite authentification."""
     db = get_db()
 
     task = db.tasks.get_task(task_id)
@@ -1229,8 +1238,16 @@ async def archive_task(task_id: int):
 
 
 @router.delete("/tasks/{task_id}")
-async def delete_task(task_id: int):
-    """Supprime une tâche et ses fichiers associés."""
+async def delete_task(
+    task_id: int,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_admin())
+):
+    """
+    Supprime une tâche et ses fichiers associés.
+    🔒 ADMIN REQUIS - Cette action est réservée aux administrateurs.
+    """
+    logger.warning(f"🔴 [ADMIN] Task {task_id} deletion by {token_info.get('name')}")
     db = get_db()
 
     task = db.tasks.get_task(task_id)
@@ -1246,9 +1263,10 @@ async def delete_task(task_id: int):
 
 
 @router.post("/tasks/{task_id}/pause-ffmpeg")
-async def pause_task_ffmpeg(task_id: int):
+async def pause_task_ffmpeg(task_id: int, token_info: Dict = Depends(verify_token)):
     """
     Demande la pause FFmpeg via le système de commandes.
+    Nécessite authentification.
 
     Le worker recevra la commande PAUSE lors du prochain heartbeat
     et enverra SIGSTOP à son processus FFmpeg local.
@@ -1295,9 +1313,10 @@ async def pause_task_ffmpeg(task_id: int):
 
 
 @router.post("/tasks/{task_id}/resume-ffmpeg")
-async def resume_task_ffmpeg(task_id: int):
+async def resume_task_ffmpeg(task_id: int, token_info: Dict = Depends(verify_token)):
     """
     Demande la reprise FFmpeg via le système de commandes.
+    Nécessite authentification.
 
     Le worker recevra la commande RESUME lors du prochain heartbeat
     et enverra SIGCONT à son processus FFmpeg local.
@@ -1338,13 +1357,19 @@ async def resume_task_ffmpeg(task_id: int):
 
 
 @router.post("/tasks/{task_id}/kill-ffmpeg")
-async def kill_task_ffmpeg(task_id: int):
+async def kill_task_ffmpeg(
+    task_id: int,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_admin())
+):
     """
     Demande l'arrêt FFmpeg via le système de commandes.
+    🔒 ADMIN REQUIS - Cette action est réservée aux administrateurs.
 
     Le worker recevra la commande KILL lors du prochain heartbeat
     et enverra SIGKILL à son processus FFmpeg local, puis libérera la tâche.
     """
+    logger.warning(f"🔴 [ADMIN] Kill FFmpeg for task {task_id} by {token_info.get('name')}")
     db = get_db()
 
     task = db.tasks.get_task(task_id)
@@ -1396,8 +1421,8 @@ async def kill_task_ffmpeg(task_id: int):
 # =============================================================================
 
 @router.get("/pipeline/status")
-async def get_pipeline_status():
-    """Récupère le statut complet du pipeline."""
+async def get_pipeline_status(token_info: Dict = Depends(verify_token)):
+    """Récupère le statut complet du pipeline. Nécessite authentification."""
     db = get_db()
     config = db.queues.get_config()
     stats = db.get_combined_stats()
@@ -1438,17 +1463,21 @@ async def get_pipeline_status():
 
 
 @router.get("/pipeline/mode")
-async def get_pipeline_mode():
-    """Récupère le mode du pipeline."""
+async def get_pipeline_mode(token_info: Dict = Depends(verify_token)):
+    """Récupère le mode du pipeline. Nécessite authentification."""
     db = get_db()
     config = db.queues.get_config()
     return {"mode": config.pipeline_mode.value}
 
 
 @router.post("/pipeline/mode")
-async def set_pipeline_mode_endpoint(mode: str, stop_current_task: bool = False):
+async def set_pipeline_mode_endpoint(
+    mode: str,
+    stop_current_task: bool = False,
+    token_info: Dict = Depends(verify_token)
+):
     """
-    Change le mode du pipeline.
+    Change le mode du pipeline. Nécessite authentification.
 
     Comportement de chaque mode:
     - MANUAL: Pas d'auto-sync, tout manuel
@@ -1488,8 +1517,8 @@ async def set_pipeline_mode_endpoint(mode: str, stop_current_task: bool = False)
 
 
 @router.get("/pipeline/config")
-async def get_pipeline_config():
-    """Récupère la configuration du pipeline."""
+async def get_pipeline_config(token_info: Dict = Depends(verify_token)):
+    """Récupère la configuration du pipeline. Nécessite authentification."""
     db = get_db()
     config = db.queues.get_config()
 
@@ -1510,9 +1539,10 @@ async def get_pipeline_config():
 async def patch_pipeline_config(
     auto_sync_enabled: Optional[bool] = None,
     auto_sync_interval: Optional[int] = None,
-    max_concurrent_scans: Optional[int] = None
+    max_concurrent_scans: Optional[int] = None,
+    token_info: Dict = Depends(verify_token)
 ):
-    """Met à jour la configuration du pipeline."""
+    """Met à jour la configuration du pipeline. Nécessite authentification."""
     db = get_db()
 
     updates = {}
@@ -1544,8 +1574,8 @@ async def patch_pipeline_config(
 # =============================================================================
 
 @router.post("/workers/active-count")
-async def set_workers_active_count(count: int):
-    """Définit le nombre de workers actifs."""
+async def set_workers_active_count(count: int, token_info: Dict = Depends(verify_token)):
+    """Définit le nombre de workers actifs. Nécessite authentification."""
     db = get_db()
 
     if count < 1 or count > 3:
@@ -1562,8 +1592,8 @@ async def set_workers_active_count(count: int):
 
 
 @router.post("/workers/pause-all")
-async def pause_all_workers():
-    """Met tous les workers en pause globale."""
+async def pause_all_workers(token_info: Dict = Depends(verify_token)):
+    """Met tous les workers en pause globale. Nécessite authentification."""
     db = get_db()
     db.queues.set_global_pause(True)
 
@@ -1571,8 +1601,8 @@ async def pause_all_workers():
 
 
 @router.post("/workers/resume-all")
-async def resume_all_workers():
-    """Reprend tous les workers."""
+async def resume_all_workers(token_info: Dict = Depends(verify_token)):
+    """Reprend tous les workers. Nécessite authentification."""
     db = get_db()
     db.queues.set_global_pause(False)
 
@@ -1584,8 +1614,8 @@ async def resume_all_workers():
 # =============================================================================
 
 @router.get("/ffmpeg/profiles")
-async def get_ffmpeg_profiles():
-    """Liste tous les profils FFmpeg disponibles."""
+async def get_ffmpeg_profiles(token_info: Optional[Dict] = Depends(verify_token_optional)):
+    """Liste tous les profils FFmpeg. Auth optionnelle (workers internes)."""
     db = get_db()
     profiles = db.queues.get_all_profiles()
     config = db.queues.get_config()
@@ -1616,8 +1646,8 @@ async def get_ffmpeg_profiles():
 
 
 @router.get("/ffmpeg/profile")
-async def get_active_ffmpeg_profile():
-    """Récupère le profil FFmpeg actif."""
+async def get_active_ffmpeg_profile(token_info: Optional[Dict] = Depends(verify_token_optional)):
+    """Récupère le profil FFmpeg actif. Auth optionnelle (workers internes)."""
     db = get_db()
     config = db.queues.get_config()
     profiles = db.queues.get_all_profiles()
@@ -1633,8 +1663,8 @@ async def get_active_ffmpeg_profile():
 
 
 @router.post("/ffmpeg/profile")
-async def set_active_ffmpeg_profile_compat(profile_id: str):
-    """Définit le profil FFmpeg actif (compatibilité dashboard)."""
+async def set_active_ffmpeg_profile_compat(profile_id: str, token_info: Dict = Depends(verify_token)):
+    """Définit le profil FFmpeg actif (compatibilité dashboard). Nécessite authentification."""
     db = get_db()
 
     if db.queues.set_active_profile(profile_id):
@@ -1762,15 +1792,18 @@ def _proxy_to_dict(proxy) -> dict:
 # =============================================================================
 
 @router.post("/debug/reset")
-async def debug_reset_database():
+async def debug_reset_database(
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_admin())
+):
     """
     [DEV ONLY] Réinitialise complètement les bases de données B2.
+    🔒 ADMIN REQUIS - Cette action est réservée aux administrateurs.
 
     ATTENTION: Supprime TOUTES les tâches, fichiers, proxies et queue.
     À utiliser uniquement pendant le développement/tests.
-
-    TODO: REMOVE FOR PRODUCTION
     """
+    logger.warning(f"🔴 [ADMIN] Database reset initiated by {token_info.get('name')} ({token_info.get('role')})")
     db = get_db()
 
     results = {

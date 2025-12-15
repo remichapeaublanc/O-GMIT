@@ -7,21 +7,24 @@ Architecture:
 - 3 bases de données: prep_tasks.db, prep_queues.db, prep_files.db
 - Orchestrateur v3 pour gestion automatique du pipeline
 - Endpoints sous /api/*
+- Authentification par token (partagée avec B1)
 
-Version: 3.0.0
-Date: 2025-12-13
+Version: 3.1.0
+Date: 2025-12-15
 """
 
+import os
 import logging
 import asyncio
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Dict
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from config import get_prep_config
 from db import get_db
+from auth import verify_token, reload_tokens
 
 # Configuration du logging
 logging.basicConfig(
@@ -86,13 +89,28 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS
+# CORS - Origines autorisées (dashboard B2, workers internes)
+# En développement: accepter localhost et IP NAS
+CORS_ORIGINS = [
+    "http://localhost:8502",       # Dashboard B2 local
+    "http://127.0.0.1:8502",       # Dashboard B2 local
+    "http://192.168.1.200:8502",   # Dashboard B2 NAS
+    "http://ogmit-prep-dash",      # Dashboard B2 Docker interne
+    "http://ogmit-prep-dash:80",   # Dashboard B2 Docker interne
+    "http://localhost:9002",       # API elle-même (dev)
+    "http://192.168.1.200:9002",   # API NAS
+]
+
+# En dev, ajouter wildcard si variable d'environnement
+if os.environ.get("CORS_ALLOW_ALL", "").lower() == "true":
+    CORS_ORIGINS = ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Token", "Authorization"],
 )
 
 
@@ -105,24 +123,59 @@ from api_v3 import router as api_router
 app.include_router(api_router)
 
 
-# Health check à la racine
+# Health check à la racine (PUBLIC - pas d'auth)
 @app.get("/health")
 async def root_health():
     """Health check à la racine."""
     from datetime import datetime
     return {
         "status": "ok",
-        "version": "3.0.0",
-        "timestamp": datetime.utcnow().isoformat()
+        "version": "3.1.0",
+        "timestamp": datetime.utcnow().isoformat(),
+        "auth_enabled": True
     }
 
 
-# Sync à la racine (pour compatibilité dashboard)
+# =============================================================================
+# AUTHENTIFICATION
+# =============================================================================
+
+@app.get("/api/auth/validate")
+async def validate_token_endpoint(token_info: Dict = Depends(verify_token)):
+    """
+    Valide un token API et retourne les informations utilisateur.
+    Utilisé par le dashboard pour vérifier l'authentification.
+
+    Header requis: X-API-Token
+    """
+    return {
+        "valid": True,
+        "name": token_info.get("name"),
+        "role": token_info.get("role"),
+        "permissions": token_info.get("permissions", {}),
+    }
+
+
+@app.post("/api/auth/reload")
+async def reload_tokens_endpoint(token_info: Dict = Depends(verify_token)):
+    """
+    Recharge les tokens depuis le fichier (admin uniquement).
+    """
+    if token_info.get("role") != "admin":
+        raise HTTPException(403, "Permission refusée: admin requis")
+
+    reload_tokens()
+    return {"status": "reloaded", "message": "Tokens rechargés"}
+
+
+# =============================================================================
+# SYNC (protégé par authentification)
+# =============================================================================
+
 @app.post("/sync")
-async def root_sync():
-    """Synchronisation depuis B1 (alias de /api/sync/now)."""
+async def root_sync(token_info: Dict = Depends(verify_token)):
+    """Synchronisation depuis B1 (alias de /api/sync/now). Nécessite authentification."""
     from brique1_sync_v3 import sync_all_verified_jobs, check_backup_api_health
-    from fastapi import HTTPException
 
     # Vérifier si B1 est accessible
     health = await check_backup_api_health()
