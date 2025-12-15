@@ -1,0 +1,752 @@
+"""
+O-GMIT B2 Prep - Queues Database
+================================
+Gestion des files d'attente et des workers.
+
+Version: 1.0.0
+Date: 2025-12-13
+"""
+
+import sqlite3
+import logging
+from pathlib import Path
+from typing import Optional, List, Dict, Any
+from datetime import datetime
+
+from .models import (
+    Worker, WorkerStatus, GlobalConfig, FFmpegProfile, PipelineMode,
+    worker_from_row, config_from_row, profile_from_row
+)
+
+logger = logging.getLogger(__name__)
+
+
+class PrepQueuesDB:
+    """
+    Gestionnaire de la base prep_queues.db.
+
+    Responsabilités:
+    - Gestion de la file_queue (fichiers à traiter)
+    - État des workers
+    - Configuration globale
+    - Profils FFmpeg
+    """
+
+    def __init__(self, db_path: str):
+        """
+        Initialise la connexion à la base.
+
+        Args:
+            db_path: Chemin vers prep_queues.db
+        """
+        self.db_path = Path(db_path)
+        self._ensure_schema()
+
+    def _get_conn(self) -> sqlite3.Connection:
+        """Retourne une connexion avec row_factory."""
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        return conn
+
+    def _ensure_schema(self):
+        """Crée les tables si elles n'existent pas."""
+        schema_path = Path(__file__).parent / "schema" / "prep_queues.sql"
+        if not schema_path.exists():
+            raise FileNotFoundError(f"Schema not found: {schema_path}")
+
+        with open(schema_path, "r") as f:
+            schema_sql = f.read()
+
+        with self._get_conn() as conn:
+            conn.executescript(schema_sql)
+            conn.commit()
+
+    # =========================================================================
+    # CONFIGURATION GLOBALE
+    # =========================================================================
+
+    def get_config(self) -> GlobalConfig:
+        """Récupère la configuration globale."""
+        with self._get_conn() as conn:
+            row = conn.execute("SELECT * FROM global_config WHERE id = 1").fetchone()
+            return config_from_row(dict(row)) if row else GlobalConfig()
+
+    def update_config(self, **kwargs) -> GlobalConfig:
+        """
+        Met à jour la configuration globale.
+
+        Args:
+            **kwargs: Champs à mettre à jour
+                - pipeline_mode: PipelineMode
+                - global_pause: bool
+                - active_workers_count: int
+                - active_ffmpeg_profile: str
+                - auto_sync_enabled: bool
+                - auto_sync_interval_seconds: int
+                - last_auto_sync: str (ISO timestamp)
+
+        Returns:
+            Configuration mise à jour
+        """
+        valid_fields = {
+            "pipeline_mode", "global_pause", "active_workers_count",
+            "active_ffmpeg_profile", "auto_sync_enabled", "auto_sync_interval_seconds",
+            "last_auto_sync"
+        }
+
+        updates = {k: v for k, v in kwargs.items() if k in valid_fields}
+        if not updates:
+            return self.get_config()
+
+        # Convertir PipelineMode en string si nécessaire
+        if "pipeline_mode" in updates and isinstance(updates["pipeline_mode"], PipelineMode):
+            updates["pipeline_mode"] = updates["pipeline_mode"].value
+
+        # Convertir bool en int
+        if "global_pause" in updates:
+            updates["global_pause"] = 1 if updates["global_pause"] else 0
+        if "auto_sync_enabled" in updates:
+            updates["auto_sync_enabled"] = 1 if updates["auto_sync_enabled"] else 0
+
+        with self._get_conn() as conn:
+            set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
+            values = list(updates.values())
+
+            conn.execute(
+                f"UPDATE global_config SET {set_clause} WHERE id = 1",
+                values
+            )
+            conn.commit()
+
+        logger.info(f"Config updated: {updates}")
+        return self.get_config()
+
+    def set_pipeline_mode(self, mode: PipelineMode) -> GlobalConfig:
+        """
+        Change le mode du pipeline.
+
+        Comportement de chaque mode:
+        - MANUAL: Pas d'auto-sync, tout manuel
+        - SEMI_AUTO: Auto-sync B1, mais l'utilisateur déclenche le traitement
+        - FULL_AUTO: Auto-sync B1 + traitement automatique complet
+        """
+        if mode == PipelineMode.FULL_AUTO:
+            return self.update_config(pipeline_mode=mode, auto_sync_enabled=True)
+        elif mode == PipelineMode.SEMI_AUTO:
+            # SEMI_AUTO: auto-import depuis B1, mais pas de démarrage auto des tâches
+            return self.update_config(pipeline_mode=mode, auto_sync_enabled=True)
+        else:
+            # MANUAL: tout est désactivé
+            return self.update_config(pipeline_mode=mode, auto_sync_enabled=False)
+
+    def set_global_pause(self, paused: bool) -> GlobalConfig:
+        """Active/désactive la pause globale."""
+        return self.update_config(global_pause=paused)
+
+    def set_active_workers_count(self, count: int) -> GlobalConfig:
+        """Définit le nombre de workers actifs (1-3)."""
+        count = max(1, min(3, count))  # Clamp entre 1 et 3
+        config = self.update_config(active_workers_count=count)
+
+        # Activer/désactiver les workers correspondants
+        self._sync_workers_enabled(count)
+
+        return config
+
+    def _sync_workers_enabled(self, active_count: int):
+        """Synchronise l'état enabled des workers avec le count."""
+        with self._get_conn() as conn:
+            for worker_id in range(1, 4):
+                enabled = 1 if worker_id <= active_count else 0
+                new_status = "STANDBY" if enabled else "DISABLED"
+
+                # Ne pas toucher au statut si worker en cours de travail
+                conn.execute(
+                    """
+                    UPDATE workers_state
+                    SET enabled = ?,
+                        status = CASE
+                            WHEN ? = 0 THEN 'DISABLED'
+                            WHEN status = 'DISABLED' THEN 'STANDBY'
+                            ELSE status
+                        END
+                    WHERE id = ?
+                    """,
+                    (enabled, enabled, worker_id)
+                )
+            conn.commit()
+
+    # =========================================================================
+    # WORKERS
+    # =========================================================================
+
+    def get_worker(self, worker_id: int) -> Optional[Worker]:
+        """Récupère l'état d'un worker."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM workers_state WHERE id = ?", (worker_id,)
+            ).fetchone()
+            return worker_from_row(dict(row)) if row else None
+
+    def get_all_workers(self) -> List[Worker]:
+        """Récupère tous les workers."""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM workers_state ORDER BY id"
+            ).fetchall()
+            return [worker_from_row(dict(row)) for row in rows]
+
+    def get_enabled_workers(self) -> List[Worker]:
+        """Récupère les workers activés."""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM workers_state WHERE enabled = 1 ORDER BY id"
+            ).fetchall()
+            return [worker_from_row(dict(row)) for row in rows]
+
+    def update_worker_status(self, worker_id: int, status: WorkerStatus) -> bool:
+        """Met à jour le statut d'un worker."""
+        with self._get_conn() as conn:
+            result = conn.execute(
+                "UPDATE workers_state SET status = ? WHERE id = ?",
+                (status.value, worker_id)
+            )
+            conn.commit()
+            return result.rowcount > 0
+
+    def set_worker_current_task(
+        self,
+        worker_id: int,
+        task_id: Optional[int],
+        file_id: Optional[int] = None,
+        file_name: Optional[str] = None
+    ) -> bool:
+        """Définit la tâche en cours d'un worker."""
+        with self._get_conn() as conn:
+            now = datetime.utcnow().isoformat()
+            status = WorkerStatus.WORKING.value if task_id else WorkerStatus.STANDBY.value
+
+            result = conn.execute(
+                """
+                UPDATE workers_state SET
+                    current_task_id = ?,
+                    current_file_id = ?,
+                    current_file_name = ?,
+                    status = ?,
+                    started_at = CASE WHEN ? IS NOT NULL THEN ? ELSE NULL END
+                WHERE id = ? AND enabled = 1
+                """,
+                (task_id, file_id, file_name, status, task_id, now, worker_id)
+            )
+            conn.commit()
+            return result.rowcount > 0
+
+    def update_worker_progress(
+        self,
+        worker_id: int,
+        percent: float,
+        speed: float,
+        eta_seconds: int
+    ):
+        """Met à jour la progression d'encodage d'un worker."""
+        with self._get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE workers_state SET
+                    encoding_percent = ?,
+                    encoding_speed = ?,
+                    encoding_eta_seconds = ?
+                WHERE id = ?
+                """,
+                (percent, speed, eta_seconds, worker_id)
+            )
+            conn.commit()
+
+    def worker_heartbeat(self, worker_id: int, ffmpeg_pid: Optional[int] = None):
+        """Enregistre un heartbeat de worker."""
+        with self._get_conn() as conn:
+            now = datetime.utcnow().isoformat()
+            if ffmpeg_pid is not None:
+                conn.execute(
+                    """
+                    UPDATE workers_state SET
+                        last_heartbeat = ?,
+                        ffmpeg_pid = ?
+                    WHERE id = ?
+                    """,
+                    (now, ffmpeg_pid, worker_id)
+                )
+            else:
+                conn.execute(
+                    "UPDATE workers_state SET last_heartbeat = ? WHERE id = ?",
+                    (now, worker_id)
+                )
+            conn.commit()
+
+    def pause_worker(self, worker_id: int) -> bool:
+        """Met un worker en pause individuelle."""
+        with self._get_conn() as conn:
+            result = conn.execute(
+                """
+                UPDATE workers_state
+                SET paused = 1, status = 'PAUSED'
+                WHERE id = ? AND enabled = 1
+                """,
+                (worker_id,)
+            )
+            conn.commit()
+            return result.rowcount > 0
+
+    def resume_worker(self, worker_id: int) -> bool:
+        """Reprend un worker en pause."""
+        with self._get_conn() as conn:
+            result = conn.execute(
+                """
+                UPDATE workers_state
+                SET paused = 0,
+                    status = CASE
+                        WHEN current_task_id IS NOT NULL THEN 'WORKING'
+                        ELSE 'STANDBY'
+                    END
+                WHERE id = ? AND enabled = 1 AND paused = 1
+                """,
+                (worker_id,)
+            )
+            conn.commit()
+            return result.rowcount > 0
+
+    def clear_worker_task(self, worker_id: int):
+        """Libère un worker de sa tâche actuelle."""
+        with self._get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE workers_state SET
+                    current_task_id = NULL,
+                    current_file_id = NULL,
+                    current_file_name = NULL,
+                    encoding_percent = 0,
+                    encoding_speed = 0,
+                    encoding_eta_seconds = 0,
+                    ffmpeg_pid = NULL,
+                    status = CASE WHEN paused = 1 THEN 'PAUSED' ELSE 'STANDBY' END
+                WHERE id = ?
+                """,
+                (worker_id,)
+            )
+            conn.commit()
+
+    def increment_worker_stats(
+        self,
+        worker_id: int,
+        files_processed: int = 0,
+        files_failed: int = 0,
+        processing_time_ms: int = 0
+    ):
+        """Incrémente les stats d'un worker."""
+        with self._get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE workers_state SET
+                    files_processed = files_processed + ?,
+                    files_failed = files_failed + ?,
+                    total_processing_time_ms = total_processing_time_ms + ?
+                WHERE id = ?
+                """,
+                (files_processed, files_failed, processing_time_ms, worker_id)
+            )
+            conn.commit()
+
+    def set_worker_error(self, worker_id: int, error: str):
+        """Enregistre une erreur sur un worker."""
+        with self._get_conn() as conn:
+            conn.execute(
+                "UPDATE workers_state SET last_error = ? WHERE id = ?",
+                (error, worker_id)
+            )
+            conn.commit()
+
+    def set_worker_command(self, worker_id: int, command: str) -> bool:
+        """
+        Définit une commande en attente pour un worker.
+
+        Args:
+            worker_id: ID du worker (1, 2, ou 3)
+            command: Commande à exécuter (PAUSE, RESUME, KILL)
+
+        Returns:
+            True si la commande a été enregistrée
+        """
+        if command not in ("PAUSE", "RESUME", "KILL"):
+            logger.warning(f"Invalid command: {command}")
+            return False
+
+        with self._get_conn() as conn:
+            result = conn.execute(
+                "UPDATE workers_state SET pending_command = ? WHERE id = ?",
+                (command, worker_id)
+            )
+            conn.commit()
+            logger.info(f"Set command {command} for worker {worker_id}")
+            return result.rowcount > 0
+
+    def get_and_clear_worker_command(self, worker_id: int) -> Optional[str]:
+        """
+        Récupère et efface la commande en attente d'un worker.
+
+        Cette opération est atomique pour éviter les race conditions.
+
+        Returns:
+            La commande si présente, None sinon
+        """
+        with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT pending_command FROM workers_state WHERE id = ?",
+                    (worker_id,)
+                ).fetchone()
+
+                command = row["pending_command"] if row else None
+
+                if command:
+                    conn.execute(
+                        "UPDATE workers_state SET pending_command = NULL WHERE id = ?",
+                        (worker_id,)
+                    )
+                    logger.info(f"Cleared command {command} for worker {worker_id}")
+
+                conn.commit()
+                return command
+            except Exception as e:
+                conn.rollback()
+                logger.error(f"Failed to get/clear command: {e}")
+                return None
+
+    def clear_worker_command(self, worker_id: int):
+        """Efface la commande en attente d'un worker."""
+        with self._get_conn() as conn:
+            conn.execute(
+                "UPDATE workers_state SET pending_command = NULL WHERE id = ?",
+                (worker_id,)
+            )
+            conn.commit()
+
+    # =========================================================================
+    # PROFILS FFMPEG
+    # =========================================================================
+
+    def get_active_profile(self) -> Optional[FFmpegProfile]:
+        """Récupère le profil FFmpeg actif."""
+        config = self.get_config()
+        return self.get_profile(config.active_ffmpeg_profile)
+
+    def get_profile(self, profile_id: str) -> Optional[FFmpegProfile]:
+        """Récupère un profil FFmpeg par ID."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM ffmpeg_profiles WHERE id = ?", (profile_id,)
+            ).fetchone()
+            return profile_from_row(dict(row)) if row else None
+
+    def get_all_profiles(self) -> List[FFmpegProfile]:
+        """Récupère tous les profils FFmpeg."""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ffmpeg_profiles ORDER BY is_default DESC, name"
+            ).fetchall()
+            return [profile_from_row(dict(row)) for row in rows]
+
+    def set_active_profile(self, profile_id: str) -> bool:
+        """Définit le profil FFmpeg actif."""
+        # Vérifier que le profil existe
+        if not self.get_profile(profile_id):
+            logger.warning(f"Profile not found: {profile_id}")
+            return False
+
+        self.update_config(active_ffmpeg_profile=profile_id)
+        logger.info(f"Active FFmpeg profile set to: {profile_id}")
+        return True
+
+    def create_profile(self, profile: FFmpegProfile) -> bool:
+        """Crée un nouveau profil FFmpeg."""
+        with self._get_conn() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO ffmpeg_profiles (
+                        id, name, description, resolution, codec, preset, crf,
+                        tune, pixel_format, audio_codec, audio_bitrate, container, is_default
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        profile.id, profile.name, profile.description,
+                        profile.resolution, profile.codec, profile.preset, profile.crf,
+                        profile.tune, profile.pixel_format, profile.audio_codec,
+                        profile.audio_bitrate, profile.container,
+                        1 if profile.is_default else 0
+                    )
+                )
+                conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                logger.warning(f"Profile already exists: {profile.id}")
+                return False
+
+    # =========================================================================
+    # FILE QUEUE
+    # =========================================================================
+
+    def add_to_queue(
+        self,
+        task_id: int,
+        file_id: int,
+        priority: int = 100
+    ) -> int:
+        """Ajoute un fichier à la queue."""
+        with self._get_conn() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO file_queue (task_id, file_id, priority, status)
+                VALUES (?, ?, ?, 'PENDING')
+                """,
+                (task_id, file_id, priority)
+            )
+            conn.commit()
+            return cursor.lastrowid
+
+    def claim_next_file(self, worker_id: int, task_id: int) -> Optional[Dict]:
+        """
+        Réclame le prochain fichier de la queue pour une tâche donnée.
+
+        Returns:
+            Dict avec file_id et queue_id, ou None
+        """
+        with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+
+            try:
+                row = conn.execute(
+                    """
+                    SELECT id, file_id FROM file_queue
+                    WHERE task_id = ? AND status = 'PENDING'
+                    ORDER BY priority ASC, created_at ASC
+                    LIMIT 1
+                    """,
+                    (task_id,)
+                ).fetchone()
+
+                if not row:
+                    conn.rollback()
+                    return None
+
+                queue_id = row["id"]
+                file_id = row["file_id"]
+                now = datetime.utcnow().isoformat()
+
+                conn.execute(
+                    """
+                    UPDATE file_queue SET
+                        status = 'PROCESSING',
+                        assigned_worker_id = ?,
+                        assigned_at = ?,
+                        started_at = ?
+                    WHERE id = ?
+                    """,
+                    (worker_id, now, now, queue_id)
+                )
+
+                conn.commit()
+
+                return {"queue_id": queue_id, "file_id": file_id}
+
+            except Exception as e:
+                conn.rollback()
+                logger.error(f"Claim file failed: {e}")
+                raise
+
+    def complete_queue_item(
+        self,
+        queue_id: int,
+        success: bool,
+        error_message: Optional[str] = None
+    ):
+        """Marque un item de la queue comme terminé."""
+        with self._get_conn() as conn:
+            now = datetime.utcnow().isoformat()
+            status = "DONE" if success else "FAILED"
+
+            conn.execute(
+                """
+                UPDATE file_queue SET
+                    status = ?,
+                    completed_at = ?,
+                    error_message = ?
+                WHERE id = ?
+                """,
+                (status, now, error_message, queue_id)
+            )
+            conn.commit()
+
+    def complete_queue_by_file_id(
+        self,
+        file_id: int,
+        success: bool,
+        error_message: Optional[str] = None
+    ) -> int:
+        """
+        Marque l'entrée de queue d'un fichier comme terminée.
+
+        Recherche par file_id au lieu de queue_id pour permettre la mise à jour
+        depuis /proxy/result qui ne reçoit pas le queue_id.
+
+        Args:
+            file_id: ID du fichier (dans prep_files.db)
+            success: True si proxy généré avec succès
+            error_message: Message d'erreur si échec
+
+        Returns:
+            Nombre d'entrées mises à jour (0 ou 1 normalement)
+        """
+        with self._get_conn() as conn:
+            now = datetime.utcnow().isoformat()
+            status = "DONE" if success else "FAILED"
+
+            # Mettre à jour uniquement les entrées PENDING ou PROCESSING
+            # pour éviter de modifier des entrées déjà terminées
+            cursor = conn.execute(
+                """
+                UPDATE file_queue SET
+                    status = ?,
+                    completed_at = ?,
+                    error_message = ?
+                WHERE file_id = ? AND status IN ('PENDING', 'PROCESSING')
+                """,
+                (status, now, error_message, file_id)
+            )
+            conn.commit()
+
+            updated = cursor.rowcount
+            if updated > 0:
+                logger.debug(f"Queue entry for file {file_id} marked as {status}")
+            return updated
+
+    def skip_queue_item(self, queue_id: int, reason: str = "deduplicated"):
+        """Marque un item comme ignoré."""
+        with self._get_conn() as conn:
+            now = datetime.utcnow().isoformat()
+            conn.execute(
+                """
+                UPDATE file_queue SET
+                    status = 'SKIPPED',
+                    completed_at = ?,
+                    error_message = ?
+                WHERE id = ?
+                """,
+                (now, reason, queue_id)
+            )
+            conn.commit()
+
+    def get_queue_stats(self, task_id: Optional[int] = None) -> Dict[str, int]:
+        """Retourne les stats de la queue."""
+        with self._get_conn() as conn:
+            if task_id:
+                rows = conn.execute(
+                    """
+                    SELECT status, COUNT(*) as count
+                    FROM file_queue
+                    WHERE task_id = ?
+                    GROUP BY status
+                    """,
+                    (task_id,)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT status, COUNT(*) as count
+                    FROM file_queue
+                    GROUP BY status
+                    """
+                ).fetchall()
+
+            return {row["status"]: row["count"] for row in rows}
+
+    def get_pending_count(self, task_id: Optional[int] = None) -> int:
+        """Retourne le nombre d'items en attente dans file_queue."""
+        with self._get_conn() as conn:
+            if task_id:
+                row = conn.execute(
+                    "SELECT COUNT(*) as count FROM file_queue WHERE task_id = ? AND status = 'PENDING'",
+                    (task_id,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) as count FROM file_queue WHERE status = 'PENDING'"
+                ).fetchone()
+            return row["count"] if row else 0
+
+    def get_processing_count(self) -> int:
+        """Retourne le nombre de fichiers en cours de traitement (status PROCESSING)."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) as count FROM file_queue WHERE status = 'PROCESSING'"
+            ).fetchone()
+            return row["count"] if row else 0
+
+    def clear_task_queue(self, task_id: int):
+        """Supprime les entrées de queue pour une tâche."""
+        with self._get_conn() as conn:
+            conn.execute("DELETE FROM file_queue WHERE task_id = ?", (task_id,))
+            conn.commit()
+
+    # =========================================================================
+    # HELPERS
+    # =========================================================================
+
+    def should_process(self) -> bool:
+        """Vérifie si le traitement est autorisé (pas de pause globale)."""
+        config = self.get_config()
+        return not config.global_pause
+
+    def get_available_worker(self) -> Optional[Worker]:
+        """Retourne un worker disponible (enabled, not paused, standby)."""
+        workers = self.get_enabled_workers()
+        for w in workers:
+            if not w.paused and w.status == WorkerStatus.STANDBY:
+                return w
+        return None
+
+    def get_workers_summary(self) -> Dict[str, Any]:
+        """Retourne un résumé de l'état des workers."""
+        config = self.get_config()
+        workers = self.get_all_workers()
+
+        working = [w for w in workers if w.status == WorkerStatus.WORKING]
+        standby = [w for w in workers if w.status == WorkerStatus.STANDBY]
+        paused = [w for w in workers if w.paused]
+
+        return {
+            "active_count": config.active_workers_count,
+            "global_pause": config.global_pause,
+            "workers": [
+                {
+                    "id": w.id,
+                    "enabled": w.enabled,
+                    "status": w.status.value,
+                    "paused": w.paused,
+                    "current_task_id": w.current_task_id,
+                    "current_file_name": w.current_file_name,
+                    "encoding_percent": w.encoding_percent,
+                    "encoding_speed": w.encoding_speed,
+                    "encoding_eta_seconds": w.encoding_eta_seconds,
+                }
+                for w in workers
+            ],
+            "counts": {
+                "working": len(working),
+                "standby": len(standby),
+                "paused": len(paused),
+            },
+            "queue_pending": self.get_pending_count(),
+        }

@@ -4,8 +4,7 @@ import { LoginForm } from './components/LoginForm';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { StatsCards } from './components/StatsCards';
-import { ActionBar, FilterType } from './components/ActionBar';
-import { TasksList } from './components/TasksList';
+import { SmartSorter } from './components/SmartSorter';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import { AlertCircle, X } from 'lucide-react';
 
@@ -21,6 +20,7 @@ import {
   pauseTask,
   resumeTask,
   archiveTask,
+  deleteTask,
   pauseProxyQueue,
   resumeProxyQueue,
   stopWorker,
@@ -28,9 +28,26 @@ import {
   pauseFFmpeg,
   resumeFFmpeg,
   killTask,
+  fetchPipelineMode,
+  setPipelineMode,
+  processTask,
+  fetchFFmpegProfiles,
+  setActiveFFmpegProfile,
+  checkHealth,
+  checkBackupHealth,
+  // Multi-Workers v1.0
+  fetchWorkersStatus,
+  setWorkersActiveCount,
+  pauseWorker,
+  resumeWorker,
+  pauseAllWorkers,
+  resumeAllWorkers,
+  // TODO: REMOVE FOR PRODUCTION - Debug/test only
+  resetDatabase,
 } from './services/api';
+import type { PipelineMode, FFmpegProfile, WorkersSummary } from './services/api';
 
-import type { PrepTask, PrepStats } from './types/api';
+import type { PrepTask, PrepStats, WorkerStatus } from './types/api';
 
 // Intervalle de polling
 const POLL_INTERVAL = 5000;
@@ -45,40 +62,65 @@ function Dashboard() {
   // Data state
   const [tasks, setTasks] = useState<PrepTask[]>([]);
   const [stats, setStats] = useState<PrepStats | null>(null);
-  const [workerStatus, setWorkerStatus] = useState<{
-    running: boolean;
-    last_heartbeat: string | null;
-    seconds_since_heartbeat?: number;
-    current_file: string | null;
-    stop_requested?: boolean;
-    message: string;
-  } | null>(null);
+  const [workerStatus, setWorkerStatus] = useState<WorkerStatus | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
 
   // UI state
-  const [filter, setFilter] = useState<FilterType>('all');
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<{ created: number; skipped: number } | null>(null);
+  // TODO: REMOVE FOR PRODUCTION - Debug/test only
+  const [isResetting, setIsResetting] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
+
+  // Pipeline mode state
+  const [pipelineMode, setPipelineModeState] = useState<PipelineMode>('MANUAL');
+
+  // FFmpeg profiles state
+  const [ffmpegProfiles, setFfmpegProfiles] = useState<FFmpegProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string>('dev_current');
+  const [profilesLoading, setProfilesLoading] = useState(true);
+
+  // Multi-Workers v1.0 state
+  const [workersData, setWorkersData] = useState<WorkersSummary | null>(null);
+  const [workersLoading, setWorkersLoading] = useState(true);
+
+  // Health status state
+  const [healthStatus, setHealthStatus] = useState<{
+    api: boolean;
+    b1: boolean;
+  }>({ api: false, b1: false });
 
   // Charger les données
   const loadData = useCallback(async () => {
     try {
-      const [tasksData, statsData, workerData] = await Promise.all([
+      const [tasksData, statsData, workerData, modeData, workersResult, healthResult, b1HealthResult] = await Promise.all([
         fetchTasks(),
         fetchStats(),
         fetchWorkerStatus().catch(() => null),
+        fetchPipelineMode().catch(() => ({ mode: 'MANUAL' as PipelineMode })),
+        fetchWorkersStatus().catch(() => null),
+        checkHealth().catch(() => null),
+        checkBackupHealth().catch(() => ({ available: false })),
       ]);
       setTasks(tasksData.tasks || []);
       setStats(statsData);
       setWorkerStatus(workerData);
+      setPipelineModeState(modeData.mode);
+      setWorkersData(workersResult);
+      setWorkersLoading(false);
+      // Health status
+      setHealthStatus({
+        api: healthResult !== null,
+        b1: b1HealthResult?.available ?? false,
+      });
       setError(null);
       setLastUpdate(new Date());
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Erreur de connexion';
       setError(message);
+      setHealthStatus({ api: false, b1: false });
       if (message === 'Session expirée') {
         setAuthenticated(false);
       }
@@ -87,14 +129,29 @@ function Dashboard() {
     }
   }, []);
 
+  // Charger les profils FFmpeg (une seule fois au démarrage)
+  const loadProfiles = useCallback(async () => {
+    try {
+      setProfilesLoading(true);
+      const profilesData = await fetchFFmpegProfiles();
+      setFfmpegProfiles(profilesData.profiles || []);
+      setActiveProfileId(profilesData.active_profile || 'dev_current');
+    } catch (err) {
+      console.error('Erreur chargement profils FFmpeg:', err);
+    } finally {
+      setProfilesLoading(false);
+    }
+  }, []);
+
   // Polling
   useEffect(() => {
     if (!authenticated) return;
 
     loadData();
+    loadProfiles(); // Charger les profils au démarrage
     const interval = setInterval(loadData, POLL_INTERVAL);
     return () => clearInterval(interval);
-  }, [authenticated, loadData]);
+  }, [authenticated, loadData, loadProfiles]);
 
   // Handlers
   const handleLoginSuccess = (name: string) => {
@@ -129,6 +186,21 @@ function Dashboard() {
     }
   };
 
+  // TODO: REMOVE FOR PRODUCTION - Debug/test only
+  const handleResetDb = async () => {
+    setIsResetting(true);
+    try {
+      const result = await resetDatabase();
+      toast.success(`Base nettoyée: ${result.deleted.tasks_deleted} tâches, ${result.deleted.files_deleted} fichiers supprimés`);
+      setSyncResult(null);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur reset');
+    } finally {
+      setIsResetting(false);
+    }
+  };
+
   const handleStartScan = async (taskId: string) => {
     try {
       await startScan(taskId);
@@ -146,6 +218,45 @@ function Dashboard() {
       await loadData();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Erreur proxy');
+    }
+  };
+
+  // Handler pour le mode SEMI_AUTO - traite une tâche complètement
+  const handleProcessTask = async (taskId: string) => {
+    try {
+      const result = await processTask(taskId);
+      toast.info(result.message || 'Traitement lancé');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur traitement');
+    }
+  };
+
+  // Handler pour changer le mode pipeline
+  const handleModeChange = async (mode: PipelineMode, stopCurrentTask?: boolean) => {
+    try {
+      const result = await setPipelineMode({ mode, stop_current_task: stopCurrentTask });
+      setPipelineModeState(mode);
+      toast.success(result.message || `Mode changé: ${mode}`);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur changement mode');
+    }
+  };
+
+  // Handler pour sélectionner un profil FFmpeg
+  const handleSelectProfile = async (profileId: string) => {
+    try {
+      const result = await setActiveFFmpegProfile(profileId);
+      setActiveProfileId(profileId);
+
+      if (result.warning) {
+        toast.warning(`Profil "${result.profile_name}" activé - ${result.warning}`);
+      } else {
+        toast.success(`Profil "${result.profile_name}" activé`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur changement profil');
     }
   };
 
@@ -176,6 +287,16 @@ function Dashboard() {
       await loadData();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Erreur archivage');
+    }
+  };
+
+  const handleDelete = async (taskId: string) => {
+    try {
+      await deleteTask(taskId);
+      toast.success('Tâche supprimée');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur suppression');
     }
   };
 
@@ -250,6 +371,60 @@ function Dashboard() {
     }
   };
 
+  // ==========================================================================
+  // Multi-Workers v1.0 Handlers
+  // ==========================================================================
+
+  const handleSetWorkersCount = async (count: number) => {
+    try {
+      const result = await setWorkersActiveCount(count);
+      toast.success(result.message || `${result.active_count} worker(s) actif(s)`);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur changement workers');
+    }
+  };
+
+  const handlePauseWorker = async (workerId: number) => {
+    try {
+      await pauseWorker(workerId);
+      toast.info(`Worker ${workerId} en pause`);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur pause worker');
+    }
+  };
+
+  const handleResumeWorker = async (workerId: number) => {
+    try {
+      await resumeWorker(workerId);
+      toast.info(`Worker ${workerId} repris`);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur reprise worker');
+    }
+  };
+
+  const handlePauseAllWorkers = async () => {
+    try {
+      await pauseAllWorkers();
+      toast.warning('Pause globale activée');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur pause globale');
+    }
+  };
+
+  const handleResumeAllWorkers = async () => {
+    try {
+      await resumeAllWorkers();
+      toast.success('Pause globale désactivée');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur reprise globale');
+    }
+  };
+
   // Login screen
   if (!authenticated) {
     return <LoginForm onLoginSuccess={handleLoginSuccess} />;
@@ -263,10 +438,28 @@ function Dashboard() {
         <Sidebar
           stats={stats}
           workerStatus={workerStatus}
+          pipelineMode={pipelineMode}
+          onModeChange={handleModeChange}
+          onSync={handleSync}
+          isSyncing={isSyncing}
+          syncResult={syncResult}
+          onResetDb={handleResetDb}
+          isResetting={isResetting}
           onPauseQueue={handlePauseQueue}
           onResumeQueue={handleResumeQueue}
           onStopWorker={handleStopWorker}
           onAllowWorker={handleAllowWorker}
+          ffmpegProfiles={ffmpegProfiles}
+          activeProfileId={activeProfileId}
+          profilesLoading={profilesLoading}
+          onSelectProfile={handleSelectProfile}
+          workersData={workersData}
+          workersLoading={workersLoading}
+          onSetWorkersCount={handleSetWorkersCount}
+          onPauseWorker={handlePauseWorker}
+          onResumeWorker={handleResumeWorker}
+          onPauseAllWorkers={handlePauseAllWorkers}
+          onResumeAllWorkers={handleResumeAllWorkers}
         />
       </div>
 
@@ -278,10 +471,28 @@ function Dashboard() {
             <Sidebar
               stats={stats}
               workerStatus={workerStatus}
+              pipelineMode={pipelineMode}
+              onModeChange={handleModeChange}
+              onSync={handleSync}
+              isSyncing={isSyncing}
+              syncResult={syncResult}
+              onResetDb={handleResetDb}
+              isResetting={isResetting}
               onPauseQueue={handlePauseQueue}
               onResumeQueue={handleResumeQueue}
               onStopWorker={handleStopWorker}
               onAllowWorker={handleAllowWorker}
+              ffmpegProfiles={ffmpegProfiles}
+              activeProfileId={activeProfileId}
+              profilesLoading={profilesLoading}
+              onSelectProfile={handleSelectProfile}
+              workersData={workersData}
+              workersLoading={workersLoading}
+              onSetWorkersCount={handleSetWorkersCount}
+              onPauseWorker={handlePauseWorker}
+              onResumeWorker={handleResumeWorker}
+              onPauseAllWorkers={handlePauseAllWorkers}
+              onResumeAllWorkers={handleResumeAllWorkers}
             />
           </div>
         </div>
@@ -293,6 +504,7 @@ function Dashboard() {
           userName={userName}
           lastUpdate={lastUpdate}
           isLoading={isLoading}
+          healthStatus={healthStatus}
           onRefresh={loadData}
           onLogout={handleLogout}
           onToggleSidebar={() => setShowSidebar(!showSidebar)}
@@ -313,27 +525,21 @@ function Dashboard() {
             </div>
           )}
 
-          {/* Stats Cards */}
+          {/* Stats Cards - Compteurs informatifs */}
           <StatsCards stats={stats} />
 
-          {/* Action Bar */}
-          <ActionBar
-            onSync={handleSync}
-            isSyncing={isSyncing}
-            filter={filter}
-            onFilterChange={setFilter}
-            syncResult={syncResult}
-          />
-
-          {/* Tasks List */}
-          <TasksList
+          {/* Smart Sorter - Affichage des tâches avec groupement et filtres */}
+          <SmartSorter
             tasks={tasks}
-            filter={filter}
+            pipelineMode={pipelineMode}
+            encodingProgress={workerStatus?.encoding_progress}
             onStartScan={handleStartScan}
             onStartProxy={handleStartProxy}
+            onProcess={handleProcessTask}
             onPause={handlePause}
             onResume={handleResume}
             onArchive={handleArchive}
+            onDelete={handleDelete}
             onPauseFFmpeg={handlePauseFFmpeg}
             onResumeFFmpeg={handleResumeFFmpeg}
             onKillTask={handleKillTask}

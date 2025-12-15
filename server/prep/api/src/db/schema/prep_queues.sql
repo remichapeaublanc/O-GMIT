@@ -1,0 +1,203 @@
+-- =============================================================================
+-- PREP_QUEUES.DB - Base des queues et workers B2 Prep
+-- =============================================================================
+-- Gère les files d'attente de fichiers à traiter et l'état des workers.
+-- Séparé des tâches pour permettre des opérations atomiques rapides.
+--
+-- Version: 1.0.0
+-- Date: 2025-12-13
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- Table: file_queue
+-- -----------------------------------------------------------------------------
+-- Queue des fichiers vidéo en attente de génération proxy.
+-- Un fichier = une entrée dans la queue (plus granulaire que task_queue).
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS file_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+    -- Référence tâche parente
+    task_id INTEGER NOT NULL,
+
+    -- Référence fichier dans prep_files.db
+    file_id INTEGER NOT NULL,
+
+    -- Priorité (plus petit = plus prioritaire)
+    priority INTEGER DEFAULT 100,
+
+    -- Statut queue
+    status TEXT NOT NULL DEFAULT 'PENDING'
+        CHECK(status IN ('PENDING', 'ASSIGNED', 'PROCESSING', 'DONE', 'FAILED', 'SKIPPED')),
+
+    -- Worker assigné
+    assigned_worker_id INTEGER,
+    assigned_at TEXT,
+
+    -- Timestamps
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    started_at TEXT,
+    completed_at TEXT,
+
+    -- Résultat
+    error_message TEXT,
+    retry_count INTEGER DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_file_queue_status ON file_queue(status);
+CREATE INDEX IF NOT EXISTS idx_file_queue_task ON file_queue(task_id);
+CREATE INDEX IF NOT EXISTS idx_file_queue_priority ON file_queue(priority, created_at);
+CREATE INDEX IF NOT EXISTS idx_file_queue_worker ON file_queue(assigned_worker_id);
+
+-- -----------------------------------------------------------------------------
+-- Table: workers_state
+-- -----------------------------------------------------------------------------
+-- État des workers proxy (1 à 3 workers possibles).
+-- Chaque worker a son propre état indépendant.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS workers_state (
+    -- Worker ID (1, 2, ou 3)
+    id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 3),
+
+    -- Activation
+    enabled INTEGER NOT NULL DEFAULT 0,       -- 0=désactivé, 1=activé
+
+    -- État opérationnel
+    status TEXT NOT NULL DEFAULT 'DISABLED'
+        CHECK(status IN ('DISABLED', 'STANDBY', 'WORKING', 'PAUSED')),
+
+    -- Pause individuelle (indépendant de global_pause)
+    paused INTEGER NOT NULL DEFAULT 0,
+
+    -- Tâche en cours (NULL si idle)
+    current_task_id INTEGER,
+    current_file_id INTEGER,
+    current_file_name TEXT,
+
+    -- Progression encodage en cours
+    encoding_percent REAL DEFAULT 0,
+    encoding_speed REAL DEFAULT 0,            -- ex: 2.5 = 2.5x temps réel
+    encoding_eta_seconds INTEGER DEFAULT 0,
+
+    -- PID FFmpeg (pour SIGSTOP/SIGCONT)
+    ffmpeg_pid INTEGER,
+
+    -- Commande en attente (PAUSE, RESUME, KILL)
+    pending_command TEXT CHECK(pending_command IN ('PAUSE', 'RESUME', 'KILL') OR pending_command IS NULL),
+
+    -- Statistiques session
+    files_processed INTEGER DEFAULT 0,
+    files_failed INTEGER DEFAULT 0,
+    total_processing_time_ms INTEGER DEFAULT 0,
+
+    -- Heartbeat
+    last_heartbeat TEXT,
+    last_error TEXT,
+
+    -- Timestamps
+    started_at TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Initialiser les 3 workers (désactivés par défaut)
+INSERT OR IGNORE INTO workers_state (id, enabled, status) VALUES (1, 1, 'STANDBY');
+INSERT OR IGNORE INTO workers_state (id, enabled, status) VALUES (2, 0, 'DISABLED');
+INSERT OR IGNORE INTO workers_state (id, enabled, status) VALUES (3, 0, 'DISABLED');
+
+-- -----------------------------------------------------------------------------
+-- Table: global_config
+-- -----------------------------------------------------------------------------
+-- Configuration globale du système de queues et pipeline.
+-- Une seule ligne (id=1).
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS global_config (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+
+    -- Mode pipeline
+    pipeline_mode TEXT NOT NULL DEFAULT 'MANUAL'
+        CHECK(pipeline_mode IN ('MANUAL', 'SEMI_AUTO', 'FULL_AUTO')),
+
+    -- Pause globale (arrête tous les workers)
+    global_pause INTEGER NOT NULL DEFAULT 0,
+
+    -- Nombre de workers actifs (1 à 3)
+    active_workers_count INTEGER NOT NULL DEFAULT 1
+        CHECK(active_workers_count BETWEEN 1 AND 3),
+
+    -- Profil FFmpeg actif
+    active_ffmpeg_profile TEXT DEFAULT 'dev_current',
+
+    -- Auto-sync depuis B1 (pour FULL_AUTO)
+    auto_sync_enabled INTEGER NOT NULL DEFAULT 0,
+    auto_sync_interval_seconds INTEGER DEFAULT 300,
+    last_auto_sync TEXT,
+
+    -- Statistiques globales
+    total_tasks_processed INTEGER DEFAULT 0,
+    total_files_processed INTEGER DEFAULT 0,
+    total_processing_time_ms INTEGER DEFAULT 0,
+
+    -- Timestamps
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Initialiser la config (une seule ligne)
+INSERT OR IGNORE INTO global_config (id) VALUES (1);
+
+-- -----------------------------------------------------------------------------
+-- Table: ffmpeg_profiles
+-- -----------------------------------------------------------------------------
+-- Profils d'encodage FFmpeg configurables.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ffmpeg_profiles (
+    id TEXT PRIMARY KEY,                      -- ex: 'dev_current', 'standard_720p'
+    name TEXT NOT NULL,                       -- Nom affichable
+    description TEXT,
+
+    -- Paramètres vidéo
+    resolution TEXT NOT NULL,                 -- ex: '960x540', '1280x720'
+    codec TEXT NOT NULL DEFAULT 'libx264',
+    preset TEXT NOT NULL DEFAULT 'ultrafast',
+    crf INTEGER NOT NULL DEFAULT 26,
+    tune TEXT DEFAULT 'fastdecode',
+    pixel_format TEXT DEFAULT 'yuv420p',
+
+    -- Paramètres audio
+    audio_codec TEXT DEFAULT 'copy',
+    audio_bitrate TEXT,
+
+    -- Container
+    container TEXT NOT NULL DEFAULT 'mov',
+
+    -- Métadonnées
+    is_default INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Profils par défaut
+INSERT OR IGNORE INTO ffmpeg_profiles (id, name, description, resolution, codec, preset, crf, is_default)
+VALUES
+    ('ultrafast_test', 'Ultra-Rapide (Test)', 'Pour tests workflow', '640x360', 'libx264', 'ultrafast', 35, 0),
+    ('dev_current', 'Dev Synology', 'Référence développement', '960x540', 'libx264', 'ultrafast', 26, 1),
+    ('standard_720p', 'Standard 720p', 'Review et montage', '1280x720', 'libx264', 'fast', 23, 0),
+    ('high_quality', 'Haute Qualité', 'Qualité maximale', '1280x720', 'libx264', 'medium', 20, 0);
+
+-- -----------------------------------------------------------------------------
+-- Trigger: updated_at automatique pour global_config
+-- -----------------------------------------------------------------------------
+CREATE TRIGGER IF NOT EXISTS global_config_updated_at
+    AFTER UPDATE ON global_config
+    FOR EACH ROW
+BEGIN
+    UPDATE global_config SET updated_at = datetime('now') WHERE id = 1;
+END;
+
+-- -----------------------------------------------------------------------------
+-- Trigger: updated_at automatique pour workers_state
+-- -----------------------------------------------------------------------------
+CREATE TRIGGER IF NOT EXISTS workers_state_updated_at
+    AFTER UPDATE ON workers_state
+    FOR EACH ROW
+BEGIN
+    UPDATE workers_state SET updated_at = datetime('now') WHERE id = OLD.id;
+END;

@@ -82,9 +82,12 @@ import logging
 import subprocess
 import shutil
 import signal
+import threading
+import re
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, Tuple, List, Dict, Any
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 import yaml
@@ -96,6 +99,251 @@ _current_ffmpeg_process: Optional[subprocess.Popen] = None
 _current_output_path: Optional[str] = None
 _current_task_id: Optional[str] = None
 _task_killed: bool = False  # Flag pour arrêter la boucle de fichiers
+
+
+# =============================================================================
+# Progression FFmpeg - Data Classes et Parsing
+# =============================================================================
+
+@dataclass
+class FFmpegProgress:
+    """Données de progression FFmpeg en temps réel."""
+    out_time_us: int = 0          # Temps encodé en microsecondes
+    speed: float = 0.0            # Vitesse d'encodage (1.0 = temps réel)
+    fps: float = 0.0              # Images par seconde
+    frame: int = 0                # Numéro de frame actuel
+    bitrate: str = ""             # Bitrate actuel
+    total_size: int = 0           # Taille fichier de sortie
+    progress: str = "continue"    # "continue" ou "end"
+
+    # Calculés
+    percent: float = 0.0          # Pourcentage (0-100)
+    eta_seconds: float = 0.0      # ETA en secondes
+
+    # Dernières lignes d'erreur pour diagnostic
+    last_error_lines: list = None
+
+    def __post_init__(self):
+        if self.last_error_lines is None:
+            self.last_error_lines = []
+
+
+# =============================================================================
+# Multi-Progress Tracking (Mode parallèle)
+# =============================================================================
+#
+# ARCHITECTURE ACTUELLE (Simplifiée - v0.6.0):
+# ─────────────────────────────────────────────
+# Problème: En mode parallèle (MAX_CONCURRENT > 1), plusieurs threads FFmpeg
+# s'exécutent simultanément. Une seule variable globale cause des race conditions.
+#
+# Solution: Dictionnaire keyed par rush_id + agrégation avant envoi API.
+#
+# AGRÉGATION DES PROGRESSIONS:
+# ────────────────────────────
+# - VITESSE: SOMME des vitesses individuelles (cumulatif)
+#   Ex: x0.2 + x0.3 + x0.5 = x1.0 de throughput total
+#   Car les encodages parallèles traitent des données en même temps.
+#
+# - POURCENTAGE: Moyenne simple des fichiers en cours
+#   Donne une indication de l'avancement du batch actuel.
+#
+# - ETA: MAX des ETA individuels
+#   Le fichier le plus lent détermine quand le batch sera terminé.
+#
+# MIGRATION FUTURE (Version complète):
+# ────────────────────────────────────
+# Pour afficher chaque fichier séparément dans le dashboard:
+# 1. API: Modifier /api/v2/worker/heartbeat pour accepter une liste de progressions
+# 2. API: Stocker _encoding_progresses: Dict[str, Dict] au lieu de _encoding_progress
+# 3. API: Modifier /api/v2/worker/status pour retourner toutes les progressions
+# 4. Dashboard: Modifier EncodingProgress.tsx pour afficher N barres individuelles
+# 5. Dashboard: Ajouter une section "Fichiers en cours" avec détails par fichier
+#
+# =============================================================================
+
+# Dictionnaire des progressions par rush_id (thread-safe)
+_progresses: Dict[str, FFmpegProgress] = {}
+_progress_lock = threading.Lock()
+
+
+def get_aggregated_progress() -> Optional[Dict[str, Any]]:
+    """
+    Agrège toutes les progressions actives en une seule pour l'API.
+
+    Logique d'agrégation:
+    - speed: SOMME (throughput cumulatif des encodages parallèles)
+    - percent: MOYENNE (indication du batch en cours)
+    - eta_seconds: MAX (temps jusqu'à la fin du plus lent)
+    - active_files: COUNT (nombre de fichiers en cours)
+
+    Returns:
+        Dict avec les données agrégées ou None si aucune progression
+    """
+    with _progress_lock:
+        if not _progresses:
+            return None
+
+        active_count = len(_progresses)
+        total_speed = 0.0
+        total_percent = 0.0
+        max_eta = 0.0
+        filenames = []
+
+        for rush_id, prog in _progresses.items():
+            total_speed += prog.speed
+            total_percent += prog.percent
+            max_eta = max(max_eta, prog.eta_seconds)
+            # rush_id contient parfois le filename, sinon on le note
+            filenames.append(rush_id)
+
+        avg_percent = total_percent / active_count if active_count > 0 else 0
+
+        return {
+            "speed": round(total_speed, 2),
+            "percent": round(avg_percent, 1),
+            "eta_seconds": round(max_eta, 0),
+            "active_files": active_count,
+            "active_rush_ids": filenames,
+        }
+
+
+def register_progress(rush_id: str) -> FFmpegProgress:
+    """Crée et enregistre une nouvelle progression pour un rush."""
+    progress = FFmpegProgress()
+    with _progress_lock:
+        _progresses[rush_id] = progress
+    return progress
+
+
+def unregister_progress(rush_id: str) -> None:
+    """Supprime la progression d'un rush terminé."""
+    with _progress_lock:
+        _progresses.pop(rush_id, None)
+
+
+def parse_ffmpeg_progress_line(line: str, progress: FFmpegProgress) -> None:
+    """
+    Parse une ligne de sortie FFmpeg -progress.
+
+    Format FFmpeg progress (key=value):
+    - out_time_us=28770000 (temps encodé en microsecondes)
+    - speed=2.43x
+    - fps=45.2
+    - frame=1234
+    - bitrate=1530.3kbits/s
+    - total_size=12345678
+    - progress=continue (ou "end")
+    """
+    line = line.strip()
+    if "=" not in line:
+        return
+
+    try:
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+
+        if key == "out_time_us":
+            progress.out_time_us = int(value)
+        elif key == "speed":
+            # "2.43x" -> 2.43
+            speed_str = value.rstrip("xX")
+            if speed_str and speed_str != "N/A":
+                progress.speed = float(speed_str)
+        elif key == "fps":
+            if value and value != "N/A":
+                progress.fps = float(value)
+        elif key == "frame":
+            progress.frame = int(value)
+        elif key == "bitrate":
+            progress.bitrate = value
+        elif key == "total_size":
+            progress.total_size = int(value)
+        elif key == "progress":
+            progress.progress = value
+    except (ValueError, TypeError):
+        pass
+
+
+def calculate_progress_percent_and_eta(
+    progress: FFmpegProgress,
+    source_duration_ms: int
+) -> None:
+    """
+    Calcule le pourcentage et l'ETA à partir des données FFmpeg.
+
+    Args:
+        progress: Objet FFmpegProgress à mettre à jour
+        source_duration_ms: Durée du fichier source en millisecondes
+    """
+    if source_duration_ms <= 0:
+        return
+
+    # Convertir out_time_us en millisecondes
+    out_time_ms = progress.out_time_us / 1000
+
+    # Calcul du pourcentage
+    progress.percent = min(100.0, (out_time_ms / source_duration_ms) * 100)
+
+    # Calcul de l'ETA
+    if progress.speed > 0:
+        remaining_ms = source_duration_ms - out_time_ms
+        # ETA = temps restant / vitesse (ex: 60s restants à 2x = 30s ETA)
+        progress.eta_seconds = (remaining_ms / 1000) / progress.speed
+    else:
+        progress.eta_seconds = 0
+
+
+def ffmpeg_stderr_reader(
+    pipe,
+    progress: FFmpegProgress,
+    source_duration_ms: int,
+    stop_event: threading.Event
+) -> None:
+    """
+    Thread qui lit stderr de FFmpeg et met à jour la progression.
+
+    FFmpeg avec -progress pipe:2 envoie les infos sur stderr.
+    Les lignes d'erreur (non key=value) sont stockées pour diagnostic.
+
+    Note: L'objet 'progress' est une référence à l'entrée dans _progresses[rush_id].
+    Les modifications sont directement reflétées dans le dictionnaire global.
+    Pas besoin de mettre à jour une variable globale séparément.
+    """
+    # Mots-clés indiquant une ligne d'erreur FFmpeg
+    ERROR_KEYWORDS = ['error', 'Error', 'ERROR', 'Invalid', 'Could not', 'No such', 'failed', 'Failed']
+    MAX_ERROR_LINES = 5  # Nombre max de lignes d'erreur à conserver
+
+    try:
+        for line in iter(pipe.readline, b''):
+            if stop_event.is_set():
+                break
+
+            try:
+                line_str = line.decode('utf-8', errors='ignore').strip()
+
+                # Si c'est une ligne de progression (key=value), la parser
+                if '=' in line_str and not line_str.startswith('['):
+                    parse_ffmpeg_progress_line(line_str, progress)
+                    calculate_progress_percent_and_eta(progress, source_duration_ms)
+                else:
+                    # Sinon, vérifier si c'est une ligne d'erreur
+                    if any(keyword in line_str for keyword in ERROR_KEYWORDS):
+                        # Stocker les dernières lignes d'erreur (limité)
+                        if len(progress.last_error_lines) >= MAX_ERROR_LINES:
+                            progress.last_error_lines.pop(0)
+                        progress.last_error_lines.append(line_str)
+
+                # Note: Pas besoin de mettre à jour une variable globale.
+                # L'objet progress est déjà dans _progresses[rush_id] par référence.
+
+            except Exception:
+                pass
+    except Exception:
+        pass
+    finally:
+        pipe.close()
 
 # Configuration logging
 logging.basicConfig(
@@ -112,7 +360,15 @@ PREP_API_URL = os.environ.get("PREP_API_URL", "http://ogmit-prep-api:9002")
 NAS_ROOT = os.environ.get("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/app/config")
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "5"))  # secondes
-MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "1"))  # proxies simultanés
+MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "1"))  # proxies simultanés par fichier
+
+# =============================================================================
+# Architecture Multi-Workers v1.0 (2025-12-12)
+# =============================================================================
+# WORKER_ID : Identifiant unique du worker (1, 2 ou 3)
+# Chaque worker Docker a son propre WORKER_ID défini dans docker-compose.yml
+# Le worker n'est actif que si enabled=True dans workers_state
+WORKER_ID = int(os.environ.get("WORKER_ID", "1"))
 
 
 @dataclass
@@ -120,64 +376,144 @@ class ProxyConfig:
     """
     Configuration pour la génération des proxies.
 
-    # =========================================================================
-    # CONFIGURATION DÉVELOPPEMENT (Synology DS1621+)
-    # =========================================================================
-    # Cette configuration utilise libx264 (encodage CPU software) car le
-    # Synology DS1621+ n'a pas de GPU Intel avec QSV.
-    #
-    # PROBLÈMES CONNUS AVEC CETTE CONFIG:
-    # - Encodage lent (CPU AMD Ryzen, pas optimisé pour transcodage)
-    # - Charge CPU à 100% pendant de longues heures
-    #
-    # =========================================================================
-    # CONFIGURATION PRODUCTION (Orico CF56 Pro) - À UTILISER EN PROD
-    # =========================================================================
-    # resolution: str = "1280x720"
-    # quality: int = 25              # global_quality pour QSV
-    # codec: str = "hevc_qsv"        # Codec hardware Intel
-    # hwaccel: str = "qsv"           # Quick Sync Video
-    # container: str = "mov"
-    # suffix: str = "_Proxy"
-    # audio_codec: str = "copy"      # CRITIQUE: copier tous les canaux
-    # audio_bitrate: str = ""        # Non utilisé avec copy
-    # =========================================================================
+    Les paramètres sont chargés depuis ffmpeg_profiles.yaml selon le profil actif.
+    Le profil actif est récupéré via l'API prep-api.
+
+    PROFILS DISPONIBLES (voir shared/config/ffmpeg_profiles.yaml):
+    - ultrafast_test: 360p ultra-rapide pour tester workflows
+    - dev_current: 540p actuel (référence Synology)
+    - standard_720p: 720p qualité correcte
+    - high_quality: 720p haute qualité (lent)
+    - production_qsv: 720p HEVC QSV (requiert Intel GPU)
+    - production_h264_qsv: 720p H264 QSV (alternative)
     """
-    resolution: str = "1280x720"
-    quality: int = 23
+    # Identité du profil
+    profile_id: str = "dev_current"
+    profile_name: str = "Dev Synology (Actuel)"
+    profile_description: str = ""
+
+    # Paramètres vidéo
     codec: str = "libx264"
+    preset: str = "ultrafast"
+    tune: str = "fastdecode"
+    resolution: str = "960x540"
+    quality: int = 26
+    profile: str = "main"
+    level: str = "4.0"
+    gop: int = 30
+    bframes: int = 2
+    pix_fmt: str = "yuv420p"
+
+    # Accélération matérielle
     hwaccel: str = "none"
+    low_power: bool = False
+    look_ahead: int = 0
+
+    # Audio
+    audio: str = "copy"
+
+    # Conteneur
     container: str = "mov"
     suffix: str = "_Proxy"
-    audio_codec: str = "copy"  # IMPORTANT: copier tous les canaux audio
-    audio_bitrate: str = "128k"
+
+    # Préservation colorimétrie (pour profils QSV S-Log3)
+    preserve_color: bool = False
+    color_primaries: str = ""
+    colorspace: str = ""
+    tag: str = ""
 
 
-def load_proxy_config() -> ProxyConfig:
-    """Charge la configuration depuis settings.yaml."""
-    config_path = os.path.join(CONFIG_DIR, "settings.yaml")
+def load_ffmpeg_profiles() -> Dict[str, Dict]:
+    """Charge tous les profils FFmpeg depuis ffmpeg_profiles.yaml."""
+    profiles_path = os.path.join(CONFIG_DIR, "ffmpeg_profiles.yaml")
 
-    if os.path.exists(config_path):
+    if os.path.exists(profiles_path):
         try:
-            with open(config_path, "r") as f:
-                settings = yaml.safe_load(f) or {}
-
-            proxy_settings = settings.get("prep", {}).get("proxy", {})
-
-            return ProxyConfig(
-                resolution=proxy_settings.get("resolution", "1280x720"),
-                quality=proxy_settings.get("quality", 23),
-                codec=proxy_settings.get("codec", "libx264"),
-                hwaccel=proxy_settings.get("hwaccel", "none"),
-                container=proxy_settings.get("container", "mov"),
-                suffix=proxy_settings.get("suffix", "_Proxy"),
-                audio_codec=proxy_settings.get("audio_codec", "copy"),
-                audio_bitrate=proxy_settings.get("audio_bitrate", "128k"),
-            )
+            with open(profiles_path, "r") as f:
+                data = yaml.safe_load(f) or {}
+            return data.get("profiles", {})
         except Exception as e:
-            logger.warning(f"Erreur lecture config: {e}, utilisation défauts")
+            logger.warning(f"Erreur lecture ffmpeg_profiles.yaml: {e}")
 
-    return ProxyConfig()
+    return {}
+
+
+def get_active_profile_id(api: Optional['PrepAPIClient'] = None) -> str:
+    """
+    Récupère l'ID du profil actif depuis l'API.
+    Fallback sur default_profile de ffmpeg_profiles.yaml si API indisponible.
+    """
+    # Essayer via l'API d'abord
+    if api:
+        try:
+            resp = api.session.get(f"{api.base_url}/api/ffmpeg/profile", timeout=5)
+            if resp.status_code == 200:
+                data = resp.json()
+                return data.get("active_profile", "dev_current")
+        except Exception as e:
+            logger.debug(f"API profil non disponible: {e}")
+
+    # Fallback: lire default_profile depuis ffmpeg_profiles.yaml
+    profiles_path = os.path.join(CONFIG_DIR, "ffmpeg_profiles.yaml")
+    if os.path.exists(profiles_path):
+        try:
+            with open(profiles_path, "r") as f:
+                data = yaml.safe_load(f) or {}
+            return data.get("default_profile", "dev_current")
+        except Exception:
+            pass
+
+    return "dev_current"
+
+
+def load_proxy_config(api: Optional['PrepAPIClient'] = None) -> ProxyConfig:
+    """
+    Charge la configuration du proxy depuis le profil FFmpeg actif.
+
+    Ordre de priorité:
+    1. Profil actif récupéré via API
+    2. Profil par défaut de ffmpeg_profiles.yaml
+    3. Valeurs par défaut hardcodées (fallback ultime)
+    """
+    # Charger les profils disponibles
+    profiles = load_ffmpeg_profiles()
+
+    # Récupérer l'ID du profil actif
+    profile_id = get_active_profile_id(api)
+
+    # Récupérer le profil
+    if profile_id in profiles:
+        profile_data = profiles[profile_id]
+        logger.info(f"Profil FFmpeg actif: {profile_id} ({profile_data.get('name', 'Sans nom')})")
+
+        return ProxyConfig(
+            profile_id=profile_id,
+            profile_name=profile_data.get("name", profile_id),
+            profile_description=profile_data.get("description", ""),
+            codec=profile_data.get("codec", "libx264"),
+            preset=profile_data.get("preset", "ultrafast"),
+            tune=profile_data.get("tune", "fastdecode"),
+            resolution=profile_data.get("resolution", "960x540"),
+            quality=profile_data.get("quality", 26),
+            profile=profile_data.get("profile", "main"),
+            level=profile_data.get("level", "4.0"),
+            gop=profile_data.get("gop", 30),
+            bframes=profile_data.get("bframes", 2),
+            pix_fmt=profile_data.get("pix_fmt", "yuv420p"),
+            hwaccel=profile_data.get("hwaccel", "none"),
+            low_power=profile_data.get("low_power", False),
+            look_ahead=profile_data.get("look_ahead", 0),
+            audio=profile_data.get("audio", "copy"),
+            container=profile_data.get("container", "mov"),
+            suffix=profile_data.get("suffix", "_Proxy"),
+            preserve_color=profile_data.get("preserve_color", False),
+            color_primaries=profile_data.get("color_primaries", ""),
+            colorspace=profile_data.get("colorspace", ""),
+            tag=profile_data.get("tag", ""),
+        )
+    else:
+        logger.warning(f"Profil '{profile_id}' non trouvé, utilisation des défauts")
+        return ProxyConfig()
 
 
 # =============================================================================
@@ -228,16 +564,12 @@ class PrepAPIClient:
         return None
 
     def get_proxy_for_hash(self, deep_hash: str) -> Optional[Dict[str, Any]]:
-        """Récupère le proxy existant pour un hash (si existe)."""
-        try:
-            resp = self.session.get(
-                f"{self.base_url}/api/v2/proxy/by-hash/{deep_hash}",
-                timeout=10
-            )
-            if resp.status_code == 200:
-                return resp.json()
-        except Exception as e:
-            logger.debug(f"Pas de proxy existant pour hash: {e}")
+        """
+        Récupère le proxy existant pour un hash (si existe).
+
+        En v3, la déduplication n'est pas encore implémentée.
+        """
+        # Pas de déduplication en v3
         return None
 
     def update_rush_proxy_status(
@@ -247,23 +579,16 @@ class PrepAPIClient:
         proxy_id: Optional[str] = None,
         error: Optional[str] = None
     ) -> bool:
-        """Met à jour le statut proxy d'un rush."""
-        try:
-            data = {"proxy_status": status}
-            if proxy_id:
-                data["proxy_id"] = proxy_id
-            if error:
-                data["proxy_error"] = error
+        """
+        Met à jour le statut proxy d'un fichier.
 
-            resp = self.session.patch(
-                f"{self.base_url}/api/v2/worker/rushes/{rush_id}/proxy",
-                json=data,
-                timeout=10
-            )
-            return resp.status_code == 200
-        except Exception as e:
-            logger.error(f"Erreur update_rush_proxy_status: {e}")
-        return False
+        En v3, cette méthode est un no-op car le statut est mis à jour
+        via submit_proxy_result lors de la complétion.
+        """
+        # En v3, on n'a pas besoin de mettre à jour le statut en cours
+        # Le statut est mis à jour via /api/proxy/result à la fin
+        logger.debug(f"update_rush_proxy_status: {rush_id} -> {status}")
+        return True
 
     def create_proxy_entry(
         self,
@@ -274,54 +599,72 @@ class PrepAPIClient:
         copied_from_proxy_id: Optional[str] = None,
         generation_duration_ms: Optional[int] = None
     ) -> Optional[str]:
-        """Crée une entrée proxy dans la BDD."""
+        """
+        Soumet le résultat de génération de proxy.
+
+        En v3, on utilise /api/proxy/result.
+        """
         try:
+            file_id = int(rush_id)  # rush_id est maintenant file_id
             resp = self.session.post(
-                f"{self.base_url}/api/v2/worker/proxies",
+                f"{self.base_url}/api/proxy/result",
                 json={
-                    "rush_id": rush_id,
-                    "proxy_path": proxy_path,
+                    "file_id": file_id,
+                    "success": True,
                     "proxy_size": proxy_size,
-                    "generation_type": generation_type,
-                    "copied_from_proxy_id": copied_from_proxy_id,
-                    "generation_duration_ms": generation_duration_ms,
+                    "duration_ms": generation_duration_ms,
+                    "speed": None,
+                    "error": None,
                 },
                 timeout=10
             )
             if resp.status_code == 200:
-                return resp.json().get("proxy_id")
+                return str(file_id)  # Retourne l'ID comme "proxy_id"
         except Exception as e:
             logger.error(f"Erreur create_proxy_entry: {e}")
         return None
 
     def check_task_completion(self, task_id: str) -> bool:
-        """Vérifie et met à jour le statut de la tâche si complète."""
-        try:
-            resp = self.session.post(
-                f"{self.base_url}/api/v2/worker/tasks/{task_id}/check-completion",
-                timeout=10
-            )
-            return resp.status_code == 200
-        except Exception as e:
-            logger.error(f"Erreur check_task_completion: {e}")
-        return False
+        """
+        Vérifie la complétion de la tâche.
+
+        En v3, la complétion est gérée automatiquement par l'API
+        quand tous les proxies sont générés.
+        """
+        # La vérification est faite automatiquement par l'API v3
+        logger.debug(f"check_task_completion: {task_id}")
+        return True
 
     def is_queue_paused(self) -> bool:
-        """Vérifie si la queue est en pause."""
+        """Vérifie si la queue est en pause (via config globale)."""
         try:
             resp = self.session.get(
-                f"{self.base_url}/api/v2/queue/status",
+                f"{self.base_url}/api/config",
                 timeout=5
             )
             if resp.status_code == 200:
-                return resp.json().get("paused", False)
+                return resp.json().get("global_pause", False)
         except Exception:
             pass
         return False
 
-    def send_heartbeat(self, current_file: Optional[str] = None) -> Tuple[bool, bool]:
+    def send_heartbeat(
+        self,
+        current_file: Optional[str] = None,
+        progress_data: Optional[Dict[str, Any]] = None
+    ) -> Tuple[bool, bool]:
         """
         Envoie un heartbeat à l'API pour signaler que le worker est actif.
+
+        Args:
+            current_file: Nom du fichier en cours de traitement
+            progress_data: Données de progression FFmpeg (optionnel)
+                - task_id: ID de la tâche
+                - rush_id: ID du rush
+                - progress_percent: Pourcentage (0-100)
+                - progress_eta_seconds: ETA en secondes
+                - encoding_speed: Vitesse d'encodage (1.0 = temps réel)
+                - source_duration_ms: Durée du fichier source
 
         Returns:
             Tuple[bool, bool]: (success, stop_requested)
@@ -330,9 +673,16 @@ class PrepAPIClient:
             params = {}
             if current_file:
                 params["current_file"] = current_file
+
+            # Envoyer les données de progression dans le body JSON si présentes
+            json_data = None
+            if progress_data:
+                json_data = progress_data
+
             resp = self.session.post(
                 f"{self.base_url}/api/v2/worker/heartbeat",
                 params=params,
+                json=json_data,
                 timeout=5
             )
             if resp.status_code == 200:
@@ -347,45 +697,333 @@ class PrepAPIClient:
         """
         Récupère la commande worker en attente pour une tâche.
 
-        Returns:
-            Commande (PAUSE, RESUME, KILL) ou None
+        En v3, les commandes sont gérées via le heartbeat.
         """
-        try:
-            resp = self.session.get(
-                f"{self.base_url}/api/v2/tasks/{task_id}/worker-command",
-                timeout=5
-            )
-            if resp.status_code == 200:
-                return resp.json().get("command")
-        except Exception:
-            pass
+        # Les commandes sont retournées via le heartbeat en v3
         return None
 
     def clear_task_worker_command(self, task_id: str) -> bool:
-        """Efface la commande worker après exécution."""
-        try:
-            resp = self.session.delete(
-                f"{self.base_url}/api/v2/tasks/{task_id}/worker-command",
-                timeout=5
-            )
-            return resp.status_code == 200
-        except Exception:
-            return False
+        """
+        Efface la commande worker après exécution.
+
+        En v3, pas nécessaire (commandes via heartbeat).
+        """
+        return True
 
     def update_task_status(self, task_id: str, status: str, error_message: Optional[str] = None) -> bool:
-        """Met à jour le statut d'une tâche."""
+        """
+        Met à jour le statut d'une tâche.
+
+        En v3, le statut est géré via les endpoints appropriés.
+        """
+        logger.debug(f"update_task_status: {task_id} -> {status}")
+        # Le statut est géré via release_task dans v3
+        return True
+
+    # =========================================================================
+    # Multi-Workers API v1.0
+    # =========================================================================
+
+    def worker_heartbeat_v2(
+        self,
+        worker_id: int,
+        current_task_id: Optional[str] = None,
+        current_file: Optional[str] = None,
+        encoding_speed: Optional[float] = None,
+        encoding_percent: Optional[float] = None,
+        encoding_eta: Optional[int] = None,
+        ffmpeg_pid: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Envoie un heartbeat au serveur et récupère l'état du worker.
+
+        Returns:
+            Dict avec:
+            - worker_enabled: bool
+            - worker_paused: bool
+            - global_pause: bool
+            - task_command: str ou None (PAUSE, RESUME, KILL)
+        """
         try:
-            data = {"status": status}
-            if error_message:
-                data["error_message"] = error_message
-            resp = self.session.patch(
-                f"{self.base_url}/api/v2/tasks/{task_id}/status",
-                json=data,
+            payload = {
+                "current_task_id": current_task_id,
+                "current_file": current_file,
+                "encoding_speed": encoding_speed,
+                "encoding_percent": encoding_percent,
+                "encoding_eta": encoding_eta,
+                "ffmpeg_pid": ffmpeg_pid,
+            }
+            resp = self.session.post(
+                f"{self.base_url}/api/workers/{worker_id}/heartbeat",
+                json=payload,
                 timeout=5
             )
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception as e:
+            logger.debug(f"Erreur heartbeat v2: {e}")
+
+        # Fallback: retourner état par défaut (disabled pour éviter travail sans sync)
+        return {
+            "worker_enabled": False,
+            "worker_paused": False,
+            "global_pause": False,
+            "task_command": None,
+        }
+
+    def claim_task(self, worker_id: int) -> Optional[Dict[str, Any]]:
+        """
+        Réclame la prochaine tâche disponible pour ce worker.
+
+        L'attribution est atomique (pas de race condition entre workers).
+        Règles de priorité : P0 > P1 > P2 > P3, puis FIFO.
+
+        Returns:
+            La tâche assignée ou None si aucune disponible
+        """
+        try:
+            resp = self.session.post(
+                f"{self.base_url}/api/workers/{worker_id}/claim",
+                timeout=10
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                # Support v3 format (status: "claimed") et legacy (assigned: true)
+                if data.get("status") == "claimed" or data.get("assigned"):
+                    return data.get("task")
+                else:
+                    # Pas de tâche disponible - log la raison
+                    reason = data.get("message") or data.get("reason", "Aucune tâche disponible")
+                    logger.debug(f"Claim-task: {reason}")
+        except Exception as e:
+            logger.error(f"Erreur claim_task: {e}")
+        return None
+
+    def release_task(
+        self,
+        worker_id: int,
+        task_id: str,
+        new_status: str = "QUEUED"
+    ) -> bool:
+        """
+        Libère une tâche (fin normale, erreur, ou worker désactivé).
+
+        Args:
+            worker_id: ID du worker
+            task_id: ID de la tâche à libérer
+            new_status: QUEUED, COMPLETED, COMPLETED_WITH_ERRORS, ERROR
+        """
+        try:
+            resp = self.session.post(
+                f"{self.base_url}/api/workers/{worker_id}/release",
+                params={"task_id": task_id, "new_status": new_status},
+                timeout=10
+            )
             return resp.status_code == 200
-        except Exception:
-            return False
+        except Exception as e:
+            logger.error(f"Erreur release_task: {e}")
+        return False
+
+    def get_rushes_for_task(self, task_id: str) -> List[Dict[str, Any]]:
+        """
+        Récupère tous les fichiers VIDEO_MASTER d'une tâche pour traitement.
+
+        Returns:
+            Liste des fichiers à traiter
+        """
+        try:
+            resp = self.session.get(
+                f"{self.base_url}/api/tasks/{task_id}/files",
+                params={"classification": "VIDEO_MASTER"},
+                timeout=10
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                # Mapper le format v3 vers format legacy attendu par le worker
+                files = data.get("files", [])
+                rushes = []
+                for f in files:
+                    rushes.append({
+                        "id": str(f["id"]),
+                        "task_id": str(task_id),  # Important pour process_rush
+                        "source_path": f.get("absolute_path"),
+                        "filename": f.get("filename"),
+                        "file_size": f.get("file_size", 0),
+                        "duration_ms": f.get("duration_ms"),
+                        "width": f.get("width"),
+                        "height": f.get("height"),
+                        "deep_hash": None,  # Pas de déduplication en v3
+                        "is_duplicate": False,  # Pas de déduplication en v3
+                    })
+                return rushes
+        except Exception as e:
+            logger.error(f"Erreur get_rushes_for_task: {e}")
+        return []
+
+
+# =============================================================================
+# FFmpeg Command Builder
+# =============================================================================
+
+def build_ffmpeg_command(
+    source_path: str,
+    output_path: str,
+    config: ProxyConfig
+) -> Tuple[List[str], Optional[str]]:
+    """
+    Construit la commande FFmpeg dynamiquement selon le profil actif.
+
+    Gère deux modes:
+    - CPU (libx264, libx265): encodage software, universel
+    - QSV (hevc_qsv, h264_qsv): encodage hardware Intel Quick Sync
+
+    Args:
+        source_path: Chemin du fichier source
+        output_path: Chemin du fichier de sortie
+        config: Configuration du profil actif
+
+    Returns:
+        (cmd, error): Commande FFmpeg ou ([], error_message) si problème
+    """
+    # Extraire la résolution (format: "1280x720" -> width=1280, height=720)
+    try:
+        width, height = config.resolution.split("x")
+        width = int(width)
+        height = int(height)
+    except (ValueError, AttributeError):
+        # Fallback 540p si résolution invalide
+        width, height = 960, 540
+        logger.warning(f"Résolution invalide '{config.resolution}', fallback 540p")
+
+    # Détecter le type d'encodage
+    is_qsv = config.hwaccel == "qsv" or config.codec.endswith("_qsv")
+
+    # Construction de la commande de base
+    cmd = ["ffmpeg", "-y", "-progress", "pipe:2"]
+
+    # -------------------------------------------------------------------------
+    # MODE QSV (Intel Quick Sync Video)
+    # -------------------------------------------------------------------------
+    if is_qsv:
+        # Vérifier que le device existe (sinon erreur claire)
+        qsv_device = "/dev/dri/renderD128"
+
+        # Initialisation hardware
+        cmd.extend([
+            "-init_hw_device", f"qsv=hw:{qsv_device}",
+            "-filter_hw_device", "hw",
+            "-hwaccel", "qsv",
+            "-hwaccel_output_format", "qsv",
+        ])
+
+        # Input
+        cmd.extend(["-i", source_path])
+
+        # Filtre vidéo QSV (scaling GPU)
+        # Note: vpp_qsv gère le scaling sur GPU sans transfer CPU
+        scale_filter = f"vpp_qsv=w={width}:h={height}"
+        if config.pix_fmt == "p010le" or config.profile == "main10":
+            scale_filter += ":format=p010le"
+        cmd.extend(["-vf", scale_filter])
+
+        # Codec QSV
+        cmd.extend(["-c:v", config.codec])
+
+        # Profil vidéo (main, main10, etc.)
+        if config.profile:
+            cmd.extend(["-profile:v", config.profile])
+
+        # Qualité QSV (global_quality au lieu de CRF)
+        cmd.extend(["-global_quality", str(config.quality)])
+
+        # Preset
+        if config.preset:
+            cmd.extend(["-preset", config.preset])
+
+        # Options QSV spécifiques
+        if config.low_power:
+            cmd.extend(["-low_power", "1"])
+        cmd.extend(["-look_ahead", str(config.look_ahead)])
+
+        # GOP
+        cmd.extend(["-g", str(config.gop)])
+
+        # Préservation colorimétrie (S-Log3/S-Gamut3)
+        if config.preserve_color:
+            if config.color_primaries:
+                cmd.extend(["-color_primaries", config.color_primaries])
+            if config.colorspace:
+                cmd.extend(["-colorspace", config.colorspace])
+            cmd.extend(["-color_trc", "unspecified"])  # Passthrough profil Log
+
+        # Tag pour compatibilité QuickTime (hvc1 pour HEVC)
+        if config.tag:
+            cmd.extend(["-tag:v", config.tag])
+
+    # -------------------------------------------------------------------------
+    # MODE CPU (libx264, libx265)
+    # -------------------------------------------------------------------------
+    else:
+        # Input
+        cmd.extend(["-i", source_path])
+
+        # Codec CPU
+        cmd.extend(["-c:v", config.codec])
+
+        # Preset
+        cmd.extend(["-preset", config.preset])
+
+        # Tune (optionnel)
+        if config.tune:
+            cmd.extend(["-tune", config.tune])
+
+        # Qualité CRF
+        cmd.extend(["-crf", str(config.quality)])
+
+        # Profil vidéo
+        if config.profile:
+            cmd.extend(["-profile:v", config.profile])
+
+        # Level
+        if config.level:
+            cmd.extend(["-level", config.level])
+
+        # Filtre vidéo (scale CPU)
+        # -2 pour conserver le ratio (arrondi au multiple de 2)
+        cmd.extend(["-vf", f"scale=-2:{height}"])
+
+        # GOP et B-frames
+        cmd.extend(["-g", str(config.gop)])
+        cmd.extend(["-bf", str(config.bframes)])
+
+        # Pixel format (CRITIQUE pour compatibilité QuickTime/Premiere)
+        cmd.extend(["-pix_fmt", config.pix_fmt])
+
+    # -------------------------------------------------------------------------
+    # OPTIONS COMMUNES
+    # -------------------------------------------------------------------------
+
+    # Audio
+    if config.audio == "copy":
+        cmd.extend(["-c:a", "copy"])
+    else:
+        # Si autre chose que copy (ex: aac), appliquer
+        cmd.extend(["-c:a", config.audio])
+
+    # Mapping
+    cmd.extend([
+        "-map", "0:v:0",           # Premier flux vidéo uniquement
+        "-map", "0:a?",            # TOUS les flux audio (? = optionnel)
+        "-map_metadata", "0",      # Préserve métadonnées
+    ])
+
+    # Conteneur MOV optimisé
+    cmd.extend(["-movflags", "+faststart+write_colr"])
+
+    # Output
+    cmd.append(output_path)
+
+    return cmd, None
 
 
 # =============================================================================
@@ -433,19 +1071,49 @@ def generate_proxy(
     output_path: str,
     config: ProxyConfig,
     api: Optional['PrepAPIClient'] = None,
-    task_id: Optional[str] = None
+    task_id: Optional[str] = None,
+    rush_id: Optional[str] = None,
+    current_filename: Optional[str] = None,
+    source_duration_ms: int = 0
 ) -> Tuple[bool, Optional[str], Optional[int]]:
     """
-    Génère un proxy avec FFmpeg.
+    Génère un proxy avec FFmpeg avec suivi de progression en temps réel.
 
     Supporte les commandes:
     - PAUSE: SIGSTOP pour geler FFmpeg (reprise possible)
     - RESUME: SIGCONT pour reprendre
     - KILL: SIGTERM pour arrêter la tâche
 
+    La progression est capturée via -progress pipe:2 et envoyée
+    avec les heartbeats toutes les 10 secondes.
+
     # =========================================================================
-    # VERSION DÉVELOPPEMENT - SYNOLOGY DS1621+ (CPU AMD Ryzen)
+    # PROFILS FFMPEG CONFIGURABLES (v2.1)
     # =========================================================================
+    # Les paramètres d'encodage sont maintenant chargés depuis:
+    # - shared/config/ffmpeg_profiles.yaml (définition des profils)
+    # - API /api/v2/ffmpeg/profile (profil actif sélectionné par l'utilisateur)
+    #
+    # Profils disponibles:
+    # - ultrafast_test: 360p ultra-rapide (tests)
+    # - dev_current: 540p (référence Synology, ~3.3x temps réel)
+    # - standard_720p: 720p qualité correcte
+    # - high_quality: 720p haute qualité (lent)
+    # - production_qsv: 720p HEVC QSV (serveur Orico avec Intel GPU)
+    # - production_h264_qsv: 720p H264 QSV (alternative)
+    #
+    # La commande FFmpeg est construite dynamiquement par build_ffmpeg_command()
+    # =========================================================================
+
+    Args:
+        source_path: Chemin du fichier source
+        output_path: Chemin du fichier de sortie
+        config: Configuration proxy
+        api: Client API pour heartbeats et commandes
+        task_id: ID de la tâche
+        rush_id: ID du rush (pour progression)
+        current_filename: Nom du fichier en cours
+        source_duration_ms: Durée du fichier source en ms (pour calcul %)
 
     Returns:
         (success, error_message, duration_ms)
@@ -461,42 +1129,43 @@ def generate_proxy(
 
     start_time = time.time()
 
-    # Commande FFmpeg optimisée pour dev (Synology)
-    cmd = [
-        "ffmpeg",
-        "-y",                      # Écraser si existe
-        "-threads", "4",           # Limite threads (réduit charge CPU)
-        "-i", source_path,
-        # Vidéo
-        "-c:v", "libx264",
-        "-preset", "ultrafast",    # Le plus rapide pour dev
-        "-tune", "fastdecode",     # Optimise lecture NLE
-        "-crf", "26",              # Qualité acceptable pour proxies
-        "-profile:v", "main",      # Profil universel
-        "-level", "4.0",           # Compatibilité large
-        "-vf", "scale=-2:540",     # Hauteur 540p, largeur auto (ratio préservé)
-        "-g", "30",                # GOP court (meilleur scrubbing)
-        "-bf", "2",                # B-frames
-        "-pix_fmt", "yuv420p",     # CRITIQUE: compatibilité QuickTime/Premiere
-        # Audio - COPIER tous les canaux (requis pour Premiere Pro)
-        "-c:a", "copy",
-        "-map", "0",               # Tous les flux (vidéo + audio multi-canal)
-        "-map_metadata", "0",      # Préserve métadonnées
-        # Conteneur MOV optimisé
-        "-movflags", "+faststart+write_colr",
-        output_path
-    ]
+    # Construire la commande FFmpeg selon le profil actif
+    cmd, cmd_error = build_ffmpeg_command(source_path, output_path, config)
+    if cmd_error:
+        return False, cmd_error, None
 
-    logger.info(f"FFmpeg: {os.path.basename(source_path)} -> {os.path.basename(output_path)}")
+    # Log du profil utilisé et de la commande
+    logger.info(
+        f"FFmpeg [{config.profile_id}]: {os.path.basename(source_path)} "
+        f"-> {os.path.basename(output_path)} "
+        f"({config.codec}, {config.resolution}, q{config.quality})"
+    )
     logger.debug(f"Commande: {' '.join(cmd)}")
 
+    # Enregistrer la progression dans le dictionnaire global (multi-thread safe)
+    # L'objet progress est référencé par rush_id pour permettre le tracking parallèle
+    progress = register_progress(rush_id)
+
+    # Event pour arrêter le thread de lecture
+    stop_reader = threading.Event()
+    reader_thread = None
+
     try:
-        # Utiliser Popen pour pouvoir contrôler le process
+        # Utiliser Popen avec capture de stderr pour la progression
         process = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,  # Capturer stderr pour -progress
         )
+
+        # Démarrer le thread de lecture de la progression
+        if source_duration_ms > 0:
+            reader_thread = threading.Thread(
+                target=ffmpeg_stderr_reader,
+                args=(process.stderr, progress, source_duration_ms, stop_reader),
+                daemon=True
+            )
+            reader_thread.start()
 
         # Stocker dans les variables globales pour contrôle externe
         _current_ffmpeg_process = process
@@ -505,7 +1174,9 @@ def generate_proxy(
 
         # Vérifier les commandes toutes les 0.5s
         CHECK_INTERVAL = 0.5
+        HEARTBEAT_INTERVAL = 10  # Envoyer heartbeat toutes les 10s pendant FFmpeg
         is_paused = False
+        last_heartbeat_time = time.time()
 
         while True:
             # Vérifier si le process est terminé (non-bloquant)
@@ -515,56 +1186,97 @@ def generate_proxy(
                 # Process terminé
                 break
 
-            # Vérifier si une commande est en attente
-            if api and task_id:
-                try:
-                    command = api.get_task_worker_command(task_id)
-                    if command:
-                        api.clear_task_worker_command(task_id)
+            # Envoyer heartbeat périodiquement pendant l'encodage
+            # CRITIQUE: Sans ça, le dashboard affiche "Worker Inactif" après 30s
+            # Le heartbeat envoie aussi le PID FFmpeg pour permettre le contrôle
+            now = time.time()
+            heartbeat_response = None
+            if api and (now - last_heartbeat_time) >= HEARTBEAT_INTERVAL:
+                # Construire les données de progression AGRÉGÉES
+                # En mode parallèle, on agrège les progressions de tous les fichiers actifs:
+                # - speed: SOMME des vitesses (throughput cumulatif)
+                # - percent: MOYENNE des % (indicateur batch)
+                # - eta: MAX des ETA (temps jusqu'à fin du plus lent)
+                aggregated = get_aggregated_progress()
 
-                        if command == "PAUSE" and not is_paused:
-                            logger.info(f"SIGSTOP envoyé à FFmpeg (pid={process.pid})")
-                            process.send_signal(signal.SIGSTOP)
-                            is_paused = True
-                            api.update_task_status(task_id, "PAUSED_MID_TRANSCODE")
+                # Utiliser le heartbeat v2 avec le PID FFmpeg
+                heartbeat_response = api.worker_heartbeat_v2(
+                    worker_id=WORKER_ID,
+                    current_task_id=task_id,
+                    current_file=current_filename or os.path.basename(source_path),
+                    encoding_speed=aggregated["speed"] if aggregated else 0,
+                    encoding_percent=aggregated["percent"] if aggregated else 0,
+                    encoding_eta=int(aggregated["eta_seconds"]) if aggregated else 0,
+                    ffmpeg_pid=process.pid,  # Envoyer le PID FFmpeg
+                )
+                last_heartbeat_time = now
 
-                        elif command == "RESUME" and is_paused:
-                            logger.info(f"SIGCONT envoyé à FFmpeg (pid={process.pid})")
-                            process.send_signal(signal.SIGCONT)
-                            is_paused = False
-                            api.update_task_status(task_id, "PROXYING")
+                # Log de progression (debug) avec info multi-fichiers
+                if aggregated:
+                    logger.debug(
+                        f"Progress: {aggregated['percent']}% "
+                        f"ETA: {aggregated['eta_seconds']}s "
+                        f"Speed: {aggregated['speed']}x "
+                        f"(files: {aggregated['active_files']})"
+                    )
 
-                        elif command == "KILL":
-                            logger.warning("KILL demandé - arrêt de FFmpeg et de la tâche")
-                            process.terminate()
-                            try:
-                                process.wait(timeout=5)
-                            except subprocess.TimeoutExpired:
-                                process.kill()
-                            # Nettoyer le fichier partiel
-                            if os.path.exists(output_path):
-                                os.remove(output_path)
-                                logger.info(f"Fichier partiel supprimé: {output_path}")
-                            # Marquer la tâche comme killed pour arrêter la boucle
-                            _task_killed = True
-                            _current_ffmpeg_process = None
-                            return False, "KILLED_BY_USER", None
+            # Vérifier si une commande est en attente (via la réponse du heartbeat)
+            if heartbeat_response:
+                command = heartbeat_response.get("task_command")
+                if command:
+                    if command == "PAUSE" and not is_paused:
+                        logger.info(f"PAUSE reçu - SIGSTOP envoyé à FFmpeg (pid={process.pid})")
+                        process.send_signal(signal.SIGSTOP)
+                        is_paused = True
 
-                except Exception as e:
-                    logger.debug(f"Erreur vérification commande: {e}")
+                    elif command == "RESUME" and is_paused:
+                        logger.info(f"RESUME reçu - SIGCONT envoyé à FFmpeg (pid={process.pid})")
+                        process.send_signal(signal.SIGCONT)
+                        is_paused = False
+
+                    elif command == "KILL":
+                        logger.warning("KILL reçu - arrêt de FFmpeg et de la tâche")
+                        stop_reader.set()  # Arrêter le thread de lecture
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                        # Nettoyer le fichier partiel
+                        if os.path.exists(output_path):
+                            os.remove(output_path)
+                            logger.info(f"Fichier partiel supprimé: {output_path}")
+                        # Marquer la tâche comme killed pour arrêter la boucle
+                        _task_killed = True
+                        _current_ffmpeg_process = None
+                        unregister_progress(rush_id)
+                        return False, "KILLED_BY_USER", None
 
             time.sleep(CHECK_INTERVAL)
 
             # Timeout global de 2 heures (augmenté car pause possible)
             now = time.time()
             if not is_paused and (now - start_time) > 7200:
+                stop_reader.set()
                 process.kill()
                 _current_ffmpeg_process = None
+                unregister_progress(rush_id)
                 return False, "Timeout FFmpeg (2h)", None
+
+        # Arrêter le thread de lecture
+        stop_reader.set()
+        if reader_thread and reader_thread.is_alive():
+            reader_thread.join(timeout=2)
+
+        # Capturer les lignes d'erreur avant de nettoyer
+        error_details = []
+        if progress and progress.last_error_lines:
+            error_details = progress.last_error_lines.copy()
 
         # Nettoyer les variables globales
         _current_ffmpeg_process = None
         _current_output_path = None
+        unregister_progress(rush_id)  # Retirer ce fichier des progressions actives
 
         duration_ms = int((time.time() - start_time) * 1000)
 
@@ -575,13 +1287,25 @@ def generate_proxy(
             else:
                 return False, "Fichier de sortie vide ou absent", duration_ms
         else:
-            return False, f"FFmpeg erreur (code {return_code})", duration_ms
+            # Construire un message d'erreur détaillé
+            error_msg = f"FFmpeg erreur (code {return_code})"
+            if error_details:
+                # Ajouter les détails de l'erreur (max 200 chars pour éviter trop long)
+                details_str = " | ".join(error_details)
+                if len(details_str) > 200:
+                    details_str = details_str[:197] + "..."
+                error_msg = f"{error_msg}: {details_str}"
+            return False, error_msg, duration_ms
 
     except subprocess.TimeoutExpired:
+        stop_reader.set()
         _current_ffmpeg_process = None
+        unregister_progress(rush_id)
         return False, "Timeout FFmpeg", None
     except Exception as e:
+        stop_reader.set()
         _current_ffmpeg_process = None
+        unregister_progress(rush_id)
         return False, str(e), None
 
 
@@ -669,8 +1393,10 @@ def process_rush(
     filename = rush["filename"]
     deep_hash = rush["deep_hash"]
     is_duplicate = rush.get("is_duplicate", False)
+    # Durée source pour calcul de progression (peut être None/0)
+    source_duration_ms = rush.get("duration_ms", 0) or 0
 
-    logger.info(f"Traitement: {filename} (duplicate={is_duplicate})")
+    logger.info(f"Traitement: {filename} (duplicate={is_duplicate}, duration={source_duration_ms}ms)")
 
     # Marquer comme en cours
     api.update_rush_proxy_status(rush_id, "PROCESSING")
@@ -710,9 +1436,10 @@ def process_rush(
                 logger.warning(f"Copie échouée pour {filename}: {error}")
                 # Fallback: générer le proxy
 
-    # Générer le proxy (avec support pause/resume/kill)
+    # Générer le proxy (avec support pause/resume/kill et progression)
     success, error, duration_ms = generate_proxy(
-        source_path, output_path, config, api=api, task_id=task_id
+        source_path, output_path, config, api=api, task_id=task_id,
+        rush_id=rush_id, current_filename=filename, source_duration_ms=source_duration_ms
     )
 
     if success:
@@ -749,24 +1476,261 @@ def process_rush(
 
 
 # =============================================================================
-# Worker Loop
+# Worker Loop - Architecture Multi-Workers v1.0
+# =============================================================================
+#
+# NOUVEAU PATTERN (2025-12-12):
+# - Chaque worker a un WORKER_ID unique (1, 2 ou 3)
+# - Le worker réclame UNE TÂCHE COMPLÈTE (pas des fichiers)
+# - Traite TOUS les fichiers de cette tâche avant de passer à la suivante
+# - Plusieurs workers peuvent fonctionner en parallèle sur des tâches différentes
+#
+# AVANTAGES:
+# - CPU constamment utilisé (pas de "staircase" pattern)
+# - Pause par tâche possible (= pause d'un worker)
+# - Priorités respectées (P0 avant P1, etc.)
+# - Isolation: une erreur sur une tâche n'affecte pas les autres
 # =============================================================================
 
+
+def process_task_files(
+    api: PrepAPIClient,
+    task: Dict[str, Any],
+    config: ProxyConfig,
+    worker_id: int
+) -> Tuple[int, int, bool]:
+    """
+    Traite tous les fichiers d'une tâche.
+
+    Args:
+        api: Client API
+        task: La tâche à traiter
+        config: Configuration proxy
+        worker_id: ID du worker
+
+    Returns:
+        Tuple[success_count, error_count, was_killed]
+    """
+    global _task_killed
+    task_id = task["id"]
+    success_count = 0
+    error_count = 0
+    was_killed = False
+
+    # Récupérer les rushes de cette tâche
+    rushes = api.get_rushes_for_task(task_id)
+
+    if not rushes:
+        logger.info(f"[W{worker_id}] Tâche {task_id}: aucun rush à traiter")
+        return 0, 0, False
+
+    total_rushes = len(rushes)
+    logger.info(f"[W{worker_id}] Tâche {task_id}: {total_rushes} fichier(s) à traiter")
+
+    # Traiter chaque fichier
+    for idx, rush in enumerate(rushes, 1):
+        filename = rush.get("filename", "unknown")
+
+        # Heartbeat + vérification pause/disabled
+        state = api.worker_heartbeat_v2(
+            worker_id=worker_id,
+            current_task_id=task_id,
+            current_file=filename,
+        )
+
+        # Si worker désactivé, arrêter et remettre la tâche en queue
+        if not state.get("worker_enabled", False):
+            logger.info(f"[W{worker_id}] Désactivé - libération de la tâche")
+            return success_count, error_count, True
+
+        # Si pause (individuelle ou globale), attendre
+        while state.get("worker_paused") or state.get("global_pause"):
+            logger.debug(f"[W{worker_id}] En pause, attente...")
+            time.sleep(5)
+            state = api.worker_heartbeat_v2(worker_id=worker_id, current_task_id=task_id)
+            # Revérifier si désactivé pendant la pause
+            if not state.get("worker_enabled", False):
+                return success_count, error_count, True
+
+        # Vérifier commande KILL sur la tâche
+        task_command = state.get("task_command")
+        if task_command == "KILL":
+            logger.warning(f"[W{worker_id}] KILL reçu - arrêt de la tâche")
+            was_killed = True
+            break
+
+        logger.info(f"[W{worker_id}] [{idx}/{total_rushes}] {filename}")
+
+        # Traiter le rush
+        success, task_killed = process_rush(api, rush, config)
+
+        if success:
+            success_count += 1
+        else:
+            error_count += 1
+
+        if task_killed:
+            was_killed = True
+            break
+
+    return success_count, error_count, was_killed
+
+
 def worker_loop():
-    """Boucle principale du worker."""
+    """
+    Boucle principale du worker - Architecture Multi-Workers v1.0.
+
+    Chaque worker:
+    1. Envoie un heartbeat pour signaler sa présence
+    2. Vérifie s'il est enabled et pas en pause
+    3. Réclame atomiquement une tâche disponible (par priorité)
+    4. Traite TOUS les fichiers de cette tâche
+    5. Libère la tâche (COMPLETED, COMPLETED_WITH_ERRORS, ou ERROR)
+    6. Recommence avec la tâche suivante
+    """
     logger.info("=" * 60)
-    logger.info("O-GMIT Prep Worker v2 démarré")
+    logger.info(f"O-GMIT Prep Worker v3.0 - Multi-Workers Architecture")
+    logger.info(f"WORKER_ID: {WORKER_ID}")
     logger.info(f"API: {PREP_API_URL}")
     logger.info(f"NAS: {NAS_ROOT}")
     logger.info(f"Poll interval: {POLL_INTERVAL}s")
     logger.info("=" * 60)
 
     api = PrepAPIClient(PREP_API_URL)
-    config = load_proxy_config()
-
-    logger.info(f"Config proxy: {config.resolution}, codec={config.codec}, quality={config.quality}")
 
     # Attendre que l'API soit prête
+    retry_count = 0
+    while not api.health_check():
+        retry_count += 1
+        logger.warning(f"[W{WORKER_ID}] API non disponible, retry {retry_count}...")
+        time.sleep(5)
+        if retry_count > 60:
+            logger.error(f"[W{WORKER_ID}] API non disponible après 5 minutes, arrêt")
+            sys.exit(1)
+
+    logger.info(f"[W{WORKER_ID}] API connectée")
+
+    # Charger le profil FFmpeg
+    config = load_proxy_config(api)
+    logger.info(f"[W{WORKER_ID}] Config: {config.resolution}, codec={config.codec}, q{config.quality}")
+
+    # État local
+    last_state_log = 0  # Pour limiter les logs de standby
+
+    # Boucle principale
+    while True:
+        try:
+            # 1. Heartbeat - signaler présence et récupérer état
+            state = api.worker_heartbeat_v2(worker_id=WORKER_ID)
+
+            # 2. Vérifier si le worker est activé
+            if not state.get("worker_enabled", False):
+                # Worker désactivé - attendre silencieusement
+                now = time.time()
+                if now - last_state_log > 60:  # Log toutes les 60s max
+                    logger.info(f"[W{WORKER_ID}] Désactivé - en attente d'activation")
+                    last_state_log = now
+                time.sleep(POLL_INTERVAL)
+                continue
+
+            # 3. Vérifier pause (individuelle ou globale)
+            if state.get("worker_paused") or state.get("global_pause"):
+                now = time.time()
+                if now - last_state_log > 30:
+                    pause_type = "globale" if state.get("global_pause") else "individuelle"
+                    logger.info(f"[W{WORKER_ID}] Pause {pause_type} active - en attente")
+                    last_state_log = now
+                time.sleep(POLL_INTERVAL)
+                continue
+
+            # 4. Réclamer une tâche
+            task = api.claim_task(WORKER_ID)
+
+            if not task:
+                # Pas de tâche disponible - standby
+                now = time.time()
+                if now - last_state_log > 60:
+                    logger.debug(f"[W{WORKER_ID}] Standby - aucune tâche disponible")
+                    last_state_log = now
+                time.sleep(POLL_INTERVAL)
+                continue
+
+            # Reset du compteur de log (on a du travail)
+            last_state_log = 0
+
+            # 5. Traiter la tâche
+            task_id = task["id"]
+            priority = task.get("priority", 2)
+            source = task.get("source_path", "unknown")
+
+            logger.info(f"[W{WORKER_ID}] === TÂCHE RÉCLAMÉE: {task_id} (P{priority}) ===")
+            logger.info(f"[W{WORKER_ID}] Source: {source}")
+
+            # Recharger le profil FFmpeg (au cas où il a changé)
+            config = load_proxy_config(api)
+
+            # Traiter tous les fichiers de la tâche
+            success_count, error_count, was_killed = process_task_files(
+                api, task, config, WORKER_ID
+            )
+
+            # 6. Libérer la tâche avec le bon statut
+            total = success_count + error_count
+
+            if was_killed:
+                # Tâche tuée par l'utilisateur ou worker désactivé
+                new_status = "QUEUED" if not error_count else "ERROR"
+                api.release_task(WORKER_ID, task_id, new_status)
+                logger.info(f"[W{WORKER_ID}] Tâche libérée (killed) -> {new_status}")
+
+            elif error_count == 0 and success_count > 0:
+                # Tout OK
+                api.release_task(WORKER_ID, task_id, "COMPLETED")
+                logger.info(f"[W{WORKER_ID}] === TÂCHE TERMINÉE: {task_id} ({success_count}/{total} OK) ===")
+
+            elif error_count > 0 and success_count > 0:
+                # Partiellement OK
+                api.release_task(WORKER_ID, task_id, "COMPLETED_WITH_ERRORS")
+                logger.warning(f"[W{WORKER_ID}] === TÂCHE TERMINÉE AVEC ERREURS: {task_id} ({success_count}/{total} OK, {error_count} erreurs) ===")
+
+            elif error_count > 0 and success_count == 0:
+                # Tout en erreur
+                api.release_task(WORKER_ID, task_id, "ERROR")
+                logger.error(f"[W{WORKER_ID}] === TÂCHE EN ERREUR: {task_id} ({error_count} erreurs) ===")
+
+            else:
+                # Aucun fichier traité (tâche vide?)
+                api.release_task(WORKER_ID, task_id, "COMPLETED")
+                logger.info(f"[W{WORKER_ID}] === TÂCHE VIDE: {task_id} (aucun fichier) ===")
+
+            # Petit délai avant de réclamer la prochaine tâche
+            time.sleep(1)
+
+        except KeyboardInterrupt:
+            logger.info(f"[W{WORKER_ID}] Arrêt demandé (CTRL+C)")
+            break
+        except Exception as e:
+            logger.error(f"[W{WORKER_ID}] Erreur worker: {e}")
+            import traceback
+            traceback.print_exc()
+            time.sleep(10)
+
+
+# =============================================================================
+# Ancienne boucle (legacy) - conservée pour compatibilité
+# =============================================================================
+
+def worker_loop_legacy():
+    """Ancienne boucle principale du worker (batch pattern)."""
+    logger.info("=" * 60)
+    logger.info("O-GMIT Prep Worker v2 (LEGACY) démarré")
+    logger.info(f"API: {PREP_API_URL}")
+    logger.info(f"NAS: {NAS_ROOT}")
+    logger.info(f"Poll interval: {POLL_INTERVAL}s")
+    logger.info("=" * 60)
+
+    api = PrepAPIClient(PREP_API_URL)
+
     retry_count = 0
     while not api.health_check():
         retry_count += 1
@@ -777,26 +1741,20 @@ def worker_loop():
             sys.exit(1)
 
     logger.info("API connectée")
+    config = load_proxy_config(api)
+    logger.info(f"Config proxy: {config.resolution}, codec={config.codec}, quality={config.quality}")
 
-    # Boucle principale
     current_file = None
-    paused_logged = False  # Pour éviter de spammer les logs
+    paused_logged = False
     while True:
         try:
-            # Envoyer un heartbeat à l'API et vérifier si arrêt demandé
-            # Note: current_file est None sauf pendant le traitement d'un rush
             hb_success, stop_requested = api.send_heartbeat(current_file)
-
-            # Réinitialiser current_file après le heartbeat
-            # Il sera redéfini juste avant process_rush() si on traite un fichier
             current_file = None
 
-            # Mode pause forcée : le worker reste actif mais n'encode pas
             if stop_requested:
                 if not paused_logged:
                     logger.info("Worker en pause forcée - en attente de reprise...")
                     paused_logged = True
-                current_file = None
                 time.sleep(POLL_INTERVAL)
                 continue
             else:
@@ -804,41 +1762,28 @@ def worker_loop():
                     logger.info("Reprise du worker - sortie du mode pause")
                     paused_logged = False
 
-            # Vérifier si la queue est en pause
             if api.is_queue_paused():
                 logger.debug("Queue en pause, attente...")
-                current_file = None
                 time.sleep(POLL_INTERVAL)
                 continue
 
-            # Récupérer les rushes en attente
             queue = api.get_proxy_queue(limit=MAX_CONCURRENT)
 
             if queue:
                 logger.info(f"{len(queue)} rush(es) en attente")
-
                 for rush in queue:
-                    # Vérifier arrêt entre chaque rush
                     _, stop_requested = api.send_heartbeat(current_file)
                     if stop_requested:
                         logger.info("Pause demandée - arrêt entre les rushes")
                         break
                     current_file = rush.get("filename", "unknown")
-
-                    # Traiter le rush (génération ou copie de proxy)
-                    # Retourne (success, task_killed)
                     success, task_killed = process_rush(api, rush, config)
-
                     if task_killed:
-                        # La tâche a été killed par l'utilisateur
-                        # Arrêter le traitement de cette tâche et passer à la suivante
                         logger.info("Tâche killed - arrêt du traitement")
                         break
-
                 current_file = None
             else:
                 logger.debug("Aucun proxy en attente")
-                current_file = None
 
             time.sleep(POLL_INTERVAL)
 
@@ -851,4 +1796,6 @@ def worker_loop():
 
 
 if __name__ == "__main__":
+    # Utiliser la nouvelle architecture multi-workers par défaut
+    # Pour revenir à l'ancien comportement: worker_loop_legacy()
     worker_loop()

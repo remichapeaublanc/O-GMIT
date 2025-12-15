@@ -299,7 +299,10 @@ curl -s http://192.168.1.200:9002/api/v2/tasks | python3 -m json.tool
 3. Nettoyer code Legacy
 
 **P1 - HAUTE:**
-4. Vérifier database.py → 100%
+4. **Refonte Architecture DB** : Séparer prep.db en 3 bases modulaires :
+   - `config.db` : Configuration utilisateur, profils FFmpeg actifs
+   - `files_index.db` : Index des fichiers et proxies (historique)
+   - `queue.db` : Files d'attente des tâches
 5. Classification YAML (zéro hardcodage)
 6. Clarifier VIDEO_UNKNOWN
 7. Panneau config priorités auto

@@ -1,10 +1,11 @@
 // Header du dashboard
-import { Film, RefreshCw, LogOut, Menu } from 'lucide-react';
+import { Film, RefreshCw, LogOut, Menu, Circle } from 'lucide-react';
 
 interface HeaderProps {
   userName: string;
   lastUpdate: Date | null;
   isLoading: boolean;
+  healthStatus?: { api: boolean; b1: boolean };
   onRefresh: () => void;
   onLogout: () => void;
   onToggleSidebar?: () => void;
@@ -15,6 +16,7 @@ export function Header({
   userName,
   lastUpdate,
   isLoading,
+  healthStatus,
   onRefresh,
   onLogout,
   onToggleSidebar,
@@ -45,6 +47,20 @@ export function Header({
 
         {/* Right: User + Actions */}
         <div className="flex items-center gap-4">
+          {/* Health indicators */}
+          {healthStatus && (
+            <div className="hidden sm:flex items-center gap-2 text-xs">
+              <div className="flex items-center gap-1" title={healthStatus.api ? 'API B2 connectée' : 'API B2 déconnectée'}>
+                <Circle className={`w-2 h-2 ${healthStatus.api ? 'fill-emerald-400 text-emerald-400' : 'fill-red-400 text-red-400'}`} />
+                <span className="text-ogmit-text-muted">API</span>
+              </div>
+              <div className="flex items-center gap-1" title={healthStatus.b1 ? 'B1 Backup connecté' : 'B1 Backup déconnecté'}>
+                <Circle className={`w-2 h-2 ${healthStatus.b1 ? 'fill-emerald-400 text-emerald-400' : 'fill-orange-400 text-orange-400'}`} />
+                <span className="text-ogmit-text-muted">B1</span>
+              </div>
+            </div>
+          )}
+
           {/* Last update */}
           {lastUpdate && (
             <span className="text-xs text-ogmit-text-muted hidden md:block">

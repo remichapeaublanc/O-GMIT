@@ -1,7 +1,11 @@
-// Sidebar avec stats et contrôles
-import { Activity, Pause, Play, Clock, Loader2, CheckCircle, BarChart3, AlertCircle, Power, PowerOff, Square } from 'lucide-react';
+// Sidebar avec contrôles et stats fichiers
+import { Clock, Loader2, CheckCircle, BarChart3, FolderSync, Trash2 } from 'lucide-react';
 import type { PrepStats } from '../types/api';
 import { formatBytes } from '../types/api';
+import { ModeSelector } from './ModeSelector';
+import { ProfileSelector } from './ProfileSelector';
+import { WorkersPanel } from './WorkersPanel';
+import type { PipelineMode, FFmpegProfile, WorkersSummary } from '../services/api';
 
 interface WorkerStatus {
   running: boolean;
@@ -14,23 +18,46 @@ interface WorkerStatus {
 
 interface SidebarProps {
   stats: PrepStats | null;
-  workerStatus: WorkerStatus | null;
-  onPauseQueue: () => void;
-  onResumeQueue: () => void;
-  onStopWorker: () => void;
-  onAllowWorker: () => void;
+  pipelineMode: PipelineMode;
+  onModeChange: (mode: PipelineMode, stopCurrentTask?: boolean) => void;
+  // Sync/Reset actions
+  onSync: () => void;
+  isSyncing: boolean;
+  syncResult?: { created: number; skipped: number } | null;
+  // TODO: REMOVE FOR PRODUCTION - Bouton de reset pour les tests
+  onResetDb?: () => void;
+  isResetting?: boolean;
+  // FFmpeg Profiles
+  ffmpegProfiles: FFmpegProfile[];
+  activeProfileId: string;
+  profilesLoading: boolean;
+  onSelectProfile: (profileId: string) => void;
+  // Multi-Workers v1.0
+  workersData: WorkersSummary | null;
+  workersLoading: boolean;
+  onSetWorkersCount: (count: number) => void;
+  onPauseWorker: (workerId: number) => void;
+  onResumeWorker: (workerId: number) => void;
+  onPauseAllWorkers: () => void;
+  onResumeAllWorkers: () => void;
+  // Legacy props (conservées pour compatibilité, non utilisées)
+  workerStatus?: WorkerStatus | null;
+  onPauseQueue?: () => void;
+  onResumeQueue?: () => void;
+  onStopWorker?: () => void;
+  onAllowWorker?: () => void;
 }
 
-// Type pour les stats par catégorie
+// Type pour les stats par catégorie (simplifié : sans tasks)
 interface CategoryStats {
-  tasks: number;
+  tasks?: number;  // Ignoré dans l'affichage
   files: number;
   rushes: number;
   proxies: number;
   size_bytes: number;
 }
 
-// Composant pour afficher une catégorie de stats
+// Composant pour afficher une catégorie de stats (fichiers/rushes/proxies uniquement)
 interface StatCategoryProps {
   title: string;
   icon: React.ReactNode;
@@ -48,8 +75,6 @@ function StatCategory({ title, icon, color, data }: StatCategoryProps) {
         <span className="text-xs font-semibold uppercase tracking-wide">{title}</span>
       </div>
       <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs pl-5">
-        <span className="text-ogmit-text-muted">Tâches</span>
-        <span className="text-right font-medium">{data.tasks}</span>
         <span className="text-ogmit-text-muted">Fichiers</span>
         <span className="text-right font-medium">{data.files}</span>
         <span className="text-ogmit-text-muted">Rushes</span>
@@ -67,144 +92,125 @@ function StatCategory({ title, icon, color, data }: StatCategoryProps) {
   );
 }
 
-export function Sidebar({ stats, workerStatus, onPauseQueue, onResumeQueue, onStopWorker, onAllowWorker }: SidebarProps) {
-  const queuePaused = stats?.queue_paused ?? false;
-  // Gérer les deux formats de clés (MAJUSCULE et minuscule)
-  const proxyStats = stats?.proxy_stats as Record<string, number> | undefined;
-  const queuedCount = proxyStats?.QUEUED ?? proxyStats?.queued ?? 0;
-  const processingCount = proxyStats?.PROCESSING ?? proxyStats?.processing ?? 0;
-
-  const workerRunning = workerStatus?.running ?? false;
-  const stopRequested = workerStatus?.stop_requested ?? false;
+export function Sidebar({
+  stats,
+  pipelineMode,
+  onModeChange,
+  // Sync/Reset
+  onSync,
+  isSyncing,
+  syncResult,
+  onResetDb,
+  isResetting,
+  // FFmpeg Profiles
+  ffmpegProfiles,
+  activeProfileId,
+  profilesLoading,
+  onSelectProfile,
+  // Multi-Workers v1.0
+  workersData,
+  workersLoading,
+  onSetWorkersCount,
+  onPauseWorker,
+  onResumeWorker,
+  onPauseAllWorkers,
+  onResumeAllWorkers,
+}: SidebarProps) {
+  // Déterminer si des tâches sont en cours (pour le modal de confirmation)
+  const taskStats = stats?.task_stats as Record<string, number> | undefined;
+  const hasRunningTasks = (taskStats?.SCANNING ?? 0) > 0 || (taskStats?.PROXYING ?? 0) > 0;
 
   return (
     <aside className="w-64 bg-ogmit-card border-r border-ogmit-border flex flex-col h-full">
-      {/* Header - État API et Worker */}
-      <div className="p-4 border-b border-ogmit-border space-y-2">
-        <div className="flex items-center gap-2">
-          <Activity className={`w-4 h-4 ${stats ? 'text-emerald-400' : 'text-red-400'}`} />
-          <span className="text-sm text-ogmit-text">
-            {stats ? 'API Connectée' : 'API Déconnectée'}
-          </span>
-        </div>
-
-        {/* État du Worker */}
-        <div className="flex items-center gap-2">
-          {workerRunning && !stopRequested ? (
-            <>
-              <Power className="w-4 h-4 text-emerald-400" />
-              <span className="text-sm text-emerald-400">Worker Actif</span>
-            </>
-          ) : workerRunning && stopRequested ? (
-            <>
-              <Pause className="w-4 h-4 text-orange-400" />
-              <span className="text-sm text-orange-400">Worker en Pause</span>
-            </>
-          ) : (
-            <>
-              <PowerOff className="w-4 h-4 text-red-400" />
-              <span className="text-sm text-red-400">Worker Arrêté</span>
-            </>
-          )}
-        </div>
-
-        {/* Fichier en cours */}
-        {workerRunning && workerStatus?.current_file && (
-          <div className="text-xs text-ogmit-text-muted truncate pl-6">
-            → {workerStatus.current_file}
-          </div>
-        )}
-
-        {/* Bouton Stop Worker - tue FFmpeg mais pas le container */}
-        {workerRunning && !stopRequested && (
-          <button
-            onClick={onStopWorker}
-            className="mt-2 w-full flex items-center justify-center gap-2 px-3 py-1.5 bg-red-500/20 hover:bg-red-500/30 text-red-400 rounded text-xs transition-colors"
-            title="Arrête FFmpeg proprement. Le container reste actif. Le fichier partiel est supprimé."
-          >
-            <Square className="w-3 h-3" />
-            Arrêter Worker
-          </button>
-        )}
-
-        {/* Worker en pause forcée - bouton pour reprendre */}
-        {stopRequested && workerRunning && (
-          <button
-            onClick={onAllowWorker}
-            className="mt-2 w-full flex items-center justify-center gap-2 px-3 py-1.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 rounded text-xs transition-colors"
-            title="Autorise le worker à reprendre son travail"
-          >
-            <Play className="w-3 h-3" />
-            Reprendre Worker
-          </button>
-        )}
-
-        {/* Message d'info si worker arrêté */}
-        {!workerRunning && !stopRequested && (
-          <div className="text-xs text-orange-400 pl-6 mt-2">
-            Démarrer: docker-compose up -d prep-worker
-          </div>
-        )}
-
-        {/* Bouton Allow Worker si arrêt demandé et worker arrêté */}
-        {!workerRunning && stopRequested && (
-          <button
-            onClick={onAllowWorker}
-            className="mt-2 w-full flex items-center justify-center gap-2 px-3 py-1.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 rounded text-xs transition-colors"
-          >
-            <Play className="w-3 h-3" />
-            Autoriser redémarrage
-          </button>
-        )}
-      </div>
-
-      {/* Queue Proxy */}
+      {/* Actions : Sync + Reset */}
       <div className="p-4 border-b border-ogmit-border">
         <h3 className="text-xs font-semibold text-ogmit-text-muted uppercase tracking-wide mb-3">
-          Queue Proxy
+          Actions
         </h3>
+        <div className="space-y-2">
+          <button
+            onClick={onSync}
+            disabled={isSyncing}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-ogmit-accent hover:bg-ogmit-accent-hover disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg transition-colors text-sm"
+          >
+            {isSyncing ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <FolderSync className="w-4 h-4" />
+            )}
+            Sync depuis Backup
+          </button>
 
-        <div className="space-y-2 mb-3">
-          <div className="flex justify-between items-center">
-            <span className="text-sm text-ogmit-text-muted">En attente</span>
-            <span className="text-sm text-cyan-400 font-medium">{queuedCount}</span>
-          </div>
-          <div className="flex justify-between items-center">
-            <span className="text-sm text-ogmit-text-muted">En cours</span>
-            <span className="text-sm text-blue-400 font-medium">{processingCount}</span>
-          </div>
+          {syncResult && (
+            <p className="text-xs text-center text-ogmit-text-muted">
+              {syncResult.created > 0
+                ? `${syncResult.created} nouvelle${syncResult.created > 1 ? 's' : ''} tâche${syncResult.created > 1 ? 's' : ''}`
+                : 'Aucune nouvelle tâche'}
+            </p>
+          )}
+
+          {/* TODO: REMOVE FOR PRODUCTION - Bouton de reset pour les tests */}
+          {onResetDb && (
+            <button
+              onClick={() => {
+                if (confirm('⚠️ ATTENTION ⚠️\n\nCeci va SUPPRIMER TOUTES les tâches, fichiers et proxies de B2.\n\nContinuer ?')) {
+                  onResetDb();
+                }
+              }}
+              disabled={isResetting}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-red-500/20 hover:bg-red-500/30 border border-red-500/50 disabled:opacity-50 disabled:cursor-not-allowed text-red-400 rounded-lg transition-colors text-xs"
+              title="[DEV] Supprimer toutes les données B2"
+            >
+              {isResetting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Trash2 className="w-4 h-4" />
+              )}
+              Reset DB
+            </button>
+          )}
         </div>
-
-        {/* Bouton Pause/Resume Queue - pause ENTRE les tâches */}
-        {queuePaused ? (
-          <button
-            onClick={onResumeQueue}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 rounded text-sm transition-colors"
-            title="Reprendre le traitement des tâches en queue"
-          >
-            <Play className="w-4 h-4" />
-            Reprendre Queue
-          </button>
-        ) : (
-          <button
-            onClick={onPauseQueue}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 rounded text-sm transition-colors"
-            title="La tâche en cours finit tous ses fichiers, puis pas de nouvelle tâche"
-          >
-            <Pause className="w-4 h-4" />
-            Pause Queue
-          </button>
-        )}
-
-        {queuePaused && (
-          <div className="mt-2 flex items-center gap-1 text-xs text-yellow-400">
-            <AlertCircle className="w-3 h-3" />
-            Queue en pause (tâche en cours finit)
-          </div>
-        )}
       </div>
 
-      {/* Statistiques par catégorie */}
+      {/* Mode Pipeline */}
+      <div className="p-4 border-b border-ogmit-border">
+        <ModeSelector
+          currentMode={pipelineMode}
+          onModeChange={onModeChange}
+          hasRunningTasks={hasRunningTasks}
+        />
+      </div>
+
+      {/* Panneau Workers Multi-Instances v1.0 */}
+      <div className="p-4 border-b border-ogmit-border">
+        <h3 className="text-xs font-semibold text-ogmit-text-muted uppercase tracking-wide mb-3">
+          Workers & Queue
+        </h3>
+        <WorkersPanel
+          workersData={workersData}
+          isLoading={workersLoading}
+          onSetActiveCount={onSetWorkersCount}
+          onPauseWorker={onPauseWorker}
+          onResumeWorker={onResumeWorker}
+          onPauseAll={onPauseAllWorkers}
+          onResumeAll={onResumeAllWorkers}
+        />
+      </div>
+
+      {/* Profil FFmpeg */}
+      <div className="p-4 border-b border-ogmit-border">
+        <h3 className="text-xs font-semibold text-ogmit-text-muted uppercase tracking-wide mb-3">
+          Profil Encodage
+        </h3>
+        <ProfileSelector
+          profiles={ffmpegProfiles}
+          activeProfileId={activeProfileId}
+          isLoading={profilesLoading}
+          onSelectProfile={onSelectProfile}
+        />
+      </div>
+
+      {/* Statistiques fichiers par catégorie */}
       <div className="p-4 border-b border-ogmit-border space-y-4 overflow-y-auto flex-1">
         <StatCategory
           title="En attente"
@@ -237,7 +243,7 @@ export function Sidebar({ stats, workerStatus, onPauseQueue, onResumeQueue, onSt
 
       {/* Version */}
       <div className="p-4 text-center text-xs text-ogmit-text-muted border-t border-ogmit-border">
-        O-GMIT Prep v2.0
+        O-GMIT Prep v3.0
       </div>
     </aside>
   );

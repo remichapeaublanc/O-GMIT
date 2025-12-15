@@ -38,8 +38,11 @@ API_URL = os.environ.get("PREP_API_URL", "http://ogmit-prep-api:9002")
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "5"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 FFPROBE_TIMEOUT = int(os.environ.get("FFPROBE_TIMEOUT", "30"))
+# Chemin du fichier de configuration des catégories de fichiers
+# En Docker: /app/config/file_categories.yaml (monté depuis shared/config/)
+# Si le fichier n'existe pas, _get_default_config() sera utilisé (voir load_config())
+# NOTE: Le chemin Mac (/Volumes/...) a été supprimé - Ref: AUDIT_B2_HARDCODED_2025-12-11.md
 CONFIG_PATH = os.environ.get("CONFIG_DIR", "/app/config") + "/file_categories.yaml"
-CONFIG_PATH_LOCAL = "/Volumes/O-GMIT_Server/shared/config/file_categories.yaml"
 
 # Logging
 logging.basicConfig(
@@ -132,6 +135,7 @@ class ScanResult:
     photo_files: List[FileResult]
     symbiotes: List[FileResult]
     system_files: List[FileResult]
+    unknown_files: List[FileResult]  # Fichiers non classifiés
 
     # Statistiques
     total_scanned: int = 0
@@ -157,7 +161,9 @@ def load_config(force_reload: bool = False) -> Dict:
     if _config_cache is not None and not force_reload:
         return _config_cache
 
-    config_path = CONFIG_PATH if os.path.exists(CONFIG_PATH) else CONFIG_PATH_LOCAL
+    # Utilise CONFIG_PATH (env CONFIG_DIR ou /app/config/)
+    # Si le fichier n'existe pas, FileNotFoundError est catchée et _get_default_config() est retournée
+    config_path = CONFIG_PATH
 
     try:
         with open(config_path, 'r', encoding='utf-8') as f:
@@ -569,7 +575,8 @@ def scan_folder(source_path: str, task_id: str, progress_callback=None) -> ScanR
         source_path=source_path,
         task_id=task_id,
         video_masters=[], video_proxies=[], video_unknown=[],
-        audio_files=[], photo_files=[], symbiotes=[], system_files=[]
+        audio_files=[], photo_files=[], symbiotes=[], system_files=[],
+        unknown_files=[]
     )
 
     # Lister tous les fichiers
@@ -608,6 +615,8 @@ def scan_folder(source_path: str, task_id: str, progress_callback=None) -> ScanR
                 result.symbiotes.append(file_result)
             elif cat == FileCategory.SYSTEM.value:
                 result.system_files.append(file_result)
+            elif cat == FileCategory.UNKNOWN.value:
+                result.unknown_files.append(file_result)
 
             result.total_scanned += 1
             result.total_size_bytes += file_size
@@ -622,9 +631,12 @@ def scan_folder(source_path: str, task_id: str, progress_callback=None) -> ScanR
     logger.info(
         f"Scan terminé: {len(result.video_masters)} masters, "
         f"{len(result.video_proxies)} proxies, "
-        f"{len(result.video_unknown)} unknown, "
+        f"{len(result.video_unknown)} video_unknown, "
         f"{len(result.audio_files)} audio, "
-        f"{len(result.photo_files)} photos"
+        f"{len(result.photo_files)} photos, "
+        f"{len(result.symbiotes)} symbiotes, "
+        f"{len(result.system_files)} system, "
+        f"{len(result.unknown_files)} unknown"
     )
 
     return result
@@ -659,7 +671,7 @@ class PrepAPIClient:
         """
         try:
             resp = self.session.get(
-                f"{self.base_url}/api/v2/scan/queue",
+                f"{self.base_url}/api/scan/queue",
                 params={"limit": limit},
                 timeout=10
             )
@@ -692,13 +704,15 @@ class PrepAPIClient:
                 "audio_files": [asdict(f) for f in scan_result.audio_files],
                 "photo_files": [asdict(f) for f in scan_result.photo_files],
                 "symbiotes": [asdict(f) for f in scan_result.symbiotes],
+                "system_files": [asdict(f) for f in scan_result.system_files],
+                "unknown_files": [asdict(f) for f in scan_result.unknown_files],
                 "total_scanned": scan_result.total_scanned,
                 "total_size_bytes": scan_result.total_size_bytes,
                 "scan_errors": scan_result.scan_errors,
             }
 
             resp = self.session.post(
-                f"{self.base_url}/api/v2/scan/result",
+                f"{self.base_url}/api/scan/result",
                 json=payload,
                 timeout=60  # Plus long car potentiellement beaucoup de données
             )
@@ -711,7 +725,7 @@ class PrepAPIClient:
         """Met à jour la progression du scan."""
         try:
             resp = self.session.post(
-                f"{self.base_url}/api/v2/scan/progress",
+                f"{self.base_url}/api/scan/progress",
                 json={"task_id": task_id, "current": current, "total": total},
                 timeout=5
             )
@@ -726,7 +740,7 @@ class PrepAPIClient:
             if current_task:
                 params["current_task"] = current_task
             resp = self.session.post(
-                f"{self.base_url}/api/v2/worker/heartbeat",
+                f"{self.base_url}/api/worker-meta/heartbeat",
                 params=params,
                 timeout=5
             )
@@ -766,10 +780,12 @@ def process_scan_task(api: PrepAPIClient, task: Dict[str, Any]) -> bool:
                 f"=== Scan terminé: {task_id} ===\n"
                 f"  Masters: {len(scan_result.video_masters)}\n"
                 f"  Proxies: {len(scan_result.video_proxies)}\n"
-                f"  Unknown: {len(scan_result.video_unknown)}\n"
+                f"  Video Unknown: {len(scan_result.video_unknown)}\n"
                 f"  Audio: {len(scan_result.audio_files)}\n"
                 f"  Photos: {len(scan_result.photo_files)}\n"
-                f"  Symbiotes: {len(scan_result.symbiotes)}"
+                f"  Symbiotes: {len(scan_result.symbiotes)}\n"
+                f"  System: {len(scan_result.system_files)}\n"
+                f"  Unknown: {len(scan_result.unknown_files)}"
             )
         else:
             logger.error(f"Échec envoi résultats pour {task_id}")

@@ -1,19 +1,26 @@
-// Liste des tâches groupées par section
+// Liste des tâches groupées par section (composant legacy, remplacé par SmartSorter)
 import { FileVideo, ChevronDown, ChevronUp } from 'lucide-react';
 import { useState } from 'react';
 import { TaskCard } from './TaskCard';
-import type { PrepTask } from '../types/api';
+import type { PrepTask, EncodingProgress } from '../types/api';
 import { isRunningStatus, isPendingStatus, isCompletedStatus, isErrorStatus, isPausedStatus, isPausedMidTranscode } from '../types/api';
-import type { FilterType } from './ActionBar';
+import type { PipelineMode } from '../services/api';
+
+// Type local (anciennement dans ActionBar)
+type FilterType = 'all' | 'running' | 'pending' | 'paused' | 'completed' | 'error';
 
 interface TasksListProps {
   tasks: PrepTask[];
   filter: FilterType;
+  pipelineMode: PipelineMode;
+  encodingProgress?: EncodingProgress | null;  // Progression FFmpeg en temps réel
   onStartScan: (taskId: string) => void;
   onStartProxy: (taskId: string) => void;
+  onProcess: (taskId: string) => void;
   onPause: (taskId: string) => void;
   onResume: (taskId: string) => void;
   onArchive: (taskId: string) => void;
+  onDelete: (taskId: string) => void;
   onPauseFFmpeg: (taskId: string) => void;
   onResumeFFmpeg: (taskId: string) => void;
   onKillTask: (taskId: string) => void;
@@ -22,11 +29,15 @@ interface TasksListProps {
 export function TasksList({
   tasks,
   filter,
+  pipelineMode,
+  encodingProgress,
   onStartScan,
   onStartProxy,
+  onProcess,
   onPause,
   onResume,
   onArchive,
+  onDelete,
   onPauseFFmpeg,
   onResumeFFmpeg,
   onKillTask,
@@ -51,7 +62,7 @@ export function TasksList({
   const pendingTasks = filteredTasks.filter((t) => isPendingStatus(t.status) && !isRunningStatus(t.status));
   const pausedTasks = filteredTasks.filter((t) => isPausedStatus(t.status));
   const completedTasks = filteredTasks.filter((t) => isCompletedStatus(t.status));
-  const errorTasks = filteredTasks.filter((t) => t.status === 'ERROR');
+  const errorTasks = filteredTasks.filter((t) => isErrorStatus(t.status));
 
   // Si filtre spécifique, ne pas grouper
   if (filter !== 'all') {
@@ -64,11 +75,15 @@ export function TasksList({
             <TaskCard
               key={task.id}
               task={task}
+              pipelineMode={pipelineMode}
+              encodingProgress={encodingProgress?.task_id === task.id ? encodingProgress : null}
               onStartScan={onStartScan}
               onStartProxy={onStartProxy}
+              onProcess={onProcess}
               onPause={onPause}
               onResume={onResume}
               onArchive={onArchive}
+              onDelete={onDelete}
               onPauseFFmpeg={onPauseFFmpeg}
               onResumeFFmpeg={onResumeFFmpeg}
               onKillTask={onKillTask}
@@ -89,11 +104,15 @@ export function TasksList({
             <TaskCard
               key={task.id}
               task={task}
+              pipelineMode={pipelineMode}
+              encodingProgress={encodingProgress?.task_id === task.id ? encodingProgress : null}
               onStartScan={onStartScan}
               onStartProxy={onStartProxy}
+              onProcess={onProcess}
               onPause={onPause}
               onResume={onResume}
               onArchive={onArchive}
+              onDelete={onDelete}
               onPauseFFmpeg={onPauseFFmpeg}
               onResumeFFmpeg={onResumeFFmpeg}
               onKillTask={onKillTask}
@@ -109,11 +128,15 @@ export function TasksList({
             <TaskCard
               key={task.id}
               task={task}
+              pipelineMode={pipelineMode}
+              encodingProgress={encodingProgress?.task_id === task.id ? encodingProgress : null}
               onStartScan={onStartScan}
               onStartProxy={onStartProxy}
+              onProcess={onProcess}
               onPause={onPause}
               onResume={onResume}
               onArchive={onArchive}
+              onDelete={onDelete}
               onPauseFFmpeg={onPauseFFmpeg}
               onResumeFFmpeg={onResumeFFmpeg}
               onKillTask={onKillTask}
@@ -129,11 +152,15 @@ export function TasksList({
             <TaskCard
               key={task.id}
               task={task}
+              pipelineMode={pipelineMode}
+              encodingProgress={encodingProgress?.task_id === task.id ? encodingProgress : null}
               onStartScan={onStartScan}
               onStartProxy={onStartProxy}
+              onProcess={onProcess}
               onPause={onPause}
               onResume={onResume}
               onArchive={onArchive}
+              onDelete={onDelete}
               onPauseFFmpeg={onPauseFFmpeg}
               onResumeFFmpeg={onResumeFFmpeg}
               onKillTask={onKillTask}
@@ -149,11 +176,15 @@ export function TasksList({
             <TaskCard
               key={task.id}
               task={task}
+              pipelineMode={pipelineMode}
+              encodingProgress={encodingProgress?.task_id === task.id ? encodingProgress : null}
               onStartScan={onStartScan}
               onStartProxy={onStartProxy}
+              onProcess={onProcess}
               onPause={onPause}
               onResume={onResume}
               onArchive={onArchive}
+              onDelete={onDelete}
               onPauseFFmpeg={onPauseFFmpeg}
               onResumeFFmpeg={onResumeFFmpeg}
               onKillTask={onKillTask}
@@ -175,11 +206,15 @@ export function TasksList({
             <TaskCard
               key={task.id}
               task={task}
+              pipelineMode={pipelineMode}
+              encodingProgress={encodingProgress?.task_id === task.id ? encodingProgress : null}
               onStartScan={onStartScan}
               onStartProxy={onStartProxy}
+              onProcess={onProcess}
               onPause={onPause}
               onResume={onResume}
               onArchive={onArchive}
+              onDelete={onDelete}
               onPauseFFmpeg={onPauseFFmpeg}
               onResumeFFmpeg={onResumeFFmpeg}
               onKillTask={onKillTask}

@@ -111,7 +111,7 @@ eta:
 
 # -----------------------------------------------------------------------------
 # FICHIERS IGNORÉS - Ne pas transférer ces fichiers/dossiers
-# v10.17.12: Harmonisation macOS agent, PWA agent et serveur
+# v12.6: Harmonisation macOS agent, PWA agent et serveur
 # -----------------------------------------------------------------------------
 ignored:
   # Dossiers système à ignorer
@@ -121,6 +121,10 @@ ignored:
     - ".Trashes"
     - "System Volume Information"
     - "$RECYCLE.BIN"
+    # v12.6: Dossiers caméra (thumbnails, metadata) - harmonisation PWA
+    - "THMBNL"    # Sony thumbnails
+    - "BPAV"      # Sony XDCAM metadata
+    - "Sub"       # Panasonic thumbnails
 
   # Fichiers à ignorer
   files:
@@ -159,3 +163,62 @@ transfer_scan:
   # Plus petit = plus réactif mais plus de charge I/O
   # Plus grand = moins de charge mais données moins fraîches
   interval_seconds: 10
+
+# -----------------------------------------------------------------------------
+# CLEANUP - Intervalles de nettoyage et backup automatique (v12.6)
+# -----------------------------------------------------------------------------
+cleanup:
+  # Intervalle backup automatique (secondes) - 24h par défaut
+  backup_interval_seconds: 86400
+
+  # Intervalle nettoyage jobs PWA fantômes (secondes) - 1 minute
+  pwa_jobs_interval_seconds: 60
+
+  # Intervalle nettoyage dossiers temp orphelins (secondes) - 1 heure
+  temp_folders_interval_seconds: 3600
+
+  # Timeout pour considérer un dossier temp comme orphelin (secondes) - 24h
+  temp_folders_timeout_seconds: 86400
+
+# -----------------------------------------------------------------------------
+# SESSIONS - Timeouts des sessions actives (v12.6)
+# -----------------------------------------------------------------------------
+sessions:
+  # Délai avant de considérer une session dashboard inactive (secondes)
+  dashboard_timeout_seconds: 15
+
+  # Délai avant de considérer une session PWA inactive (secondes)
+  # PWA envoie heartbeat toutes les 10s, donc 30s = 3 heartbeats manqués
+  pwa_timeout_seconds: 30
+
+# -----------------------------------------------------------------------------
+# LOGGING - Configuration des logs (v12.6)
+# -----------------------------------------------------------------------------
+logging:
+  # Taille maximale d'un fichier de log avant rotation (bytes)
+  max_bytes: 5242880  # 5 * 1024 * 1024 = 5 Mo
+
+  # Nombre de fichiers de backup à conserver
+  # Exemple avec backup_count=3: api.log, api.log.1, api.log.2, api.log.3
+  backup_count: 3
+
+# -----------------------------------------------------------------------------
+# PWA - Configuration spécifique Agent Web PWA (v12.6)
+# -----------------------------------------------------------------------------
+pwa:
+  # Nombre de tentatives de retry en cas d'échec réseau
+  retry_attempts: 5
+
+  # Délai de base entre les retries (millisecondes)
+  # Pas de backoff exponentiel - délai fixe pour rester dans les 30s
+  retry_delay_base_ms: 5000
+
+  # Délai maximum entre les retries (millisecondes)
+  retry_delay_max_ms: 5000
+
+  # Historique des duplicatas - nombre de jours à conserver
+  duplicate_history_days: 90
+
+  # Intervalle heartbeat PWA (millisecondes)
+  # Signale la présence au serveur
+  heartbeat_interval_ms: 10000

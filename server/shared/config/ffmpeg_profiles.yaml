@@ -1,0 +1,183 @@
+# O-GMIT - Profils FFmpeg pour génération de proxies
+# ==================================================
+# Ce fichier définit les différents profils d'encodage disponibles.
+# L'utilisateur peut sélectionner le profil actif via le Dashboard.
+#
+# DOCUMENTATION:
+# - codec: Codec vidéo (libx264, libx265, hevc_qsv, h264_qsv)
+# - preset: Vitesse d'encodage (ultrafast, veryfast, fast, medium, slow)
+# - resolution: Résolution cible (ex: "1280x720", "960x540", "640x360")
+# - quality: Qualité (CRF pour x264/x265, global_quality pour QSV)
+# - audio: Traitement audio ("copy" recommandé pour préserver les canaux)
+# - hwaccel: Accélération matérielle ("none", "qsv", "cuda")
+#
+# RÉFÉRENCE TEMPS D'ENCODAGE (NAS Synology DS1621+ - CPU AMD):
+# - Profil dev_current (540p, ultrafast): ~3.3x temps réel
+# - Profil ultrafast_test (360p): ~2x temps réel estimé
+# - Profil standard (720p, fast): ~5-6x temps réel estimé
+#
+# SERVEUR PRODUCTION (Orico CF56 Pro - Intel QSV):
+# - Profil production_qsv: ~15x temps réel attendu (GPU hardware encoding)
+
+profiles:
+
+  # ============================================================================
+  # PROFIL ULTRA-RAPIDE POUR TESTS
+  # ============================================================================
+  # Usage: Tester les workflows rapidement, qualité non importante
+  # Avantage: Le plus rapide possible sur hardware limité
+  # Inconvénient: Qualité très basse, résolution 360p
+  ultrafast_test:
+    name: "Ultra-Rapide (Test)"
+    description: "360p ultra-rapide - Pour tester workflows uniquement"
+    codec: "libx264"
+    preset: "ultrafast"
+    tune: "fastdecode"
+    resolution: "640x360"
+    quality: 35
+    audio: "copy"
+    container: "mov"
+    hwaccel: "none"
+    # Paramètres additionnels
+    profile: "baseline"
+    level: "3.0"
+    gop: 30
+    bframes: 0
+    pix_fmt: "yuv420p"
+
+  # ============================================================================
+  # PROFIL DÉVELOPPEMENT ACTUEL (RÉFÉRENCE)
+  # ============================================================================
+  # Usage: Développement sur NAS Synology (pas de GPU)
+  # C'est le profil qui était hardcodé dans worker.py
+  # Temps mesuré: ~3.3x temps réel sur Synology DS1621+
+  dev_current:
+    name: "Dev Synology (Actuel)"
+    description: "540p - Profil actuel de développement"
+    codec: "libx264"
+    preset: "ultrafast"
+    tune: "fastdecode"
+    resolution: "960x540"
+    quality: 26
+    audio: "copy"
+    container: "mov"
+    hwaccel: "none"
+    profile: "main"
+    level: "4.0"
+    gop: 30
+    bframes: 2
+    pix_fmt: "yuv420p"
+
+  # ============================================================================
+  # PROFIL STANDARD 720p
+  # ============================================================================
+  # Usage: Proxies de qualité correcte pour review/montage
+  # Compromis: Qualité acceptable, temps d'encodage modéré
+  standard_720p:
+    name: "Standard 720p"
+    description: "720p qualité correcte - Pour review et montage"
+    codec: "libx264"
+    preset: "fast"
+    tune: "fastdecode"
+    resolution: "1280x720"
+    quality: 23
+    audio: "copy"
+    container: "mov"
+    hwaccel: "none"
+    profile: "main"
+    level: "4.0"
+    gop: 24
+    bframes: 2
+    pix_fmt: "yuv420p"
+
+  # ============================================================================
+  # PROFIL HAUTE QUALITÉ (CPU)
+  # ============================================================================
+  # Usage: Proxies haute qualité quand le temps n'est pas critique
+  # Avantage: Meilleure qualité visuelle
+  # Inconvénient: Encodage lent (~8-10x temps réel estimé)
+  high_quality:
+    name: "Haute Qualité"
+    description: "720p haute qualité - Encodage lent mais belle image"
+    codec: "libx264"
+    preset: "medium"
+    tune: "film"
+    resolution: "1280x720"
+    quality: 20
+    audio: "copy"
+    container: "mov"
+    hwaccel: "none"
+    profile: "high"
+    level: "4.1"
+    gop: 24
+    bframes: 3
+    pix_fmt: "yuv420p"
+
+  # ============================================================================
+  # PROFIL PRODUCTION ORICO QSV (Intel Quick Sync Video)
+  # ============================================================================
+  # Usage: Serveur de production Orico CF56 Pro avec Intel Iris Xe
+  # ATTENTION: Ne fonctionne PAS sur Synology (pas de GPU Intel)
+  # Si sélectionné sur hardware incompatible → erreur remontée à l'utilisateur
+  production_qsv:
+    name: "Production Orico (QSV)"
+    description: "720p HEVC QSV - Requiert Intel GPU avec Quick Sync"
+    codec: "hevc_qsv"
+    preset: "veryfast"
+    resolution: "1280x720"
+    quality: 25
+    audio: "copy"
+    container: "mov"
+    hwaccel: "qsv"
+    # Paramètres spécifiques QSV
+    profile: "main10"
+    low_power: true
+    look_ahead: 0
+    gop: 24
+    # Préservation colorimétrie S-Log3/S-Gamut3
+    preserve_color: true
+    color_primaries: "bt2020"
+    colorspace: "bt2020nc"
+    tag: "hvc1"
+
+  # ============================================================================
+  # PROFIL H264 QSV (Alternative production)
+  # ============================================================================
+  # Usage: Alternative au HEVC si compatibilité requise
+  # Plus compatible que HEVC, légèrement moins efficace
+  production_h264_qsv:
+    name: "Production H264 (QSV)"
+    description: "720p H264 QSV - Alternative compatible"
+    codec: "h264_qsv"
+    preset: "veryfast"
+    resolution: "1280x720"
+    quality: 23
+    audio: "copy"
+    container: "mov"
+    hwaccel: "qsv"
+    profile: "main"
+    gop: 24
+    low_power: true
+
+# ============================================================================
+# CONFIGURATION GLOBALE
+# ============================================================================
+
+# Profil par défaut au démarrage
+default_profile: "ultrafast_test"
+
+# Liste des profils qui nécessitent du hardware spécifique
+# Ces profils afficheront un avertissement si sélectionnés sur hardware incompatible
+hardware_required:
+  qsv:
+    - "production_qsv"
+    - "production_h264_qsv"
+  cuda:
+    - "production_nvenc"  # Futur profil NVIDIA si besoin
+
+# Métadonnées
+metadata:
+  version: "1.0.0"
+  created: "2025-12-12"
+  author: "O-GMIT Team"
+  description: "Profils FFmpeg pour B2 Prep - Génération de proxies"

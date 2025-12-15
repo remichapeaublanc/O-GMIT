@@ -20,24 +20,29 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 # CHEMINS DE CONFIGURATION
 # =============================================================================
+# Stratégie de recherche (ordre de priorité) :
+#   1. /app/config/ - Chemin Docker standard (mount depuis docker-compose)
+#   2. CONFIG_DIR env - Permet surcharge pour tests ou environnements spéciaux
+#
+# NOTE: Les chemins NAS directs (/volume1/...) ont été supprimés pour permettre
+# la migration vers d'autres serveurs. La configuration doit passer par les
+# volumes Docker ou la variable d'environnement CONFIG_DIR.
+# Ref: AUDIT_B2_HARDCODED_2025-12-11.md - P0 CRITIQUE
+# =============================================================================
 
-# Chemins possibles pour le fichier de configuration partagé
 CONFIG_PATHS = [
-    "/app/config/settings.yaml",                           # Docker mount standard
-    "/volume1/O-GMIT_Server/shared/config/settings.yaml",  # Chemin NAS direct
-    os.environ.get("CONFIG_DIR", "") + "/settings.yaml",   # Variable d'environnement
+    "/app/config/settings.yaml",                                     # Docker mount standard
+    os.environ.get("CONFIG_DIR", "/app/config") + "/settings.yaml",  # Env avec fallback
 ]
 
 NETWORK_PATHS = [
-    "/app/config/network.yaml",
-    "/volume1/O-GMIT_Server/shared/config/network.yaml",
-    os.environ.get("CONFIG_DIR", "") + "/network.yaml",
+    "/app/config/network.yaml",                                      # Docker mount standard
+    os.environ.get("CONFIG_DIR", "/app/config") + "/network.yaml",   # Env avec fallback
 ]
 
 CONSTANTS_PATHS = [
-    "/app/config/constants.yaml",
-    "/volume1/O-GMIT_Server/shared/config/constants.yaml",
-    os.environ.get("CONFIG_DIR", "") + "/constants.yaml",
+    "/app/config/constants.yaml",                                    # Docker mount standard
+    os.environ.get("CONFIG_DIR", "/app/config") + "/constants.yaml", # Env avec fallback
 ]
 
 # =============================================================================

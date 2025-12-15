@@ -1,0 +1,805 @@
+"""
+O-GMIT B2 Prep - Tasks Database
+===============================
+Gestion des tâches importées depuis B1.
+
+Version: 1.0.0
+Date: 2025-12-13
+"""
+
+import sqlite3
+import logging
+from pathlib import Path
+from typing import Optional, List, Dict, Any
+from datetime import datetime
+
+from .models import (
+    Task, TaskStatus, TaskHistory,
+    task_from_row
+)
+
+logger = logging.getLogger(__name__)
+
+
+class PrepTasksDB:
+    """
+    Gestionnaire de la base prep_tasks.db.
+
+    Responsabilités:
+    - CRUD sur les tâches
+    - Gestion des statuts
+    - Historique des changements
+    """
+
+    def __init__(self, db_path: str):
+        """
+        Initialise la connexion à la base.
+
+        Args:
+            db_path: Chemin vers prep_tasks.db
+        """
+        self.db_path = Path(db_path)
+        self._ensure_schema()
+
+    def _get_conn(self) -> sqlite3.Connection:
+        """Retourne une connexion avec row_factory."""
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        return conn
+
+    def _ensure_schema(self):
+        """Crée les tables si elles n'existent pas."""
+        schema_path = Path(__file__).parent / "schema" / "prep_tasks.sql"
+        if not schema_path.exists():
+            raise FileNotFoundError(f"Schema not found: {schema_path}")
+
+        with open(schema_path, "r") as f:
+            schema_sql = f.read()
+
+        with self._get_conn() as conn:
+            conn.executescript(schema_sql)
+            conn.commit()
+
+        # Migration automatique des colonnes manquantes
+        self._migrate_schema()
+
+    def _migrate_schema(self):
+        """Ajoute les colonnes manquantes pour les mises à jour de schéma."""
+        # Liste des colonnes attendues dans la table tasks avec leur définition
+        expected_columns = {
+            "files_unknown": "INTEGER DEFAULT 0",
+            # Ajouter ici les futures colonnes si nécessaire
+        }
+
+        with self._get_conn() as conn:
+            # Récupérer les colonnes existantes
+            cursor = conn.execute("PRAGMA table_info(tasks)")
+            existing_columns = {row["name"] for row in cursor.fetchall()}
+
+            # Ajouter les colonnes manquantes
+            for col_name, col_def in expected_columns.items():
+                if col_name not in existing_columns:
+                    try:
+                        conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
+                        conn.commit()
+                        print(f"[Migration] Colonne '{col_name}' ajoutée à la table tasks")
+                    except Exception as e:
+                        print(f"[Migration] Erreur ajout colonne '{col_name}': {e}")
+
+    # =========================================================================
+    # CRUD TÂCHES
+    # =========================================================================
+
+    def create_task(
+        self,
+        b1_job_id: str,
+        b1_signature: str,
+        project_name: str,
+        shoot_date: str,
+        source_path: str,
+        operator_name: Optional[str] = None,
+        camera_name: Optional[str] = None,
+        card_label: Optional[str] = None,
+        b1_expected_files: int = 0,
+        b1_expected_size: int = 0,
+    ) -> int:
+        """
+        Crée une nouvelle tâche.
+
+        Returns:
+            ID de la tâche créée
+        """
+        with self._get_conn() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO tasks (
+                    b1_job_id, b1_signature, project_name, shoot_date,
+                    source_path, operator_name, camera_name, card_label,
+                    b1_expected_files, b1_expected_size, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY')
+                """,
+                (
+                    b1_job_id, b1_signature, project_name, shoot_date,
+                    source_path, operator_name, camera_name, card_label,
+                    b1_expected_files, b1_expected_size
+                )
+            )
+            task_id = cursor.lastrowid
+            conn.commit()
+
+            # Log dans l'historique
+            self._add_history(conn, task_id, None, "READY", "api", "Tâche importée depuis B1")
+            conn.commit()
+
+            logger.info(f"Task created: {task_id} ({b1_job_id})")
+            return task_id
+
+    def get_task(self, task_id: int) -> Optional[Task]:
+        """Récupère une tâche par son ID."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            return task_from_row(dict(row)) if row else None
+
+    def get_task_by_b1_job_id(self, b1_job_id: str) -> Optional[Task]:
+        """Récupère une tâche par son job_id B1."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE b1_job_id = ?", (b1_job_id,)
+            ).fetchone()
+            return task_from_row(dict(row)) if row else None
+
+    def get_all_tasks(self, include_archived: bool = False) -> List[Task]:
+        """Récupère toutes les tâches."""
+        with self._get_conn() as conn:
+            # TODO: ajouter support archived quand le champ existe
+            rows = conn.execute(
+                "SELECT * FROM tasks ORDER BY created_at DESC"
+            ).fetchall()
+            return [task_from_row(dict(row)) for row in rows]
+
+    def get_tasks_by_status(self, status: TaskStatus, limit: Optional[int] = None) -> List[Task]:
+        """
+        Récupère les tâches avec un statut donné.
+
+        Args:
+            status: Statut à filtrer
+            limit: Nombre maximum de résultats (optionnel)
+        """
+        with self._get_conn() as conn:
+            if limit:
+                rows = conn.execute(
+                    "SELECT * FROM tasks WHERE status = ? ORDER BY created_at ASC LIMIT ?",
+                    (status.value, limit)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM tasks WHERE status = ? ORDER BY created_at ASC",
+                    (status.value,)
+                ).fetchall()
+            return [task_from_row(dict(row)) for row in rows]
+
+    def count_tasks_by_status(self, status: TaskStatus) -> int:
+        """Compte les tâches avec un statut donné."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) as count FROM tasks WHERE status = ?",
+                (status.value,)
+            ).fetchone()
+            return row["count"] if row else 0
+
+    def task_exists_by_signature(self, b1_signature: str) -> bool:
+        """Vérifie si une tâche avec cette signature existe déjà."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM tasks WHERE b1_signature = ? LIMIT 1",
+                (b1_signature,)
+            ).fetchone()
+            return row is not None
+
+    def delete_task(self, task_id: int) -> bool:
+        """
+        Supprime une tâche et son historique.
+
+        Args:
+            task_id: ID de la tâche à supprimer
+
+        Returns:
+            True si supprimée, False si non trouvée
+        """
+        with self._get_conn() as conn:
+            # L'historique est supprimé automatiquement via ON DELETE CASCADE
+            cursor = conn.execute(
+                "DELETE FROM tasks WHERE id = ?",
+                (task_id,)
+            )
+            conn.commit()
+            deleted = cursor.rowcount > 0
+            if deleted:
+                logger.info(f"Task {task_id} deleted")
+            return deleted
+
+    # =========================================================================
+    # GESTION DES STATUTS
+    # =========================================================================
+
+    def update_status(
+        self,
+        task_id: int,
+        new_status: TaskStatus,
+        changed_by: str = "api",
+        message: Optional[str] = None
+    ) -> bool:
+        """
+        Met à jour le statut d'une tâche.
+
+        Args:
+            task_id: ID de la tâche
+            new_status: Nouveau statut
+            changed_by: Qui effectue le changement ('user', 'worker_1', etc.)
+            message: Message optionnel pour l'historique
+
+        Returns:
+            True si mise à jour réussie
+        """
+        with self._get_conn() as conn:
+            # Récupérer l'ancien statut
+            row = conn.execute(
+                "SELECT status FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+
+            if not row:
+                logger.warning(f"Task not found: {task_id}")
+                return False
+
+            old_status = row["status"]
+
+            # Mettre à jour
+            conn.execute(
+                "UPDATE tasks SET status = ? WHERE id = ?",
+                (new_status.value, task_id)
+            )
+
+            # Historique
+            self._add_history(conn, task_id, old_status, new_status.value, changed_by, message)
+            conn.commit()
+
+            logger.info(f"Task {task_id}: {old_status} -> {new_status.value}")
+            return True
+
+    def pause_task(self, task_id: int, changed_by: str = "user") -> bool:
+        """Met une tâche en pause (sauvegarde le statut actuel)."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT status FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+
+            if not row:
+                return False
+
+            current_status = row["status"]
+
+            # Ne pas pauser si déjà en pause ou terminée
+            if current_status in ("PAUSED", "DONE", "DONE_WITH_ERRORS", "ERROR"):
+                logger.warning(f"Cannot pause task {task_id} in status {current_status}")
+                return False
+
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'PAUSED', status_before_pause = ?
+                WHERE id = ?
+                """,
+                (current_status, task_id)
+            )
+
+            self._add_history(conn, task_id, current_status, "PAUSED", changed_by, "Mise en pause")
+            conn.commit()
+
+            logger.info(f"Task {task_id} paused (was {current_status})")
+            return True
+
+    def resume_task(self, task_id: int, changed_by: str = "user") -> bool:
+        """Reprend une tâche en pause."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, status_before_pause FROM tasks WHERE id = ?",
+                (task_id,)
+            ).fetchone()
+
+            if not row or row["status"] != "PAUSED":
+                return False
+
+            resume_status = row["status_before_pause"] or "READY"
+
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = ?, status_before_pause = NULL
+                WHERE id = ?
+                """,
+                (resume_status, task_id)
+            )
+
+            self._add_history(conn, task_id, "PAUSED", resume_status, changed_by, "Reprise")
+            conn.commit()
+
+            logger.info(f"Task {task_id} resumed to {resume_status}")
+            return True
+
+    # =========================================================================
+    # GESTION SCAN
+    # =========================================================================
+
+    def start_scan(self, task_id: int) -> bool:
+        """Démarre le scan d'une tâche."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT status FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+
+            if not row or row["status"] != "READY":
+                logger.warning(f"Cannot start scan for task {task_id} (status: {row['status'] if row else 'not found'})")
+                return False
+
+            now = datetime.utcnow().isoformat()
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'SCANNING', scan_started_at = ?
+                WHERE id = ?
+                """,
+                (now, task_id)
+            )
+
+            self._add_history(conn, task_id, "READY", "SCANNING", "api", "Scan démarré")
+            conn.commit()
+            return True
+
+    def complete_scan(
+        self,
+        task_id: int,
+        files_total: int,
+        files_video_master: int,
+        files_video_proxy: int = 0,
+        files_audio: int = 0,
+        files_photo: int = 0,
+        files_symbiote: int = 0,
+        files_system: int = 0,
+        files_unknown: int = 0,
+        error: Optional[str] = None
+    ) -> bool:
+        """Termine le scan d'une tâche avec les compteurs."""
+        with self._get_conn() as conn:
+            now = datetime.utcnow().isoformat()
+
+            new_status = "ERROR" if error else "SCANNED"
+
+            conn.execute(
+                """
+                UPDATE tasks SET
+                    status = ?,
+                    scan_completed_at = ?,
+                    scan_error = ?,
+                    files_total = ?,
+                    files_video_master = ?,
+                    files_video_proxy = ?,
+                    files_audio = ?,
+                    files_photo = ?,
+                    files_symbiote = ?,
+                    files_system = ?,
+                    files_unknown = ?,
+                    proxies_total = ?
+                WHERE id = ?
+                """,
+                (
+                    new_status, now, error,
+                    files_total, files_video_master, files_video_proxy,
+                    files_audio, files_photo, files_symbiote, files_system,
+                    files_unknown,
+                    files_video_master,  # proxies_total = nombre de vidéos master
+                    task_id
+                )
+            )
+
+            msg = f"Scan terminé: {files_total} fichiers, {files_video_master} vidéos"
+            if error:
+                msg = f"Erreur scan: {error}"
+
+            self._add_history(conn, task_id, "SCANNING", new_status, "worker_meta", msg)
+            conn.commit()
+            return True
+
+    # =========================================================================
+    # GESTION PROXY
+    # =========================================================================
+
+    def queue_for_proxy(self, task_id: int) -> bool:
+        """Met une tâche en queue pour génération proxy."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, files_video_master FROM tasks WHERE id = ?",
+                (task_id,)
+            ).fetchone()
+
+            if not row or row["status"] != "SCANNED":
+                logger.warning(f"Cannot queue task {task_id} (status: {row['status'] if row else 'not found'})")
+                return False
+
+            if row["files_video_master"] == 0:
+                # Pas de vidéos à traiter, passer directement à DONE
+                conn.execute(
+                    "UPDATE tasks SET status = 'DONE' WHERE id = ?",
+                    (task_id,)
+                )
+                self._add_history(conn, task_id, "SCANNED", "DONE", "api", "Aucune vidéo à traiter")
+            else:
+                conn.execute(
+                    "UPDATE tasks SET status = 'QUEUED' WHERE id = ?",
+                    (task_id,)
+                )
+                self._add_history(conn, task_id, "SCANNED", "QUEUED", "api", "En queue proxy")
+
+            conn.commit()
+            return True
+
+    def assign_to_worker(self, task_id: int, worker_id: int) -> bool:
+        """Assigne une tâche à un worker."""
+        with self._get_conn() as conn:
+            now = datetime.utcnow().isoformat()
+
+            result = conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'PROXYING', assigned_worker_id = ?, assigned_at = ?,
+                    proxy_started_at = COALESCE(proxy_started_at, ?)
+                WHERE id = ? AND status = 'QUEUED'
+                """,
+                (worker_id, now, now, task_id)
+            )
+
+            if result.rowcount == 0:
+                return False
+
+            self._add_history(conn, task_id, "QUEUED", "PROXYING", f"worker_{worker_id}", "Assignée au worker")
+            conn.commit()
+
+            logger.info(f"Task {task_id} assigned to worker {worker_id}")
+            return True
+
+    def release_from_worker(self, task_id: int, worker_id: int) -> bool:
+        """Libère une tâche d'un worker (retour en queue)."""
+        with self._get_conn() as conn:
+            result = conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'QUEUED', assigned_worker_id = NULL
+                WHERE id = ? AND assigned_worker_id = ?
+                """,
+                (task_id, worker_id)
+            )
+
+            if result.rowcount > 0:
+                self._add_history(conn, task_id, "PROXYING", "QUEUED", f"worker_{worker_id}", "Libérée du worker")
+                conn.commit()
+                return True
+            return False
+
+    def clear_assignment(self, task_id: int) -> bool:
+        """
+        Nettoie l'assignation worker d'une tâche.
+
+        Utilisé quand une tâche passe en ERROR ou est re-mise en queue après erreur.
+        Cela permet au claim_next_task de retrouver cette tâche.
+
+        Returns:
+            True si mise à jour réussie
+        """
+        with self._get_conn() as conn:
+            result = conn.execute(
+                "UPDATE tasks SET assigned_worker_id = NULL, assigned_at = NULL WHERE id = ?",
+                (task_id,)
+            )
+            conn.commit()
+            return result.rowcount > 0
+
+    def update_proxy_progress(
+        self,
+        task_id: int,
+        proxies_completed: int,
+        proxies_failed: int = 0,
+        proxies_skipped: int = 0
+    ):
+        """Met à jour la progression des proxies."""
+        with self._get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE tasks SET
+                    proxies_completed = ?,
+                    proxies_failed = ?,
+                    proxies_skipped = ?
+                WHERE id = ?
+                """,
+                (proxies_completed, proxies_failed, proxies_skipped, task_id)
+            )
+            conn.commit()
+
+    def complete_proxy(self, task_id: int, error: Optional[str] = None) -> bool:
+        """Termine la génération proxy d'une tâche."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT proxies_total, proxies_completed, proxies_failed FROM tasks WHERE id = ?",
+                (task_id,)
+            ).fetchone()
+
+            if not row:
+                return False
+
+            now = datetime.utcnow().isoformat()
+
+            # Déterminer le statut final
+            if error:
+                new_status = "ERROR"
+            elif row["proxies_failed"] > 0:
+                new_status = "DONE_WITH_ERRORS"
+            else:
+                new_status = "DONE"
+
+            conn.execute(
+                """
+                UPDATE tasks SET
+                    status = ?,
+                    proxy_completed_at = ?,
+                    proxy_error = ?,
+                    assigned_worker_id = NULL
+                WHERE id = ?
+                """,
+                (new_status, now, error, task_id)
+            )
+
+            msg = f"Proxy terminé: {row['proxies_completed']}/{row['proxies_total']}"
+            if error:
+                msg = f"Erreur proxy: {error}"
+
+            self._add_history(conn, task_id, "PROXYING", new_status, "api", msg)
+            conn.commit()
+
+            logger.info(f"Task {task_id} proxy completed: {new_status}")
+            return True
+
+    # =========================================================================
+    # CLAIM ATOMIQUE
+    # =========================================================================
+
+    def claim_next_task(self, worker_id: int) -> Optional[Task]:
+        """
+        Réclame atomiquement la prochaine tâche disponible pour un worker.
+
+        Cette méthode est ATOMIQUE: elle trouve ET assigne en une seule transaction.
+
+        Returns:
+            La tâche assignée, ou None si aucune disponible
+        """
+        with self._get_conn() as conn:
+            # Transaction avec IMMEDIATE pour éviter les race conditions
+            conn.execute("BEGIN IMMEDIATE")
+
+            try:
+                # Trouver la prochaine tâche QUEUED (plus ancienne d'abord)
+                row = conn.execute(
+                    """
+                    SELECT id FROM tasks
+                    WHERE status = 'QUEUED' AND assigned_worker_id IS NULL
+                    ORDER BY created_at ASC
+                    LIMIT 1
+                    """
+                ).fetchone()
+
+                if not row:
+                    conn.rollback()
+                    return None
+
+                task_id = row["id"]
+                now = datetime.utcnow().isoformat()
+
+                # Assigner au worker
+                conn.execute(
+                    """
+                    UPDATE tasks SET
+                        status = 'PROXYING',
+                        assigned_worker_id = ?,
+                        assigned_at = ?,
+                        proxy_started_at = COALESCE(proxy_started_at, ?)
+                    WHERE id = ?
+                    """,
+                    (worker_id, now, now, task_id)
+                )
+
+                # Historique
+                self._add_history(conn, task_id, "QUEUED", "PROXYING", f"worker_{worker_id}", "Claim atomique")
+
+                conn.commit()
+
+                # Récupérer la tâche complète
+                return self.get_task(task_id)
+
+            except Exception as e:
+                conn.rollback()
+                logger.error(f"Claim failed for worker {worker_id}: {e}")
+                raise
+
+    # =========================================================================
+    # HISTORIQUE
+    # =========================================================================
+
+    def _add_history(
+        self,
+        conn: sqlite3.Connection,
+        task_id: int,
+        old_status: Optional[str],
+        new_status: str,
+        changed_by: str,
+        message: Optional[str] = None
+    ):
+        """Ajoute une entrée dans l'historique (dans une transaction existante)."""
+        conn.execute(
+            """
+            INSERT INTO task_history (task_id, old_status, new_status, changed_by, message)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (task_id, old_status, new_status, changed_by, message)
+        )
+
+    def get_task_history(self, task_id: int) -> List[TaskHistory]:
+        """Récupère l'historique d'une tâche."""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM task_history
+                WHERE task_id = ?
+                ORDER BY created_at DESC
+                """,
+                (task_id,)
+            ).fetchall()
+
+            return [
+                TaskHistory(
+                    id=row["id"],
+                    task_id=row["task_id"],
+                    old_status=row["old_status"],
+                    new_status=row["new_status"],
+                    changed_by=row["changed_by"],
+                    message=row["message"],
+                    created_at=row["created_at"]
+                )
+                for row in rows
+            ]
+
+    # =========================================================================
+    # STATISTIQUES
+    # =========================================================================
+
+    def get_stats(self) -> Dict[str, Any]:
+        """Retourne les statistiques des tâches."""
+        with self._get_conn() as conn:
+            # Comptage par statut
+            rows = conn.execute(
+                """
+                SELECT status, COUNT(*) as count
+                FROM tasks
+                GROUP BY status
+                """
+            ).fetchall()
+
+            by_status = {row["status"]: row["count"] for row in rows}
+
+            # Totaux
+            totals = conn.execute(
+                """
+                SELECT
+                    COUNT(*) as total,
+                    SUM(files_total) as files_total,
+                    SUM(files_video_master) as videos_total,
+                    SUM(proxies_completed) as proxies_completed,
+                    SUM(proxies_failed) as proxies_failed
+                FROM tasks
+                """
+            ).fetchone()
+
+            # Stats par catégorie (pour sidebar)
+            # Pending = READY, SYNCED, SCANNED (prêtes mais pas en cours)
+            pending_stats = conn.execute(
+                """
+                SELECT
+                    COUNT(*) as tasks,
+                    COALESCE(SUM(files_total), 0) as files,
+                    COALESCE(SUM(files_video_master), 0) as rushes,
+                    COALESCE(SUM(proxies_completed), 0) as proxies
+                FROM tasks
+                WHERE status IN ('READY', 'SYNCED', 'SCANNED')
+                """
+            ).fetchone()
+
+            # Running = SCANNING, QUEUED, PROXYING
+            running_stats = conn.execute(
+                """
+                SELECT
+                    COUNT(*) as tasks,
+                    COALESCE(SUM(files_total), 0) as files,
+                    COALESCE(SUM(files_video_master), 0) as rushes,
+                    COALESCE(SUM(proxies_completed), 0) as proxies
+                FROM tasks
+                WHERE status IN ('SCANNING', 'QUEUED', 'PROXYING')
+                """
+            ).fetchone()
+
+            # Completed = DONE (sans erreurs)
+            completed_stats = conn.execute(
+                """
+                SELECT
+                    COUNT(*) as tasks,
+                    COALESCE(SUM(files_total), 0) as files,
+                    COALESCE(SUM(files_video_master), 0) as rushes,
+                    COALESCE(SUM(proxies_completed), 0) as proxies
+                FROM tasks
+                WHERE status = 'DONE'
+                """
+            ).fetchone()
+
+            return {
+                "by_status": by_status,
+                "total_tasks": totals["total"] or 0,
+                "total_files": totals["files_total"] or 0,
+                "total_videos": totals["videos_total"] or 0,
+                "proxies_completed": totals["proxies_completed"] or 0,
+                "proxies_failed": totals["proxies_failed"] or 0,
+                # Stats par catégorie
+                "by_category": {
+                    "pending": {
+                        "tasks": pending_stats["tasks"] or 0,
+                        "files": pending_stats["files"] or 0,
+                        "rushes": pending_stats["rushes"] or 0,
+                        "proxies": pending_stats["proxies"] or 0,
+                    },
+                    "running": {
+                        "tasks": running_stats["tasks"] or 0,
+                        "files": running_stats["files"] or 0,
+                        "rushes": running_stats["rushes"] or 0,
+                        "proxies": running_stats["proxies"] or 0,
+                    },
+                    "completed": {
+                        "tasks": completed_stats["tasks"] or 0,
+                        "files": completed_stats["files"] or 0,
+                        "rushes": completed_stats["rushes"] or 0,
+                        "proxies": completed_stats["proxies"] or 0,
+                    },
+                },
+            }
+
+    def get_files_awaiting_proxy(self) -> int:
+        """
+        Calcule le nombre de fichiers en attente de proxy.
+
+        = Sum(files_video_master) des tâches éligibles au proxy
+          - Sum(proxies_completed) de ces mêmes tâches
+
+        Tâches éligibles: SCANNED, QUEUED, PROXYING
+        """
+        with self._get_conn() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(files_video_master), 0) as total_masters,
+                    COALESCE(SUM(proxies_completed), 0) as completed
+                FROM tasks
+                WHERE status IN ('SCANNED', 'QUEUED', 'PROXYING')
+                """
+            ).fetchone()
+
+            total_masters = row["total_masters"] or 0
+            completed = row["completed"] or 0
+
+            return max(0, total_masters - completed)

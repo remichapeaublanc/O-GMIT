@@ -73,9 +73,11 @@ prep:
     quality: 25
     container: "mov"
     suffix: "_Proxy"
+    timeout: 600             # Timeout par fichier (secondes) - 10 minutes
 
-  # Priorité par défaut nouvelles tâches (0=URGENT, 1=FIFO, 2=BATCH, 3=ON_DEMAND)
-  default_priority: 1
+  # Priorité par défaut nouvelles tâches
+  # 0=URGENT, 1=HIGH, 2=NORMAL, 3=LOW, 4=BATCH
+  default_priority: 2
 
   # Batch nocturne (optionnel)
   batch_schedule:
@@ -87,3 +89,14 @@ prep:
   backup_api:
     url: "http://ogmit-backup-api:9001"
     timeout_seconds: 10
+
+  # Règles de priorité automatique (mode auto futur)
+  priority_rules:
+    high:
+      operators: []          # Cadreurs prioritaires
+      cameras: []            # Caméras prioritaires
+      sources: []            # Sources: "macos", "web"
+    low:
+      operators: []
+      cameras: []
+      sources: []

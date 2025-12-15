@@ -1,5 +1,5 @@
-// Cartes de statistiques
-import { Clock, Loader2, CheckCircle, AlertCircle } from 'lucide-react';
+// Compteurs statistiques - Ligne compacte horizontale (affichage seul)
+import { LayoutList, Clock, Loader2, Pause, CheckCircle, AlertCircle } from 'lucide-react';
 import type { PrepStats } from '../types/api';
 
 interface StatsCardsProps {
@@ -7,71 +7,93 @@ interface StatsCardsProps {
 }
 
 export function StatsCards({ stats }: StatsCardsProps) {
-  // Calcul des stats
-  const pending = (stats?.task_stats?.PENDING || 0) +
-                  (stats?.task_stats?.SYNCED || 0) +
-                  (stats?.task_stats?.SCANNED || 0) +
-                  (stats?.task_stats?.EXTRACTED || 0);
+  // Calcul des stats avec les bons statuts API
+  const taskStats = stats?.task_stats || {};
 
-  const running = (stats?.task_stats?.SCANNING || 0) +
-                  (stats?.task_stats?.EXTRACTING || 0) +
-                  (stats?.task_stats?.PROXYING || 0);
+  const total = Object.values(taskStats).reduce((sum, val) => sum + (val || 0), 0);
 
-  const completed = (stats?.task_stats?.COMPLETED || 0) +
-                    (stats?.task_stats?.COMPLETED_WITH_ERRORS || 0);
+  const pending = (taskStats.READY || 0) +
+                  (taskStats.SYNCED || 0) +
+                  (taskStats.SCANNED || 0) +
+                  (taskStats.QUEUED || 0);
 
-  const errors = stats?.task_stats?.ERROR || 0;
+  const running = (taskStats.SCANNING || 0) +
+                  (taskStats.PROXYING || 0);
 
-  const cards = [
+  const paused = (taskStats.PAUSED || 0) +
+                 (taskStats.PAUSED_MID_TRANSCODE || 0);
+
+  // DONE uniquement pour "Terminées"
+  const completed = taskStats.DONE || 0;
+
+  // ERROR + DONE_WITH_ERRORS pour "Erreurs"
+  const errors = (taskStats.ERROR || 0) +
+                 (taskStats.DONE_WITH_ERRORS || 0);
+
+  const counters: {
+    label: string;
+    value: number;
+    icon: React.ElementType;
+    color: string;
+    spin?: boolean;
+  }[] = [
+    {
+      label: 'Total',
+      value: total,
+      icon: LayoutList,
+      color: 'text-ogmit-text-muted',
+    },
     {
       label: 'En attente',
       value: pending,
       icon: Clock,
-      color: 'text-gray-400',
-      bgColor: 'bg-gray-500/10',
+      color: 'text-cyan-400',
     },
     {
       label: 'En cours',
       value: running,
       icon: Loader2,
       color: 'text-blue-400',
-      bgColor: 'bg-blue-500/10',
       spin: true,
+    },
+    {
+      label: 'En pause',
+      value: paused,
+      icon: Pause,
+      color: 'text-yellow-400',
     },
     {
       label: 'Terminées',
       value: completed,
       icon: CheckCircle,
       color: 'text-emerald-400',
-      bgColor: 'bg-emerald-500/10',
     },
     {
       label: 'Erreurs',
       value: errors,
       icon: AlertCircle,
       color: 'text-red-400',
-      bgColor: 'bg-red-500/10',
     },
   ];
 
   return (
-    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-      {cards.map((card) => (
-        <div
-          key={card.label}
-          className="bg-ogmit-card border border-ogmit-border rounded-lg p-4"
-        >
-          <div className="flex items-center gap-2 mb-2">
-            <div className={`p-1.5 rounded ${card.bgColor}`}>
-              <card.icon
-                className={`w-4 h-4 ${card.color} ${card.spin ? 'animate-spin' : ''}`}
-              />
-            </div>
-            <span className="text-sm text-ogmit-text-muted">{card.label}</span>
+    <div className="flex flex-wrap items-center gap-2 p-2 bg-ogmit-card border border-ogmit-border rounded-lg">
+      {counters.map((counter) => {
+        const Icon = counter.icon;
+
+        return (
+          <div
+            key={counter.label}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md ${counter.color}`}
+          >
+            <Icon
+              className={`w-4 h-4 ${counter.spin && counter.value > 0 ? 'animate-spin' : ''}`}
+            />
+            <span className="font-semibold">{counter.value}</span>
+            <span className="text-sm opacity-80">{counter.label}</span>
           </div>
-          <span className={`text-2xl font-bold ${card.color}`}>{card.value}</span>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

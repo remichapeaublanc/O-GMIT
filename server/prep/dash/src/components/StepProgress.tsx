@@ -1,22 +1,28 @@
-// Barre de progression des 3 étapes du workflow (Sync → Scan → Proxy)
+// Barre de progression des étapes du workflow (Sync → Scan → Proxy)
 import { Check, Loader2, Circle } from 'lucide-react';
 import { TaskStatus, STEPS, getStepLabel, isStepCompleted, isStepRunning, Step } from '../types/api';
 
 interface StepProgressProps {
   status: TaskStatus;
   compact?: boolean;
+  hideSync?: boolean;  // Cache l'étape sync (implicite si tâche affichée)
+  hideConnectors?: boolean;  // Cache les barres de connexion entre les pastilles
 }
 
-export function StepProgress({ status, compact = false }: StepProgressProps) {
+export function StepProgress({ status, compact = false, hideSync = false, hideConnectors = false }: StepProgressProps) {
+  // Filtrer les étapes si hideSync est activé
+  const displaySteps = hideSync ? STEPS.filter(s => s !== 'sync') : STEPS;
+
   return (
     <div className={`flex items-center ${compact ? 'gap-1' : 'gap-2'}`}>
-      {STEPS.map((step, index) => (
+      {displaySteps.map((step, index) => (
         <StepItem
           key={step}
           step={step}
           status={status}
-          isLast={index === STEPS.length - 1}
+          isLast={index === displaySteps.length - 1}
           compact={compact}
+          hideConnector={hideConnectors}
         />
       ))}
     </div>
@@ -28,9 +34,10 @@ interface StepItemProps {
   status: TaskStatus;
   isLast: boolean;
   compact: boolean;
+  hideConnector?: boolean;
 }
 
-function StepItem({ step, status, isLast, compact }: StepItemProps) {
+function StepItem({ step, status, isLast, compact, hideConnector = false }: StepItemProps) {
   const completed = isStepCompleted(status, step);
   const running = isStepRunning(status, step);
 
@@ -71,7 +78,7 @@ function StepItem({ step, status, isLast, compact }: StepItemProps) {
       </div>
 
       {/* Connector line */}
-      {!isLast && (
+      {!isLast && !hideConnector && (
         <div className={`${compact ? 'w-4' : 'w-8'} h-0.5 ${lineClass} -mt-3`} />
       )}
     </>

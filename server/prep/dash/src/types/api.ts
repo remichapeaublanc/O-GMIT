@@ -15,16 +15,19 @@ export type TaskStatus =
   // États d'attente (workflow manuel)
   | 'PENDING'           // Tâche créée, aucune étape lancée
   | 'SYNCED'            // Sync B1 OK, prête pour Scan
+  | 'READY'             // Prête (alias SYNCED)
   | 'SCANNED'           // Scan + Metadata terminés, prête pour Proxy
   | 'EXTRACTED'         // [LEGACY] Alias de SCANNED (rétrocompatibilité)
   | 'NEEDS_REVIEW'      // Scan terminé, certains fichiers nécessitent validation
   // États en cours
   | 'SCANNING'          // Scan + Classification + Metadata en cours
   | 'EXTRACTING'        // [LEGACY] Alias de SCANNING
+  | 'QUEUED'            // En queue pour proxy, worker va la prendre
   | 'PROXYING'          // Génération proxy en cours
   | 'PAUSED_MID_TRANSCODE'  // FFmpeg en pause (SIGSTOP), reprise possible
   // États finaux
   | 'COMPLETED'         // Toutes étapes terminées
+  | 'DONE'              // Alias COMPLETED (API v3)
   | 'COMPLETED_WITH_ERRORS'  // Terminé mais certains fichiers en erreur
   // États spéciaux
   | 'PAUSED'            // Mis en pause par l'utilisateur (queue)
@@ -79,10 +82,12 @@ export interface PrepTask {
   // Stats fichiers (après scan) - comptage détaillé
   total_files?: number;         // Nombre total après scan
   rush_count?: number;          // Vidéos master (nécessitant proxy)
+  video_proxy_count?: number;   // Vidéos déjà proxy (ignorées)
   audio_count?: number;         // Fichiers audio (WAV, MP3, etc.)
   photo_count?: number;         // Fichiers photo (JPG, DNG, etc.)
   symbiote_count?: number;      // Fichiers métadonnées (XML, SRT, etc.)
   parasite_count?: number;      // Fichiers système ignorés (.DS_Store, etc.)
+  unknown_count?: number;       // Fichiers non classifiés
   other_count?: number;         // Fichiers divers (proxy cam, unknown, etc.)
   total_size?: number;          // Taille totale en bytes
 
@@ -178,7 +183,8 @@ export interface SyncReport {
 
 // Statuts considérés comme "en cours"
 // Note: EXTRACTING est legacy (alias de SCANNING dans le nouveau workflow)
-const RUNNING_STATUSES: TaskStatus[] = ['SCANNING', 'EXTRACTING', 'PROXYING'];
+// QUEUED = en queue proxy, considéré comme "en cours" car traitement imminent
+const RUNNING_STATUSES: TaskStatus[] = ['SCANNING', 'EXTRACTING', 'QUEUED', 'PROXYING'];
 
 // Statuts où l'on peut lancer une étape (workflow 3 étapes)
 // Note: 'extract' est conservé pour rétrocompatibilité mais redirige vers 'scan'
@@ -192,13 +198,13 @@ export const isRunningStatus = (status: TaskStatus | string): boolean =>
   RUNNING_STATUSES.includes(status as TaskStatus);
 
 export const isErrorStatus = (status: TaskStatus | string): boolean =>
-  status === 'ERROR' || status === 'COMPLETED_WITH_ERRORS';
+  status === 'ERROR' || status === 'COMPLETED_WITH_ERRORS' || status === 'DONE_WITH_ERRORS';
 
 export const isCompletedStatus = (status: TaskStatus | string): boolean =>
-  status === 'COMPLETED' || status === 'COMPLETED_WITH_ERRORS';
+  status === 'COMPLETED' || status === 'DONE';
 
 export const isPendingStatus = (status: TaskStatus | string): boolean =>
-  ['PENDING', 'SYNCED', 'SCANNED', 'EXTRACTED', 'NEEDS_REVIEW'].includes(status);
+  ['PENDING', 'SYNCED', 'READY', 'SCANNED', 'EXTRACTED', 'NEEDS_REVIEW'].includes(status);
 
 export const isPausedStatus = (status: TaskStatus | string): boolean =>
   status === 'PAUSED';
@@ -215,13 +221,16 @@ export const canStartStep = (status: TaskStatus | string, step: 'scan' | 'extrac
 
 export const getStatusColor = (status: TaskStatus | string): string => {
   switch (status) {
-    case 'COMPLETED': return 'text-emerald-400';
-    case 'COMPLETED_WITH_ERRORS': return 'text-orange-400';
+    case 'COMPLETED':
+    case 'DONE': return 'text-emerald-400';
+    case 'COMPLETED_WITH_ERRORS':
+    case 'DONE_WITH_ERRORS': return 'text-orange-400';
     case 'SCANNING':
     case 'EXTRACTING':
     case 'PROXYING': return 'text-blue-400';
     case 'PAUSED_MID_TRANSCODE': return 'text-yellow-400';  // FFmpeg en pause
     case 'SYNCED':
+    case 'READY':
     case 'SCANNED':
     case 'EXTRACTED': return 'text-cyan-400';
     case 'PAUSED': return 'text-yellow-400';
@@ -233,13 +242,16 @@ export const getStatusColor = (status: TaskStatus | string): string => {
 
 export const getStatusBgColor = (status: TaskStatus | string): string => {
   switch (status) {
-    case 'COMPLETED': return 'bg-emerald-500/20 border-emerald-500/30';
-    case 'COMPLETED_WITH_ERRORS': return 'bg-orange-500/20 border-orange-500/30';
+    case 'COMPLETED':
+    case 'DONE': return 'bg-emerald-500/20 border-emerald-500/30';
+    case 'COMPLETED_WITH_ERRORS':
+    case 'DONE_WITH_ERRORS': return 'bg-orange-500/20 border-orange-500/30';
     case 'SCANNING':
     case 'EXTRACTING':
     case 'PROXYING': return 'bg-blue-500/20 border-blue-500/30';
     case 'PAUSED_MID_TRANSCODE': return 'bg-yellow-500/20 border-yellow-500/30';  // FFmpeg en pause
     case 'SYNCED':
+    case 'READY':
     case 'SCANNED':
     case 'EXTRACTED': return 'bg-cyan-500/20 border-cyan-500/30';
     case 'PAUSED': return 'bg-yellow-500/20 border-yellow-500/30';
@@ -252,7 +264,8 @@ export const getStatusBgColor = (status: TaskStatus | string): string => {
 export const getStatusLabel = (status: TaskStatus | string): string => {
   switch (status) {
     case 'PENDING': return 'En attente';
-    case 'SYNCED': return 'Synchronisé';
+    case 'SYNCED':
+    case 'READY': return 'Synchronisé';
     case 'SCANNED': return 'Scanné';  // Scan + Metadata terminés
     case 'EXTRACTED': return 'Scanné';  // [LEGACY] Alias de SCANNED
     case 'NEEDS_REVIEW': return 'À vérifier';  // Fichiers nécessitent validation
@@ -260,8 +273,10 @@ export const getStatusLabel = (status: TaskStatus | string): string => {
     case 'EXTRACTING': return 'Scan...';  // [LEGACY] Alias de SCANNING
     case 'PROXYING': return 'Proxies...';
     case 'PAUSED_MID_TRANSCODE': return 'Pause FFmpeg';  // FFmpeg en pause SIGSTOP
-    case 'COMPLETED': return 'Terminé';
-    case 'COMPLETED_WITH_ERRORS': return 'Terminé (erreurs)';
+    case 'COMPLETED':
+    case 'DONE': return 'Terminé';
+    case 'COMPLETED_WITH_ERRORS':
+    case 'DONE_WITH_ERRORS': return 'Terminé (erreurs)';
     case 'PAUSED': return 'En pause';
     case 'ERROR': return 'Erreur';
     default: return status;
@@ -372,7 +387,8 @@ export const getStepLabel = (step: Step): string => {
 export const getStepFromStatus = (status: TaskStatus): Step | null => {
   switch (status) {
     case 'PENDING': return null;
-    case 'SYNCED': return 'sync';
+    case 'SYNCED':
+    case 'READY': return 'sync';
     case 'SCANNING': return 'scan';
     case 'EXTRACTING': return 'scan';  // [LEGACY] = SCANNING
     case 'SCANNED': return 'scan';
@@ -393,14 +409,17 @@ export const isStepCompleted = (status: TaskStatus, step: Step): boolean => {
   const statusOrder: Record<TaskStatus, number> = {
     PENDING: 0,
     SYNCED: 1,            // sync terminé
+    READY: 1,             // alias SYNCED
     SCANNING: 1.5,
     EXTRACTING: 1.5,      // [LEGACY] = SCANNING
     SCANNED: 2,           // scan + metadata terminés
     EXTRACTED: 2,         // [LEGACY] = SCANNED
     NEEDS_REVIEW: 2,      // scan terminé mais review nécessaire
+    QUEUED: 2.25,         // en queue proxy
     PROXYING: 2.5,
     PAUSED_MID_TRANSCODE: 2.5,  // FFmpeg en pause pendant proxy
     COMPLETED: 3,         // proxy terminé
+    DONE: 3,              // alias COMPLETED
     COMPLETED_WITH_ERRORS: 3,
     PAUSED: 0,            // On ne sait pas où on en est
     ERROR: 0,
@@ -421,10 +440,136 @@ export const getNextStep = (status: TaskStatus): Step | null => {
   // Workflow 3 étapes: sync → scan → proxy
   switch (status) {
     case 'PENDING':
-    case 'SYNCED': return 'scan';
+    case 'SYNCED':
+    case 'READY': return 'scan';
     case 'SCANNED':
     case 'EXTRACTED':       // [LEGACY] = SCANNED
     case 'NEEDS_REVIEW': return 'proxy';
     default: return null;
   }
+};
+
+// =============================================================================
+// ENCODING PROGRESS - Progression FFmpeg en temps réel
+// =============================================================================
+
+/**
+ * Données de progression d'encodage FFmpeg pour un fichier.
+ * Envoyées par le worker via heartbeat toutes les ~10 secondes.
+ */
+export interface EncodingProgress {
+  task_id: string | null;           // ID de la tâche
+  rush_id: string | null;           // ID du rush en cours
+  current_file: string | null;      // Nom du fichier en cours
+  progress_percent: number;         // Pourcentage (0-100)
+  progress_eta_seconds: number;     // ETA en secondes
+  encoding_speed: number;           // Vitesse (1.0 = temps réel, 2.0 = 2x)
+  source_duration_ms: number;       // Durée du fichier source
+  timestamp: string;                // Timestamp de la mise à jour
+  age_seconds: number;              // Âge des données en secondes
+}
+
+/**
+ * État du worker proxy avec progression d'encodage.
+ */
+export interface WorkerStatus {
+  running: boolean;
+  last_heartbeat: string | null;
+  seconds_since_heartbeat: number;
+  current_file: string | null;
+  stop_requested: boolean;
+  encoding_progress: EncodingProgress | null;
+  message: string;
+}
+
+/**
+ * Progression globale d'une tâche (tous les fichiers).
+ */
+export interface TaskProgress {
+  task_id: string;
+  // Compteurs
+  total_files: number;              // Nombre total de fichiers à encoder
+  completed_files: number;          // Fichiers terminés
+  current_file_index: number;       // Index du fichier en cours (1-based)
+  // Progression fichier en cours
+  current_file: EncodingProgress | null;
+  // Progression globale calculée
+  global_percent: number;           // Pourcentage global (0-100)
+  global_eta_seconds: number;       // ETA global estimé
+}
+
+// =============================================================================
+// HELPERS - ENCODING PROGRESS FORMAT
+// =============================================================================
+
+/**
+ * Formate l'ETA en format lisible (ex: "2:34" ou "1:23:45")
+ */
+export const formatETA = (seconds?: number | null): string => {
+  if (seconds === undefined || seconds === null || seconds <= 0) return '-';
+
+  const secs = Math.floor(seconds);
+  const mins = Math.floor(secs / 60);
+  const hours = Math.floor(mins / 60);
+
+  if (hours > 0) {
+    return `${hours}:${String(mins % 60).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs % 60).padStart(2, '0')}`;
+};
+
+/**
+ * Formate la vitesse d'encodage (ex: "2.3x")
+ */
+export const formatSpeed = (speed?: number | null): string => {
+  if (speed === undefined || speed === null || speed <= 0) return '-';
+  return `${speed.toFixed(1)}x`;
+};
+
+/**
+ * Calcule la progression globale d'une tâche.
+ *
+ * @param completedFiles Nombre de fichiers terminés
+ * @param totalFiles Nombre total de fichiers
+ * @param currentFilePercent Pourcentage du fichier en cours (0-100)
+ * @returns Pourcentage global (0-100)
+ */
+export const calculateGlobalProgress = (
+  completedFiles: number,
+  totalFiles: number,
+  currentFilePercent: number = 0
+): number => {
+  if (totalFiles <= 0) return 0;
+
+  // Progression = (fichiers terminés + progression fichier en cours) / total
+  const progress = ((completedFiles + (currentFilePercent / 100)) / totalFiles) * 100;
+  return Math.min(100, Math.max(0, progress));
+};
+
+/**
+ * Estime l'ETA global basé sur la vitesse moyenne.
+ *
+ * @param completedFiles Nombre de fichiers terminés
+ * @param totalFiles Nombre total de fichiers
+ * @param avgDurationMs Durée moyenne des fichiers (ms)
+ * @param currentSpeed Vitesse d'encodage actuelle
+ * @param currentFileEta ETA du fichier en cours (secondes)
+ * @returns ETA global estimé en secondes
+ */
+export const estimateGlobalETA = (
+  completedFiles: number,
+  totalFiles: number,
+  avgDurationMs: number,
+  currentSpeed: number,
+  currentFileEta: number = 0
+): number => {
+  if (totalFiles <= 0 || currentSpeed <= 0) return 0;
+
+  const remainingFiles = totalFiles - completedFiles - 1; // -1 pour le fichier en cours
+
+  // Temps estimé pour les fichiers restants (en secondes)
+  const avgEncodingTime = (avgDurationMs / 1000) / currentSpeed;
+  const remainingTime = remainingFiles * avgEncodingTime;
+
+  return currentFileEta + remainingTime;
 };

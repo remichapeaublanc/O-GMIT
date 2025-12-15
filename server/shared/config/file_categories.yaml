@@ -1,0 +1,338 @@
+# =============================================================================
+# O-GMIT - CATÉGORISATION DES FICHIERS MÉDIA
+# =============================================================================
+# Version: 1.0.0
+# Date: 2025-12-10
+# Source: SPECS_FILTRAGE_EXHAUSTIF_MULTICAM.md
+#
+# Ce fichier centralise toutes les règles de classification des fichiers
+# pour la Brique 2 (Prep). Il est lu au démarrage et peut être modifié
+# sans redéploiement du code.
+#
+# CATÉGORIES:
+#   VIDEO    - Fichiers vidéo (candidats pour proxy)
+#   AUDIO    - Fichiers audio (master audio)
+#   PHOTO    - Fichiers image (photos, séquences)
+#   SYMBIOTE - Métadonnées liées aux rushes (XML, SRT, etc.)
+#   PROXY    - Proxies caméra connus (à ignorer)
+#   SYSTEM   - Fichiers système (à ignorer)
+#
+# ATTENTION: Après modification, redémarrer le container prep-api.
+# =============================================================================
+
+version: "1.0.0"
+
+# -----------------------------------------------------------------------------
+# EXTENSIONS PAR CATÉGORIE
+# -----------------------------------------------------------------------------
+# Ces listes sont utilisées pour la pré-classification par extension.
+# Un fichier VIDEO sera ensuite analysé par FFprobe pour déterminer
+# s'il est MASTER ou PROXY (basé sur la résolution).
+
+extensions:
+  # ---------------------------------------------------------------------------
+  # VIDEO - Fichiers vidéo (tous formats connus)
+  # ---------------------------------------------------------------------------
+  # Ces fichiers seront analysés par FFprobe pour déterminer MASTER vs PROXY
+  video:
+    # Formats professionnels RAW
+    - ".r3d"      # RED RAW
+    - ".braw"     # Blackmagic RAW
+    - ".ari"      # ARRI RAW (séquence)
+    - ".arx"      # ARRI RAW HDE
+    - ".crm"      # Canon Cinema RAW Light
+    - ".nev"      # Nikon N-RAW
+
+    # Formats professionnels conteneur
+    - ".mxf"      # MXF (Sony, Canon, ARRI)
+    - ".mov"      # QuickTime (ProRes, DNxHD, etc.)
+    - ".mp4"      # MPEG-4 (H.264, H.265, etc.)
+    - ".m4v"      # MPEG-4 Video
+
+    # Formats standard
+    - ".avi"      # AVI
+    - ".mkv"      # Matroska
+    - ".webm"     # WebM
+    - ".wmv"      # Windows Media Video
+    - ".flv"      # Flash Video
+    - ".3gp"      # 3GPP Mobile
+    - ".m2ts"     # Blu-ray MPEG-2 TS
+    - ".mts"      # AVCHD
+
+    # Formats 360°
+    - ".insv"     # Insta360 Video
+
+  # ---------------------------------------------------------------------------
+  # AUDIO - Fichiers audio master
+  # ---------------------------------------------------------------------------
+  audio:
+    # Formats professionnels non compressés
+    - ".wav"      # WAV (BWF avec iXML)
+    - ".aiff"     # AIFF
+    - ".aif"      # AIFF (variante)
+    - ".bwf"      # Broadcast Wave Format
+
+    # Formats compressés haute qualité
+    - ".flac"     # FLAC (lossless)
+    - ".alac"     # Apple Lossless
+    - ".m4a"      # AAC conteneur
+    - ".aac"      # AAC
+
+    # Formats compressés standard
+    - ".mp3"      # MP3
+    - ".ogg"      # Ogg Vorbis
+    - ".wma"      # Windows Media Audio
+
+  # ---------------------------------------------------------------------------
+  # PHOTO - Fichiers image
+  # ---------------------------------------------------------------------------
+  photo:
+    # RAW caméra
+    - ".arw"      # Sony RAW
+    - ".cr2"      # Canon RAW (ancien)
+    - ".cr3"      # Canon RAW (nouveau)
+    - ".nef"      # Nikon RAW
+    - ".raf"      # Fujifilm RAW
+    - ".orf"      # Olympus RAW
+    - ".rw2"      # Panasonic RAW
+    - ".dng"      # Digital Negative (Adobe/Leica/etc.)
+
+    # Formats standard
+    - ".jpg"      # JPEG
+    - ".jpeg"     # JPEG (variante)
+    - ".png"      # PNG
+    - ".tiff"     # TIFF
+    - ".tif"      # TIFF (variante)
+    - ".heic"     # HEIF (Apple)
+    - ".heif"     # HEIF
+    - ".webp"     # WebP
+    - ".bmp"      # Bitmap
+
+    # Formats professionnels
+    - ".exr"      # OpenEXR (VFX)
+    - ".dpx"      # Digital Picture Exchange
+    - ".cin"      # Cineon
+
+    # Formats 360°
+    - ".insp"     # Insta360 Photo
+
+  # ---------------------------------------------------------------------------
+  # SYMBIOTE - Métadonnées critiques liées aux rushes
+  # ---------------------------------------------------------------------------
+  # Ces fichiers accompagnent les masters et contiennent des infos importantes
+  symbiote:
+    # Métadonnées XML génériques
+    - ".xml"      # XML (Sony, Canon, ARRI, Atomos)
+
+    # Métadonnées spécifiques fabricant
+    - ".rmd"      # RED Metadata (look, WB, ISO)
+    - ".ale"      # ARRI/Avid Log Exchange
+    - ".bim"      # Sony BIM (gyroscope, stabilisation)
+    - ".cif"      # Canon Information File
+    - ".cpf"      # Canon Profile File
+    - ".sidecar"  # Blackmagic sidecar (JSON)
+    - ".xmp"      # Adobe XMP
+
+    # Télémétrie et sous-titres
+    - ".srt"      # SubRip (DJI télémétrie GPS)
+    - ".vtt"      # WebVTT
+
+    # Index et rapports
+    - ".mip"      # Canon Index (spanning)
+    - ".sif"      # Canon System Info
+    - ".pdf"      # Sound Report
+    - ".csv"      # Export métadonnées
+
+    # iOS
+    - ".aae"      # Apple Adjustments (éditions non destructives)
+
+    # LUT (Look-Up Tables)
+    - ".cube"     # LUT 3D (color grading)
+
+  # ---------------------------------------------------------------------------
+  # PROXY - Extensions CONNUES comme proxy caméra (ignorer)
+  # ---------------------------------------------------------------------------
+  # Ces fichiers sont des proxies générés par la caméra, pas des masters.
+  # Ils sont ignorés car nous générons nos propres proxies.
+  proxy_known:
+    - ".lrv"      # GoPro Low-Res Video
+    - ".thm"      # GoPro/DJI Thumbnail
+    - ".lrf"      # DJI Low-Res File
+    - ".sub"      # Sony Sub (proxy XDROOT)
+    - ".rtn"      # RED Thumbnail
+    - ".s01"      # Sony vignette
+    - ".k01"      # Sony vignette
+
+  # ---------------------------------------------------------------------------
+  # SYSTEM - Fichiers système à ignorer
+  # ---------------------------------------------------------------------------
+  system:
+    # macOS
+    - ".ds_store"
+    - ".localized"
+    - ".spotlight-v100"
+    - ".trashes"
+    - ".fseventsd"
+    - ".temporaryitems"
+
+    # Windows
+    - "thumbs.db"
+    - "desktop.ini"
+
+    # Temporaires
+    - ".tmp"
+    - ".bak"
+    - ".swp"
+    - ".swo"
+
+    # Fichiers caméra système/firmware
+    - ".bnp"      # Nikon preset/battery info
+    - ".inp"      # Sony firmware/internal
+    - ".int"      # Sony internal data
+    - ".bin"      # Binary data (firmware, etc.)
+
+# -----------------------------------------------------------------------------
+# PRÉFIXES DE FICHIERS À IGNORER
+# -----------------------------------------------------------------------------
+# Fichiers commençant par ces préfixes sont toujours ignorés
+system_prefixes:
+  - "."       # Fichiers cachés Unix
+  - "._"      # Resource forks macOS
+  - "~"       # Fichiers temporaires
+
+# -----------------------------------------------------------------------------
+# DOSSIERS SYSTÈME À IGNORER
+# -----------------------------------------------------------------------------
+# Ces dossiers sont entièrement ignorés lors du scan
+system_directories:
+  - ".Spotlight-V100"
+  - ".fseventsd"
+  - ".Trashes"
+  - ".TemporaryItems"
+  - "System Volume Information"
+  - "$RECYCLE.BIN"
+  - "__MACOSX"
+
+# -----------------------------------------------------------------------------
+# DOSSIERS PROXY CONNUS
+# -----------------------------------------------------------------------------
+# Fichiers dans ces dossiers sont considérés comme des proxies caméra
+proxy_directories:
+  - "SUB"       # Sony M4ROOT/SUB/ (proxies internes)
+  - "Sub"       # Sony XDROOT/Sub/
+
+# -----------------------------------------------------------------------------
+# SEUILS DE CLASSIFICATION VIDEO (FFprobe)
+# -----------------------------------------------------------------------------
+# Après pré-classification, les fichiers VIDEO sont analysés par FFprobe.
+# Ces seuils déterminent si c'est un MASTER ou un PROXY.
+
+video_classification:
+  # Seuil de résolution pour MASTER
+  # Si hauteur >= ce seuil → MASTER
+  # Si hauteur < ce seuil → PROXY probable
+  min_height_master: 1080
+
+  # Seuil de résolution pour PROXY certain
+  # Si hauteur <= ce seuil → PROXY (certain)
+  max_height_proxy: 720
+
+  # Zone grise (entre max_height_proxy et min_height_master)
+  # → UNKNOWN, nécessite review manuelle
+
+  # Seuil de taille minimum pour un master (bytes)
+  # Fichiers plus petits sont probablement des proxies ou thumbnails
+  min_size_master_bytes: 10485760  # 10 Mo
+
+  # Timeout FFprobe par fichier (secondes)
+  ffprobe_timeout: 10
+
+# -----------------------------------------------------------------------------
+# RÈGLES PAR FABRICANT (optionnel, pour affinement futur)
+# -----------------------------------------------------------------------------
+# Ces règles permettent d'affiner la détection pour des cas spécifiques.
+# Elles sont appliquées APRÈS la pré-classification par extension.
+
+manufacturer_rules:
+  # Sony FX3/FX6/FX30 - M4ROOT à la racine (pas dans PRIVATE)
+  SONY_FX:
+    detection:
+      - "M4ROOT"  # Dossier à la racine
+    master_folders:
+      - "M4ROOT/CLIP"
+    proxy_folders:
+      - "M4ROOT/SUB"
+
+  # Sony Alpha (A7S3, A1, etc.) - M4ROOT dans PRIVATE
+  SONY_ALPHA:
+    detection:
+      - "PRIVATE/M4ROOT"
+    master_folders:
+      - "PRIVATE/M4ROOT/CLIP"
+    proxy_folders:
+      - "PRIVATE/M4ROOT/SUB"
+
+  # GoPro - Chaptering spécial
+  GOPRO:
+    detection:
+      - "DCIM/100GOPRO"
+    chaptering_pattern: "G[HXL](\\d{2})(\\d{4})\\.MP4"
+    # GH010001, GH020001 = chapitres du même clip 0001
+
+  # DJI - Télémétrie GPS dans SRT
+  DJI:
+    detection:
+      - "DCIM/100MEDIA"
+    symbiote_required:
+      - ".srt"  # Télémétrie GPS critique
+
+  # RED - Structure RDM/RDC
+  RED:
+    detection:
+      - "*.RDM"
+    preserve_structure: true
+    never_rename: true
+
+  # ARRI - ALE critique pour Avid
+  ARRI:
+    detection:
+      - "*.ale"
+    symbiote_required:
+      - ".ale"
+
+  # Canon Cinema - Structure CONTENTS
+  CANON_CINEMA:
+    detection:
+      - "CONTENTS/CLIPS001"
+    preserve_structure: true
+
+  # Blackmagic - BRAW + sidecar
+  BLACKMAGIC:
+    detection:
+      - "*.braw"
+    symbiote_required:
+      - ".sidecar"
+
+# -----------------------------------------------------------------------------
+# NOTES D'UTILISATION
+# -----------------------------------------------------------------------------
+#
+# 1. AJOUT D'EXTENSION:
+#    Ajouter l'extension (avec le point, en minuscule) dans la catégorie appropriée.
+#    Exemple: Pour ajouter le format ".xyz", ajouter "- .xyz" sous video/audio/etc.
+#
+# 2. AJOUT DE FABRICANT:
+#    Ajouter une entrée sous manufacturer_rules avec:
+#    - detection: patterns pour identifier ce fabricant
+#    - master_folders: dossiers contenant les masters
+#    - proxy_folders: dossiers contenant les proxies
+#
+# 3. MODIFICATION DES SEUILS:
+#    - min_height_master: augmenter si trop de proxies classés comme master
+#    - max_height_proxy: diminuer si trop de masters classés comme proxy
+#
+# 4. DÉPANNAGE:
+#    - Si un fichier master est ignoré → vérifier qu'il n'est pas dans proxy_known
+#    - Si un proxy est traité → ajouter son extension dans proxy_known
+#    - Si un dossier entier est ignoré → vérifier system_directories
+#

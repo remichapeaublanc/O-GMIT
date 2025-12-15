@@ -1,19 +1,25 @@
-// Carte de tâche avec workflow manuel
+// Carte de tâche avec workflow manuel/semi-auto/full-auto
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, Play, Pause, RotateCcw, Archive, User, Camera, Calendar, HardDrive, FileVideo, AlertCircle, Square } from 'lucide-react';
+import { ChevronDown, ChevronUp, Play, Pause, RotateCcw, Archive, Trash2, User, Camera, Calendar, FileVideo, AlertCircle, Square, Zap } from 'lucide-react';
 import { StatusBadge } from './StatusBadge';
 import { StepProgress } from './StepProgress';
 import { ProgressBar } from './ProgressBar';
-import type { PrepTask } from '../types/api';
-import { formatBytes, formatDateShort, getNextStep, canStartStep, isRunningStatus, isCompletedStatus, getStepLabel, isPausedMidTranscode } from '../types/api';
+import { GlobalProgress, EncodingProgressSection } from './EncodingProgress';
+import type { PrepTask, EncodingProgress } from '../types/api';
+import { formatBytes, formatDateShort, getNextStep, isRunningStatus, isCompletedStatus, getStepLabel, isPausedMidTranscode } from '../types/api';
+import type { PipelineMode } from '../services/api';
 
 interface TaskCardProps {
   task: PrepTask;
+  pipelineMode: PipelineMode;
+  encodingProgress?: EncodingProgress | null;  // Progression FFmpeg en temps réel
   onStartScan: (taskId: string) => void;
   onStartProxy: (taskId: string) => void;
+  onProcess: (taskId: string) => void;  // Pour mode SEMI_AUTO
   onPause: (taskId: string) => void;
   onResume: (taskId: string) => void;
   onArchive: (taskId: string) => void;
+  onDelete: (taskId: string) => void;
   onPauseFFmpeg?: (taskId: string) => void;
   onResumeFFmpeg?: (taskId: string) => void;
   onKillTask?: (taskId: string) => void;
@@ -21,16 +27,20 @@ interface TaskCardProps {
 
 export function TaskCard({
   task,
+  pipelineMode,
+  encodingProgress,
   onStartScan,
   onStartProxy,
+  onProcess,
   onPause,
   onResume,
   onArchive,
+  onDelete,
   onPauseFFmpeg,
   onResumeFFmpeg,
   onKillTask,
 }: TaskCardProps) {
-  const [expanded, setExpanded] = useState(isRunningStatus(task.status) || isPausedMidTranscode(task.status));
+  const [expanded, setExpanded] = useState(false);
 
   // Déterminer le prochain step (null si proxy mais pas de rushes)
   const rawNextStep = getNextStep(task.status);
@@ -47,6 +57,11 @@ export function TaskCard({
   // Avertissement si pas de rushes après scan
   const noRushesWarning = task.status === 'EXTRACTED' && !hasRushes;
 
+  // Peut-on traiter cette tâche? (pour mode SEMI_AUTO)
+  // READY = tâche importée prête pour scan
+  // SCANNED = scan terminé, prête pour proxy
+  const canProcess = task.status === 'READY' || task.status === 'SYNCED' || task.status === 'SCANNED';
+
   // Action pour le prochain step (workflow manuel v2: scan → proxy)
   const handleNextStep = () => {
     switch (nextStep) {
@@ -57,120 +72,69 @@ export function TaskCard({
 
   return (
     <div className={`bg-ogmit-card border rounded-lg overflow-hidden transition-colors ${hasError ? 'border-red-500/30' : 'border-ogmit-border'}`}>
-      {/* Header - toujours visible */}
+      {/* Header compact - 2 lignes */}
       <div
-        className="p-4 cursor-pointer hover:bg-ogmit-card-hover transition-colors"
+        className="px-4 py-3 cursor-pointer hover:bg-ogmit-card-hover transition-colors"
         onClick={() => setExpanded(!expanded)}
       >
-        <div className="flex items-start justify-between gap-4">
-          {/* Infos principales */}
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-3 mb-2 flex-wrap">
-              <StatusBadge status={task.status} />
+        {/* LIGNE 1 : Statut + Métadonnées + Steps + Boutons */}
+        <div className="flex items-center justify-between gap-3">
+          {/* Partie gauche : Infos */}
+          <div className="flex items-center gap-3 flex-wrap min-w-0">
+            <StatusBadge status={task.status} />
 
-              <span className="text-xs text-ogmit-text-muted">
-                {formatDateShort(task.created_at)}
+            {/* Step Progress compact sans Sync ni connecteurs */}
+            <StepProgress status={task.status} compact hideSync hideConnectors />
+
+            <span className="text-xs text-ogmit-text-muted">
+              {formatDateShort(task.created_at)}
+            </span>
+
+            {task.operator_name && (
+              <span className="flex items-center gap-1 text-xs text-ogmit-text-muted">
+                <User className="w-3 h-3" />
+                {task.operator_name}
               </span>
-
-              {task.operator_name && (
-                <span className="flex items-center gap-1 text-xs text-ogmit-text-muted">
-                  <User className="w-3 h-3" />
-                  {task.operator_name}
-                </span>
-              )}
-
-              {task.camera_name && (
-                <span className="flex items-center gap-1 text-xs text-ogmit-text-muted">
-                  <Camera className="w-3 h-3" />
-                  {task.camera_name}
-                </span>
-              )}
-
-              {task.shoot_date && (
-                <span className="flex items-center gap-1 text-xs text-ogmit-text-muted">
-                  <Calendar className="w-3 h-3" />
-                  {task.shoot_date}
-                </span>
-              )}
-            </div>
-
-            {/* Step Progress */}
-            <div className="mb-2">
-              <StepProgress status={task.status} compact />
-            </div>
-
-            {/* Stats rapides - Format simplifié */}
-            <div className="flex items-center gap-2 text-xs text-ogmit-text-muted flex-wrap">
-              {/* Affichage comptage: attendus vs trouvés */}
-              {task.expected_files ? (
-                <span className="flex items-center gap-1">
-                  <FileVideo className="w-3 h-3" />
-                  {task.expected_files} attendus
-                </span>
-              ) : null}
-              {task.total_files ? (
-                <span className="flex items-center gap-1">
-                  {!task.expected_files && <FileVideo className="w-3 h-3" />}
-                  {task.total_files} trouvés
-                </span>
-              ) : null}
-
-              {/* Détail par catégorie (après scan) */}
-              {task.total_files ? (
-                <span className="text-ogmit-text-muted/80">
-                  ({[
-                    task.rush_count ? `${task.rush_count} rushes` : null,
-                    task.photo_count ? `${task.photo_count} photos` : null,
-                    task.audio_count ? `${task.audio_count} sons` : null,
-                    ((task.symbiote_count ?? 0) + (task.other_count ?? 0)) > 0
-                      ? `${(task.symbiote_count ?? 0) + (task.other_count ?? 0)} divers`
-                      : null,
-                  ].filter(Boolean).join(', ') || 'scan en cours'})
-                </span>
-              ) : null}
-
-              {/* Taille */}
-              {(task.total_size || task.expected_size) ? (
-                <span className="flex items-center gap-1">
-                  <HardDrive className="w-3 h-3" />
-                  {formatBytes(task.total_size || task.expected_size)}
-                </span>
-              ) : null}
-
-              {/* Stats proxy */}
-              {(task.proxy_success ?? 0) > 0 && (
-                <span className="text-emerald-400">
-                  {task.proxy_success} proxies
-                </span>
-              )}
-              {(task.proxy_error ?? 0) > 0 && (
-                <span className="text-red-400">
-                  {task.proxy_error} erreurs
-                </span>
-              )}
-            </div>
-
-            {/* Message d'erreur */}
-            {task.error_message && (
-              <div className="mt-2 flex items-center gap-2 text-sm text-red-400">
-                <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                <span className="truncate">{task.error_message}</span>
-              </div>
             )}
 
-            {/* Avertissement si pas de rushes */}
-            {noRushesWarning && (
-              <div className="mt-2 flex items-center gap-2 text-sm text-orange-400">
-                <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                <span>Aucun rush vidéo - génération de proxy impossible</span>
-              </div>
+            {task.camera_name && (
+              <span className="flex items-center gap-1 text-xs text-ogmit-text-muted">
+                <Camera className="w-3 h-3" />
+                {task.camera_name}
+              </span>
+            )}
+
+            {task.shoot_date && (
+              <span className="flex items-center gap-1 text-xs text-ogmit-text-muted">
+                <Calendar className="w-3 h-3" />
+                {task.shoot_date}
+              </span>
             )}
           </div>
 
-          {/* Actions + Chevron */}
+          {/* Partie droite : Boutons + Chevron */}
           <div className="flex items-center gap-2">
-            {/* Bouton action principale */}
-            {nextStep && !isRunning && !isPaused && (
+            {/* Mode FULL_AUTO : pas de boutons d'action (indicateur) */}
+            {pipelineMode === 'FULL_AUTO' && !isRunning && !isCompleted && !hasError && (
+              <span className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/10 text-emerald-400 rounded text-xs">
+                <Zap className="w-3 h-3" />
+                Auto
+              </span>
+            )}
+
+            {/* Mode SEMI_AUTO : bouton "Traiter" unique */}
+            {pipelineMode === 'SEMI_AUTO' && canProcess && !isRunning && !isPaused && (
+              <button
+                onClick={(e) => { e.stopPropagation(); onProcess(task.id); }}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded text-sm transition-colors"
+              >
+                <Play className="w-3 h-3" />
+                Traiter
+              </button>
+            )}
+
+            {/* Mode MANUAL : boutons Scan/Proxy séparés (comportement existant) */}
+            {pipelineMode === 'MANUAL' && nextStep && !isRunning && !isPaused && (
               <button
                 onClick={(e) => { e.stopPropagation(); handleNextStep(); }}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-ogmit-accent hover:bg-ogmit-accent-hover text-white rounded text-sm transition-colors"
@@ -249,19 +213,118 @@ export function TaskCard({
               </button>
             )}
 
+            {/* Boutons pour tâches en erreur : Relancer + Supprimer */}
+            {hasError && (
+              <>
+                <button
+                  onClick={(e) => { e.stopPropagation(); onProcess(task.id); }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-400 rounded text-sm transition-colors"
+                  title="Relancer la tâche (scan ou proxy selon l'état)"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Relancer
+                </button>
+                <button
+                  onClick={(e) => { e.stopPropagation(); if (confirm('Supprimer définitivement cette tâche ?')) onDelete(task.id); }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-red-500/20 hover:bg-red-500/30 text-red-400 rounded text-sm transition-colors"
+                  title="Supprimer définitivement cette tâche"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Supprimer
+                </button>
+              </>
+            )}
+
             {/* Chevron */}
             <button className="p-1 text-ogmit-text-muted hover:text-ogmit-text transition-colors">
               {expanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
             </button>
           </div>
         </div>
+
+        {/* LIGNE 2 : Stats + Progression + Erreurs */}
+        <div className="flex items-center gap-3 mt-2 text-xs text-ogmit-text-muted flex-wrap">
+          {/* Fichiers attendus + Taille (toujours visible) */}
+          {(task.expected_files ?? 0) > 0 && (
+            <span className="flex items-center gap-1">
+              <FileVideo className="w-3 h-3" />
+              {task.expected_files} attendus
+              {(task.expected_size ?? 0) > 0 && ` (${formatBytes(task.expected_size)})`}
+            </span>
+          )}
+
+          {/* Détail par catégorie (après scan) */}
+          {(task.total_files ?? 0) > 0 && (
+            <span className="text-ogmit-text-muted/80">
+              • {[
+                task.rush_count ? `${task.rush_count} rushes` : null,
+                task.audio_count ? `${task.audio_count} audios` : null,
+                task.photo_count ? `${task.photo_count} photos` : null,
+                ((task.video_proxy_count ?? 0) + (task.symbiote_count ?? 0) + (task.parasite_count ?? 0) + (task.unknown_count ?? 0)) > 0
+                  ? `${(task.video_proxy_count ?? 0) + (task.symbiote_count ?? 0) + (task.parasite_count ?? 0) + (task.unknown_count ?? 0)} divers`
+                  : null,
+              ].filter(Boolean).join(', ')}
+            </span>
+          )}
+
+          {/* Compteur proxies (après scan, quand on a des rushes) */}
+          {(task.rush_count ?? 0) > 0 && (
+            <span className={`${(task.proxy_success ?? 0) === task.rush_count ? 'text-emerald-400' : ''}`}>
+              • {task.proxy_success ?? 0}/{task.rush_count} proxies
+              {(task.proxy_error ?? 0) > 0 && <span className="text-red-400 ml-1">({task.proxy_error} err)</span>}
+            </span>
+          )}
+
+          {/* Barre de progression + Vitesse (pendant PROXYING) */}
+          {(task.status === 'PROXYING' || task.status === 'PAUSED_MID_TRANSCODE') && (task.rush_count ?? 0) > 0 && (
+            <>
+              <div className="flex-1 min-w-[100px] max-w-[200px]">
+                <GlobalProgress task={task} encodingProgress={encodingProgress ?? null} />
+              </div>
+              {encodingProgress && encodingProgress.encoding_speed > 0 && (
+                <span className="text-blue-400">
+                  {encodingProgress.encoding_speed.toFixed(1)}x
+                </span>
+              )}
+            </>
+          )}
+
+          {/* Message d'erreur */}
+          {task.error_message && (
+            <span className="flex items-center gap-1 text-red-400">
+              <AlertCircle className="w-3 h-3 flex-shrink-0" />
+              <span className="truncate max-w-[300px]">{task.error_message}</span>
+            </span>
+          )}
+
+          {/* Avertissement si pas de rushes après scan */}
+          {noRushesWarning && (
+            <span className="flex items-center gap-1 text-orange-400">
+              <AlertCircle className="w-3 h-3 flex-shrink-0" />
+              Aucun rush vidéo
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Détails expandables */}
       {expanded && (
         <div className="border-t border-ogmit-border p-4 bg-ogmit-bg/50">
-          {/* Progression détaillée si en cours */}
-          {isRunning && task.current_file && (
+          {/* Progression d'encodage détaillée (PROXYING ou PAUSED_MID_TRANSCODE) */}
+          {(isProxying || isFFmpegPaused) && (
+            <div className="mb-4">
+              <h4 className="text-sm font-medium text-ogmit-text mb-2">Encodage en cours</h4>
+              <EncodingProgressSection
+                task={task}
+                encodingProgress={encodingProgress ?? null}
+                showGlobal={false}
+                showFile={true}
+              />
+            </div>
+          )}
+
+          {/* Progression scan/autre (hors PROXYING) */}
+          {isRunning && !isProxying && task.current_file && (
             <div className="mb-4">
               <div className="text-xs text-ogmit-text-muted mb-2">
                 En cours : {task.current_file}
@@ -278,7 +341,7 @@ export function TaskCard({
 
           {/* Step Progress détaillé */}
           <div className="mb-4">
-            <h4 className="text-sm font-medium text-ogmit-text mb-2">Progression</h4>
+            <h4 className="text-sm font-medium text-ogmit-text mb-2">Progression workflow</h4>
             <StepProgress status={task.status} />
           </div>
 
@@ -299,27 +362,6 @@ export function TaskCard({
             </div>
           </div>
 
-          {/* Actions secondaires */}
-          {hasError && (
-            <div className="mt-4 flex gap-2">
-              {canStartStep(task.status, 'scan') && (
-                <button
-                  onClick={() => onStartScan(task.id)}
-                  className="px-3 py-1.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-400 rounded text-sm"
-                >
-                  Relancer Scan
-                </button>
-              )}
-              {canStartStep(task.status, 'proxy') && (
-                <button
-                  onClick={() => onStartProxy(task.id)}
-                  className="px-3 py-1.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-400 rounded text-sm"
-                >
-                  Relancer Proxy
-                </button>
-              )}
-            </div>
-          )}
         </div>
       )}
     </div>
