@@ -1,111 +1,94 @@
 # Module Prep (Brique 2) - Documentation
 
-**Version** : 1.0
-**Date** : 8 decembre 2025
+**Version:** 3.1.0
+**Date:** 15 décembre 2025
+**Statut:** Fonctionnel (~90% complet)
 
 ## Vue d'ensemble
 
-Le Module Prep transforme les rushes bruts sauvegardes par la Brique 1 en un ensemble organise, indexe et pret pour le montage.
+Le Module Prep transforme les rushes bruts sauvegardés par la Brique 1 en un ensemble organisé, indexé et prêt pour le montage.
 
-### Les 3 questions fondamentales
+### Architecture v3
 
-1. **Qu'est-ce qui est un rush ?** -> Filtrage intelligent (Rush Detector)
-2. **Que contient ce rush ?** -> Extraction metadonnees (Metadata Extractor)
-3. **Comment le rendre utilisable ?** -> Organisation + Proxies (Files Organizer + Proxy Factory)
+- **3 bases de données SQLite** : `prep_tasks.db`, `prep_queues.db`, `prep_files.db`
+- **Multi-workers** : 1 à 3 workers proxy en parallèle
+- **Pipeline 3 modes** : MANUAL, SEMI_AUTO (défaut), FULL_AUTO
+- **Authentification** : Tokens partagés avec B1
 
 ---
 
 ## Structure des documents
 
-| Document | Contenu |
-|----------|---------|
-| `01_ARCHITECTURE_GLOBALE.md` | Principes, flux de donnees, diagrammes |
-| `02_RUSH_DETECTOR.md` | Module de classification des fichiers |
-| `03_METADATA_EXTRACTOR.md` | Extraction FFprobe, sidecars, conflits |
-| `04_FILES_ORGANIZER.md` | Symlinks, templates monteur |
-| `05_PROXY_FACTORY.md` | Generation proxies HEVC, FFmpeg QSV |
-| `06_DATABASE.md` | Schema SQLite media_index.db |
-| `07_INTERFACE_DASHBOARD.md` | API endpoints, Dashboard React |
-| `QUESTIONS_ARCHITECTURE.md` | Choix utilisateur (Q&A) |
+### Documents actifs
+
+| Document | Description | Statut |
+|----------|-------------|--------|
+| `../CLAUDE.md` | **Contexte principal Claude Code** | ✅ À jour |
+| `AUDIT_B2_FINAL_2025-12-15.md` | Audit de référence | ✅ Actuel |
+| `SPEC_WORKERS_ARCHITECTURE_v1.md` | Architecture multi-workers | ✅ Implémenté |
+| `TODO_FUTURES_AMELIORATIONS.md` | Améliorations futures | ✅ Actuel |
+
+### Spécifications techniques
+
+| Document | Description | Statut |
+|----------|-------------|--------|
+| `SPECS_PROXY_PREMIERE_PRO.md` | Contraintes proxies Premiere Pro | ✅ Valide |
+| `SPECS_FFPROBE_METADATA.md` | Extraction métadonnées par fabricant | ✅ Valide |
+| `SPECS_FILTRAGE_RUSHES.md` | Filtrage rushes vs fichiers parasites | ✅ Valide |
+| `SPECS_FILTRAGE_EXHAUSTIF_MULTICAM.md` | Filtrage exhaustif multicam | ✅ Valide |
+| `FFMPEG_QSV_BONNES_PRATIQUES.md` | Guide FFmpeg QSV | ✅ Valide |
+| `OPTIMISATION_DES_PROXIES_POUR_NAS.md` | Optimisation NAS | ✅ Valide |
+
+### Modules (architecture conceptuelle)
+
+| Document | Description | Statut |
+|----------|-------------|--------|
+| `01_ARCHITECTURE_GLOBALE.md` | Architecture conceptuelle | ⚠️ v1 (à réviser) |
+| `02_RUSH_DETECTOR.md` | Classification fichiers | ✅ Implémenté |
+| `03_METADATA_EXTRACTOR.md` | Extraction FFprobe | ✅ Implémenté |
+| `04_FILES_ORGANIZER.md` | Symlinks monteur | ❌ Non implémenté |
+| `05_PROXY_FACTORY.md` | Génération proxies | ✅ Implémenté |
+| `06_DATABASE.md` | Schéma base de données | ⚠️ v1 (obsolète) |
+| `07_INTERFACE_DEPLOIEMENT.md` | API et Dashboard | ⚠️ v2 (obsolète) |
+
+### Archives
+
+Les anciens audits et documents de migration sont dans `archives/`.
 
 ---
 
-## Points critiques
-
-**Avant toute implementation, consulter** :
-
-| Document | Contenu |
-|----------|---------|
-| `../specs/SPECS_PROXY_PREMIERE_PRO.md` | Contraintes proxies Premiere Pro |
-| `../specs/SPECS_FFPROBE_METADATA.md` | Extraction metadonnees par fabricant |
-| `../specs/SPECS_FILTRAGE_RUSHES.md` | Filtrage rushes vs fichiers parasites |
-
-**Regles obligatoires proxies** :
-- Audio : `-map 0:a -c:a copy` (JAMAIS `-c:a aac`)
-- Conteneur : MOV (pas MP4) avec suffixe `_Proxy`
-- Tag video : `-tag:v hvc1`
-
----
-
-## Principe d'independance
-
-**Chaque brique est autonome** :
-- Brique 1 crash -> Brique 2 continue sur fichiers existants
-- Brique 2 crash -> Brique 1 continue les sauvegardes
-- Communication : evenementielle et asynchrone
-
----
-
-## Architecture modulaire
+## Flux de données (v3)
 
 ```
-BRIQUE 2 : RUSHES PREPARATION
-
-  RUSH DETECTOR --> METADATA EXTRACTOR --> FILES ORGANIZER
-       |                   |                     |
-       +-------------------+---------------------+
-                           |
-                    MEDIA INDEX DB (SQLite)
-                           |
-                    PROXY FACTORY (FFmpeg QSV)
+1. Sync B1 → Tâches créées (READY)
+2. Scan → Classification + FFprobe (SCANNING → SCANNED)
+3. Queue → Files d'attente (QUEUED)
+4. Workers → Génération proxies (PROXYING)
+5. Terminé → (DONE)
 ```
 
 ---
 
-## Flux de donnees
-
-1. Evenement `backup_completed` (depuis Brique 1)
-2. Rush Detector : classification fichiers
-3. Metadata Extractor : FFprobe + sidecars
-4. Media Index DB : stockage SQLite
-5. Files Organizer : symlinks monteur
-6. Proxy Factory : generation HEVC 10-bit
-7. Evenement `preparation_completed` (vers Brique 3)
-
----
-
-## Statuts des taches
+## Statuts des tâches (v3)
 
 | Statut | Description |
 |--------|-------------|
-| `PENDING` | Tache creee, en attente |
-| `SCANNING` | Scan des fichiers en cours |
-| `EXTRACTING` | Extraction metadonnees |
-| `ORGANIZING` | Creation symlinks |
-| `PROXY_QUEUED` | Dans la queue proxy |
-| `PROXY_RUNNING` | Generation proxy en cours |
-| `COMPLETED` | Tout termine |
-| `FAILED` | Erreur |
+| `READY` | Prête pour scan |
+| `SCANNING` | Scan en cours |
+| `SCANNED` | Scan terminé |
+| `QUEUED` | En queue proxy |
+| `PROXYING` | Génération en cours |
+| `DONE` | Terminé |
+| `ERROR` | Erreur |
 
 ---
 
-## Fichiers de donnees
+## Règles obligatoires proxies
 
-| Fichier | Description |
-|---------|-------------|
-| `prep_index.db` | Base SQLite des taches et fichiers |
-| `proxy_queue.json` | Queue des proxies a generer |
+- **Audio** : `-map 0:a -c:a copy` (JAMAIS `-c:a aac`)
+- **Conteneur** : MOV (pas MP4) avec suffixe `_Proxy`
+- **Tag vidéo** : `-tag:v hvc1`
 
 ---
 
-*Document genere le 2025-12-08*
+*Document mis à jour le 15 décembre 2025*

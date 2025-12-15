@@ -1,10 +1,10 @@
 # B2 PREP - Contexte Claude Code
 
-**Version brique:** v0.5.0
+**Version brique:** v3.1.0
 **Version globale:** v12.5.0
-**Statut:** DÉVELOPPEMENT (~50% complet)
-**Date:** 2025-12-10
-**Audit:** [AUDIT_B2_COMPLET_2025-12-10.md](docs/AUDIT_B2_COMPLET_2025-12-10.md)
+**Statut:** FONCTIONNEL (~90% complet)
+**Date:** 2025-12-15
+**Audit:** [AUDIT_B2_FINAL_2025-12-15.md](docs/AUDIT_B2_FINAL_2025-12-15.md)
 
 ---
 
@@ -16,23 +16,25 @@
 
 | Container | Image | Port | Description |
 |-----------|-------|------|-------------|
-| `ogmit-prep-api` | Alpine (~50MB) | 9002 | Backend FastAPI - Orchestration |
-| `ogmit-prep-dash` | nginx:alpine | 8502 | Dashboard React - Interface |
-| `ogmit-prep-worker-meta` | Debian+FFmpeg | - | Worker Scan + Classification + Metadata |
-| `ogmit-prep-worker-proxy` | Debian+FFmpeg | - | Worker FFmpeg - Encodage proxies |
+| `ogmit-prep-api` | Alpine (~50MB) | 9002 | Backend FastAPI - API v3 |
+| `ogmit-prep-dash` | nginx:alpine | 8502 | Dashboard React |
+| `ogmit-prep-worker-meta` | Debian+FFmpeg | - | Worker Scan + Classification |
+| `ogmit-prep-worker-1` | Debian+FFmpeg | - | Worker Proxy #1 |
+| `ogmit-prep-worker-2` | Debian+FFmpeg | - | Worker Proxy #2 (optionnel) |
+| `ogmit-prep-worker-3` | Debian+FFmpeg | - | Worker Proxy #3 (optionnel) |
 
-### Architecture Workers (v0.5.0)
+### Architecture v3 (Multi-Workers)
 
 ```
 ┌─────────────────┐     ┌─────────────────────┐     ┌─────────────────────┐
-│   prep-api      │     │  prep-worker-meta   │     │  prep-worker-proxy  │
+│   prep-api      │     │  prep-worker-meta   │     │  prep-worker-1/2/3  │
 │   (Alpine)      │     │  (Debian+FFmpeg)    │     │  (Debian+FFmpeg)    │
 │   ~50MB         │     │  ~600MB             │     │  ~600MB             │
 ├─────────────────┤     ├─────────────────────┤     ├─────────────────────┤
-│ - REST API v2   │     │ - Scan dossiers     │     │ - ffmpeg encode     │
-│ - Orchestration │     │ - Classification    │     │ - Génération proxy  │
-│ - Base SQLite   │     │ - FFprobe metadata  │     │ - SIGSTOP/SIGCONT   │
-│ - Pause/Kill    │     │ - Rapide (~5s/file) │     │ - Déduplication     │
+│ - API v3 REST   │     │ - Scan dossiers     │     │ - ffmpeg encode     │
+│ - 3 bases SQLite│     │ - Classification    │     │ - Génération proxy  │
+│ - Orchestrateur │     │ - FFprobe metadata  │     │ - SIGSTOP/SIGCONT   │
+│ - Auth tokens   │     │ - Rapide (~5s/file) │     │ - Déduplication     │
 └─────────────────┘     └─────────────────────┘     └─────────────────────┘
         │                        │                           │
         └────────────────────────┴───────────────────────────┘
@@ -69,8 +71,8 @@
 ```
 /Volumes/O-GMIT_Server/prep/
 ├── api/src/                    # ✅ Backend FastAPI (Alpine)
-├── dash/                       # ✅ Dashboard React
-├── worker/src/                 # ✅ Worker Proxy FFmpeg
+├── dash/src/                   # ✅ Dashboard React
+├── worker/src/                 # ✅ Workers Proxy FFmpeg (1-3)
 ├── worker-meta/src/            # ✅ Worker Scan + Metadata FFprobe
 ├── docs/                       # ✅ Documentation B2
 └── */Dockerfile                # ✅ Build containers
@@ -88,164 +90,185 @@
 
 ---
 
-## ARCHITECTURE INTERNE
+## ARCHITECTURE INTERNE v3
 
-### Structure API (`prep/api/src/`) - Fichiers actifs
+### Bases de données (3 fichiers SQLite séparés)
+
+```
+/shared/data/
+├── prep_tasks.db      # Tâches importées depuis B1 + historique
+├── prep_queues.db     # Files d'attente + état workers + config + profils FFmpeg
+└── prep_files.db      # Index fichiers + métadonnées + proxies + cache déduplication
+```
+
+### Structure API (`prep/api/src/`)
 
 ```
 src/
-├── main.py                     # Point d'entrée FastAPI (~850 lignes)
-├── database.py                 # Base SQLite prep (~750 lignes)
-├── pipeline.py                 # Pipeline de traitement (~190 lignes)
-├── brique1_sync.py             # Synchronisation avec B1 (~390 lignes)
-├── paths.py                    # Gestion chemins (~170 lignes)
-├── proxy_generator.py          # Génération FFmpeg (~400 lignes)
-├── config.py                   # Configuration centralisée (~250 lignes)
+├── main.py                     # Point d'entrée FastAPI + auth endpoints
+├── api_v3.py                   # Router API v3 (~1800 lignes)
+├── orchestrator_v3.py          # Pipeline automatique (~330 lignes)
+├── brique1_sync_v3.py          # Synchronisation avec B1
+├── config.py                   # Configuration centralisée
+├── auth.py                     # Authentification par token (partagé B1)
 │
-├── config/                     # Configuration locale
-├── data/                       # Données runtime (prep.db)
+├── db/                         # Modules base de données v3
+│   ├── __init__.py             # DatabaseManager unifié
+│   ├── models.py               # Dataclasses + Enums
+│   ├── prep_tasks.py           # PrepTasksDB class
+│   ├── prep_queues.py          # PrepQueuesDB class
+│   └── prep_files.py           # PrepFilesDB class
+│
 └── mnt_data/                   # Point de montage NAS
-```
-
-### Structure Workers
-
-```
-worker/                         # Worker Proxy (FFmpeg encodage)
-├── src/
-│   └── worker.py               # ~855 lignes - Génération proxies + pause/kill
-├── Dockerfile
-└── requirements.txt
-
-worker-meta/                    # Worker Scan + Classification + Metadata
-├── src/
-│   └── worker_meta.py          # ~845 lignes - Scan + FFprobe
-├── Dockerfile
-└── requirements.txt
 ```
 
 ### Structure Dashboard React (`prep/dash/src/`)
 
 ```
 src/
-├── App.tsx                     # Composant principal (~360 lignes)
-├── types/api.ts                # Types TypeScript + helpers (~430 lignes)
-├── services/api.ts             # Client API REST (~245 lignes)
+├── App.tsx                     # Composant principal (~550 lignes)
+├── types/api.ts                # Types TypeScript (~470 lignes)
+├── services/api.ts             # Client API REST (~750 lignes)
 ├── components/
-│   ├── TaskCard.tsx            # Carte tâche + boutons (~330 lignes)
-│   ├── TasksList.tsx           # Liste groupée (~265 lignes)
-│   ├── Sidebar.tsx             # Stats + contrôles (~245 lignes)
-│   ├── StatsCards.tsx          # Cartes statistiques
-│   ├── StatusBadge.tsx         # Badge statut
-│   ├── StepProgress.tsx        # Progression workflow
-│   ├── ProgressBar.tsx         # Barre de progression
-│   ├── ActionBar.tsx           # Filtres + sync
-│   ├── Header.tsx              # En-tête
-│   └── LoginForm.tsx           # Login
+│   ├── SmartSorter.tsx         # Liste intelligente groupée (~500 lignes)
+│   ├── TaskCard.tsx            # Carte tâche + boutons
+│   ├── WorkersPanel.tsx        # Panel multi-workers
+│   ├── Sidebar.tsx             # Stats + contrôles
+│   ├── LoginForm.tsx           # Authentification
+│   └── ...
 └── contexts/
     └── ToastContext.tsx        # Notifications
 ```
 
-### Flux de travail (Workflow 3 étapes)
+---
+
+## AUTHENTIFICATION
+
+### Système de tokens (partagé avec B1)
+
+```yaml
+# Le même fichier tokens.yaml est utilisé par B1 et B2
+# Monté en lecture seule depuis B1:
+# ./backup/api/tokens.yaml:/app/tokens.yaml:ro
+```
+
+### Rôles et permissions B2
+
+| Rôle | Accès Dashboard | Créer tâches | Supprimer | Kill FFmpeg | Reset DB |
+|------|-----------------|--------------|-----------|-------------|----------|
+| admin | ✅ | ✅ | ✅ | ✅ | ✅ |
+| team | ✅ | ✅ | ❌ | ❌ | ❌ |
+| operator | ✅ | ✅ | ❌ | ❌ | ❌ |
+| guest | ❌ | ❌ | ❌ | ❌ | ❌ |
+
+### Routes protégées
+
+| Type | Description | Exemple |
+|------|-------------|---------|
+| PUBLIC | Monitoring | `/health`, `/api/stats` |
+| SEMI-PUBLIC | Workers internes | `/workers/*/claim`, `/scan/queue` |
+| PROTÉGÉ | Dashboard (token requis) | `/api/tasks`, `/api/config` |
+| ADMIN | Actions destructives | `DELETE /tasks/*`, `/debug/reset` |
+
+---
+
+## PIPELINE (3 Modes)
+
+### Modes disponibles
+
+| Mode | Auto-sync B1 | Auto-scan | Auto-proxy | Usage |
+|------|--------------|-----------|------------|-------|
+| MANUAL | ❌ | ❌ | ❌ | Contrôle total |
+| **SEMI_AUTO** | ✅ | ❌ | ✅ | **Recommandé** |
+| FULL_AUTO | ✅ | ✅ | ✅ | Non supervisé |
+
+### Workflow SEMI_AUTO (défaut)
 
 ```
-User clique "Sync"    → API récupère jobs B1 VERIFIED_OK
-                        → Crée tâches avec expected_files/expected_size
-                        → Statut: SYNCED
-
-User clique "Scan"    → Worker-meta scanne le dossier source
-                        → Classification (VIDEO_MASTER, AUDIO, PHOTO, etc.)
-                        → FFprobe pour métadonnées vidéo
-                        → Envoie résultats à l'API
-                        → Statut: SCANNED
-
-User clique "Proxy"   → API met les rushes en queue (QUEUED)
-                        → Worker-proxy récupère via /api/v2/proxy/queue
-                        → FFmpeg encode avec support SIGSTOP/SIGCONT
-                        → Statut: COMPLETED
+1. [AUTO] Sync B1 → Tâches créées (READY)
+2. [USER] Clique "Traiter" → Scan démarre (SCANNING)
+3. [AUTO] Worker-meta scanne → (SCANNED)
+4. [AUTO] Queue proxy → (QUEUED)
+5. [AUTO] Worker claim → (PROXYING)
+6. [AUTO] Proxies générés → (DONE)
 ```
 
 ---
 
-## ENDPOINTS API v2
-
-| Endpoint | Méthode | Description |
-|----------|---------|-------------|
-| `/health` | GET | Health check |
-| `/api/v2/tasks` | GET | Liste toutes les tâches |
-| `/api/v2/tasks/{id}` | GET | Détails d'une tâche |
-| `/api/v2/tasks/{id}/scan` | POST | Lance le scan + metadata |
-| `/api/v2/tasks/{id}/proxy` | POST | Lance la génération proxy |
-| `/api/v2/tasks/{id}/pause` | POST | Pause tâche (queue) |
-| `/api/v2/tasks/{id}/resume` | POST | Reprend tâche |
-| `/api/v2/tasks/{id}/archive` | POST | Archive tâche |
-| `/api/v2/tasks/{id}/pause-ffmpeg` | POST | SIGSTOP FFmpeg (freeze) |
-| `/api/v2/tasks/{id}/resume-ffmpeg` | POST | SIGCONT FFmpeg (reprend) |
-| `/api/v2/tasks/{id}/kill` | POST | Kill tâche → ERROR |
-| `/api/v2/stats` | GET | Statistiques globales |
-| `/api/v2/queue/pause` | POST | Pause queue globale |
-| `/api/v2/queue/resume` | POST | Resume queue globale |
-| `/api/v2/worker/status` | GET | État du worker proxy |
-| `/api/v2/worker/stop` | POST | Arrête le worker |
-| `/api/v2/worker/allow` | POST | Autorise redémarrage |
-| `/sync` | POST | Sync depuis B1 |
-
----
-
-## STATUTS DES TÂCHES
+## STATUTS DES TÂCHES (v3)
 
 ```python
 class TaskStatus(Enum):
-    PENDING = "PENDING"              # Créée, aucune étape
-    SYNCED = "SYNCED"                # Sync B1 OK, prête pour Scan
-    SCANNING = "SCANNING"            # Scan + Metadata en cours
-    SCANNED = "SCANNED"              # Scan terminé, prête pour Proxy
-    PROXYING = "PROXYING"            # Génération proxy en cours
+    READY = "READY"                    # Prête pour scan
+    SCANNING = "SCANNING"              # Scan en cours
+    SCANNED = "SCANNED"                # Scan terminé
+    QUEUED = "QUEUED"                  # En queue proxy
+    PROXYING = "PROXYING"              # Génération en cours
+    PAUSED = "PAUSED"                  # Pause utilisateur
     PAUSED_MID_TRANSCODE = "PAUSED_MID_TRANSCODE"  # FFmpeg gelé (SIGSTOP)
-    COMPLETED = "COMPLETED"          # Toutes étapes OK
-    COMPLETED_WITH_ERRORS = "COMPLETED_WITH_ERRORS"
-    PAUSED = "PAUSED"                # Pause queue
-    ERROR = "ERROR"                  # Erreur bloquante
+    DONE = "DONE"                      # Terminé OK
+    DONE_WITH_ERRORS = "DONE_WITH_ERRORS"  # Terminé avec erreurs partielles
+    ERROR = "ERROR"                    # Erreur bloquante
 ```
+
+---
+
+## ENDPOINTS API v3
+
+### Tâches (`/api/tasks`)
+| Endpoint | Méthode | Auth | Description |
+|----------|---------|------|-------------|
+| `/api/tasks` | GET | Token | Liste les tâches |
+| `/api/tasks/{id}` | GET | Token | Détails d'une tâche |
+| `/api/tasks` | POST | Token | Crée une tâche |
+| `/api/tasks/{id}/scan` | POST | Token | Démarre le scan |
+| `/api/tasks/{id}/queue` | POST | Token | Met en queue proxy |
+| `/api/tasks/{id}/process` | POST | Token | Traitement complet (SEMI_AUTO) |
+| `/api/tasks/{id}/pause` | POST | Token | Pause tâche |
+| `/api/tasks/{id}/resume` | POST | Token | Reprend tâche |
+| `/api/tasks/{id}/pause-ffmpeg` | POST | Token | SIGSTOP FFmpeg |
+| `/api/tasks/{id}/resume-ffmpeg` | POST | Token | SIGCONT FFmpeg |
+| `/api/tasks/{id}/kill-ffmpeg` | POST | **Admin** | Kill FFmpeg |
+| `/api/tasks/{id}` | DELETE | **Admin** | Supprime tâche |
+
+### Workers (`/api/workers`)
+| Endpoint | Méthode | Auth | Description |
+|----------|---------|------|-------------|
+| `/api/workers` | GET | Token | Liste workers |
+| `/api/workers/{id}/claim` | POST | - | Claim tâche (worker) |
+| `/api/workers/{id}/release` | POST | - | Libère tâche (worker) |
+| `/api/workers/{id}/heartbeat` | POST | - | Heartbeat (worker) |
+| `/api/workers/active-count` | POST | Token | Définit nb workers actifs |
+
+### Configuration (`/api/config`, `/api/pipeline`)
+| Endpoint | Méthode | Auth | Description |
+|----------|---------|------|-------------|
+| `/api/config` | GET | Opt. | Configuration globale |
+| `/api/pipeline/mode` | GET/POST | Token | Mode pipeline |
+| `/api/profiles` | GET | Opt. | Profils FFmpeg |
+| `/api/sync/now` | POST | Token | Sync B1 immédiate |
+
+### Auth (`/api/auth`)
+| Endpoint | Méthode | Auth | Description |
+|----------|---------|------|-------------|
+| `/api/auth/validate` | GET | Token | Valide token |
+| `/api/auth/reload` | POST | Admin | Recharge tokens |
 
 ---
 
 ## CLASSIFICATION DES FICHIERS
 
-Le worker-meta classe les fichiers en 7 catégories :
+Le worker-meta classe les fichiers en 7 catégories (config: `file_categories.yaml`) :
 
 | Catégorie | Critères | Action |
 |-----------|----------|--------|
 | VIDEO_MASTER | Extension vidéo + résolution >= 1080p | Proxy à générer |
-| VIDEO_PROXY | Extension vidéo + résolution <= 720p OU dossier SUB/ | Ignorer |
-| VIDEO_UNKNOWN | Extension vidéo + résolution entre 720p et 1080p | À clarifier |
+| VIDEO_PROXY | Extension vidéo + résolution <= 720p | Ignorer |
+| VIDEO_UNKNOWN | Extension vidéo + résolution ambiguë | À clarifier |
 | AUDIO | .wav, .mp3, .aac, .aiff, .flac | Comptage |
 | PHOTO | .jpg, .jpeg, .png, .tiff, .raw, .arw, .dng | Comptage |
 | SYMBIOTE | .xml, .srt, .ale, .bim, .sidecar | Métadonnées |
-| SYSTEM | .ds_store, thumbs.db, .tmp, préfixes ._ | Ignorer |
-
----
-
-## COMMUNICATION AVEC B1 BACKUP
-
-### Dépendance explicite
-
-B2 Prep **consomme** les données de B1 Backup :
-
-```yaml
-# settings.yaml
-prep:
-  backup_api:
-    url: "http://ogmit-backup-api:9001"
-    timeout_seconds: 10
-```
-
-### Données consommées de B1
-
-| Ressource | Chemin | Usage |
-|-----------|--------|-------|
-| `files_index.db` | shared/data/ | Index fichiers transférés |
-| `tasks.json` | shared/data/ | État jobs pour sync |
-| Rushes originaux | mnt_data/PROJECT/RUSHES/ | Source pour proxies |
+| SYSTEM | .ds_store, thumbs.db, .tmp | Ignorer |
 
 ---
 
@@ -255,65 +278,21 @@ prep:
 # Logs API Prep
 ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-api --tail 100"
 
+# Logs Workers Proxy
+ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-worker-1 --tail 100"
+
 # Logs Worker Metadata
 ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-worker-meta --tail 100"
 
-# Logs Worker Proxy
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-worker-proxy --tail 100"
-
 # Redémarrer tous les containers B2
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-prep-api ogmit-prep-dash ogmit-prep-worker-meta ogmit-prep-worker-proxy"
+ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-prep-api ogmit-prep-dash ogmit-prep-worker-meta ogmit-prep-worker-1"
 
-# Rebuild B2 complet
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build prep-api prep-dash prep-worker-meta prep-worker-proxy"
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose up -d prep-api prep-dash prep-worker-meta prep-worker-proxy"
+# Test API avec token
+curl -s -H "X-API-Token: YOUR_TOKEN" http://192.168.1.200:9002/api/tasks | python3 -m json.tool
 
-# Test API
+# Health check (public)
 curl -s http://192.168.1.200:9002/health | python3 -m json.tool
-
-# Liste tâches
-curl -s http://192.168.1.200:9002/api/v2/tasks | python3 -m json.tool
 ```
-
----
-
-## ÉTAT ACTUEL (Audit 2025-12-10)
-
-| Module | État | Notes |
-|--------|------|-------|
-| API Backend | ✅ OK | 17 endpoints fonctionnels |
-| Database | ✅ OK | Schéma complet avec migrations |
-| Worker-Meta | ✅ OK | Scan + Classification + FFprobe |
-| Worker-Proxy | ✅ OK | FFmpeg + SIGSTOP/SIGCONT/SIGTERM |
-| Dashboard React | ✅ OK | Liste, stats, actions, pause/kill |
-| Classification | ⚠️ Partiel | Config hardcodée, VIDEO_UNKNOWN vague |
-| Metadata Extraction | ⚠️ Partiel | FFprobe OK, sidecars absents |
-| Files Organizer | ❌ Absent | Non implémenté (différé) |
-| Pipeline auto | ❌ Absent | Tout est manuel (urgent) |
-
-### TODO Prioritaires
-
-**P0 - URGENT:**
-1. Pipeline 3 modes (Full Auto / Semi-Auto / Manuel)
-2. Profils encodage FFmpeg configurables
-3. Nettoyer code Legacy
-
-**P1 - HAUTE:**
-4. **Refonte Architecture DB** : Séparer prep.db en 3 bases modulaires :
-   - `config.db` : Configuration utilisateur, profils FFmpeg actifs
-   - `files_index.db` : Index des fichiers et proxies (historique)
-   - `queue.db` : Files d'attente des tâches
-5. Classification YAML (zéro hardcodage)
-6. Clarifier VIDEO_UNKNOWN
-7. Panneau config priorités auto
-8. Patterns proxy caméra (Sony S01, Canon _L)
-
-**P2 - MOYENNE:**
-9. Tri intelligent tâches Dashboard
-10. Barres progression améliorées
-11. Finaliser extraction metadata + tests
-12. Export rapports CSV
-13. Mettre à jour documentation
 
 ---
 
@@ -321,11 +300,26 @@ curl -s http://192.168.1.200:9002/api/v2/tasks | python3 -m json.tool
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-10 | **v0.5.0** | Système pause 4 boutons, comptage granulaire, audit complet |
-| 2025-12-10 | v0.4.0 | Architecture workers séparés (meta + proxy) |
-| 2025-12-09 | v0.3.0 | Audit complet code vs specs (~33% complet) |
+| 2025-12-15 | **v3.1.0** | Authentification token (identique B1), routes admin protégées |
+| 2025-12-15 | v3.0.0 | Architecture v3 (3 bases SQLite), multi-workers, pipeline 3 modes |
+| 2025-12-13 | v2.5.0 | Tests parallélisation workers |
+| 2025-12-12 | v2.0.0 | Dashboard React, API v2 |
+| 2025-12-10 | v0.5.0 | Système pause 4 boutons |
 | 2025-12-06 | v0.2.0 | Proxy Factory QSV |
 | 2025-12-03 | v0.1.0 | Structure initiale |
+
+---
+
+## DOCUMENTS DE RÉFÉRENCE
+
+| Document | Description |
+|----------|-------------|
+| `docs/AUDIT_B2_FINAL_2025-12-15.md` | Audit de référence |
+| `docs/SPEC_WORKERS_ARCHITECTURE_v1.md` | Architecture multi-workers |
+| `docs/SPECS_PROXY_PREMIERE_PRO.md` | Règles proxies Premiere Pro |
+| `docs/SPECS_FFPROBE_METADATA.md` | Extraction métadonnées |
+| `docs/SPECS_FILTRAGE_RUSHES.md` | Règles de filtrage |
+| `docs/TODO_FUTURES_AMELIORATIONS.md` | Améliorations futures |
 
 ---
 
@@ -334,4 +328,3 @@ curl -s http://192.168.1.200:9002/api/v2/tasks | python3 -m json.tool
 Pour les questions spécifiques à B2 Prep :
 - Ce fichier pour le contexte
 - `/Volumes/O-GMIT_Server/CLAUDE.md` pour les règles globales
-- `docs/AUDIT_B2_COMPLET_2025-12-10.md` pour l'audit détaillé

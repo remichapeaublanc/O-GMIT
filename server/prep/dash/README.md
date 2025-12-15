@@ -1,8 +1,9 @@
-# O-GMIT Dashboard React
+# O-GMIT B2 Prep Dashboard
 
-**Version:** 11.0.0
+**Version:** 3.1.0
+**Brique:** B2 Prep (Génération Proxies)
 
-Dashboard principal de O-GMIT en React, remplaçant l'ancienne interface Streamlit depuis la v11.0.0.
+Dashboard de préparation des rushes en React, interface principale pour la Brique 2.
 
 ## Stack technique
 
@@ -14,42 +15,38 @@ Dashboard principal de O-GMIT en React, remplaçant l'ancienne interface Streaml
 ## Architecture
 
 ```
-dashboard/
+dash/
 ├── src/
-│   ├── components/     # Composants React
-│   │   ├── JobCard.tsx
-│   │   ├── JobsList.tsx
-│   │   ├── CreateJobForm.tsx
-│   │   ├── LoginForm.tsx
-│   │   ├── ProgressBar.tsx
-│   │   ├── Sidebar.tsx
-│   │   ├── StatusBadge.tsx
-│   │   └── dialogs/
-│   │       ├── DeltaDialog.tsx
-│   │       ├── DuplicateDialog.tsx
-│   │       ├── ResumeDialog.tsx
-│   │       └── ...
-│   ├── hooks/          # Hooks personnalisés
-│   │   └── useApi.ts   # Gestion état + polling
-│   ├── services/       # Services API
-│   │   └── api.ts
-│   ├── types/          # Types TypeScript
-│   │   └── api.ts
-│   ├── contexts/       # Contextes React
-│   │   └── ToastContext.tsx
-│   ├── App.tsx         # Composant principal
-│   ├── main.tsx        # Point d'entrée
-│   └── index.css       # Styles globaux
-├── dist/               # Build de production
-├── Dockerfile          # Nginx avec fichiers statiques
-├── nginx.conf          # Config proxy API
+│   ├── components/          # Composants React
+│   │   ├── SmartSorter.tsx  # Liste intelligente groupée
+│   │   ├── TaskCard.tsx     # Carte tâche
+│   │   ├── WorkersPanel.tsx # Panel multi-workers
+│   │   ├── Sidebar.tsx      # Stats + contrôles
+│   │   ├── LoginForm.tsx    # Authentification
+│   │   └── ...
+│   ├── services/
+│   │   └── api.ts           # Client API REST
+│   ├── types/
+│   │   └── api.ts           # Types TypeScript
+│   ├── contexts/
+│   │   └── ToastContext.tsx # Notifications
+│   ├── App.tsx              # Composant principal
+│   └── main.tsx             # Point d'entrée
+├── dist/                    # Build de production
+├── Dockerfile               # Nginx avec fichiers statiques
+├── nginx.conf               # Config proxy API
 └── package.json
 ```
 
 ## Accès
 
-- **URL** : http://192.168.1.200:8501
-- **Port Docker** : 8501 (configurable via `DASHBOARD_PORT`)
+- **URL** : http://192.168.1.200:8502
+- **Port Docker** : 8502
+
+## Authentification
+
+Le dashboard requiert un token API (partagé avec B1).
+Les tokens sont définis dans `/backup/api/tokens.yaml`.
 
 ## Développement local
 
@@ -69,18 +66,23 @@ npm run build
 ```bash
 # Build et démarrage du container
 cd /volume1/O-GMIT_Server
-docker-compose up -d --build dashboard
+docker-compose build prep-dash
+docker-compose up -d prep-dash
 
 # Voir les logs
-docker logs ogmit-dashboard -f
+docker logs ogmit-prep-dash -f
 ```
 
 ## Fonctionnalités
 
 - Authentification par token
-- Liste des jobs en temps réel (polling 2s)
-- Création de jobs avec métadonnées
-- Dialogs de confirmation (DELTA, DUPLICATE, RESUME)
-- Modification des métadonnées post-transfert
-- Panel d'administration
+- Liste des tâches groupées (SmartSorter)
+- Multi-workers avec pause/resume/kill
+- Pipeline 3 modes (MANUAL, SEMI_AUTO, FULL_AUTO)
+- Profils FFmpeg configurables
+- Progression temps réel (polling 5s)
 - Notifications toast
+
+---
+
+*Mis à jour le 15 décembre 2025*
