@@ -1,5 +1,5 @@
 """
-Routes Health & Heartbeat - O-GMIT API v10.17
+Routes Health & Heartbeat - O-GMIT B1 Backup API
 Endpoints de monitoring et vérification de santé
 """
 import time
@@ -12,6 +12,7 @@ import psutil
 from auth import verify_token_optional
 from progress_cache import get_cache_manager, get_heartbeat_info
 from upload import get_active_pwa_clients
+from constants import API_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,7 @@ NAS_ROOT_MOUNT_POINT = "/app/mnt_data"
 @router.get("/")
 def health_check():
     """Check basique de santé."""
-    return {"status": "online", "version": "10.17.0"}
+    return {"status": "online", "version": API_VERSION}
 
 
 @router.get("/api/heartbeat")
@@ -92,7 +93,7 @@ def api_health_detailed():
 
     return {
         "status": status,
-        "version": "10.17.0",
+        "version": API_VERSION,
         "active_jobs": active_jobs,
         "active_uploads": active_uploads,
         "disk": {

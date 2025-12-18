@@ -4,7 +4,6 @@ O-GMIT Control Center - Brique 0
 Monitoring unifié de toutes les briques O-GMIT et santé du NAS.
 
 Port: 8000
-Version: 0.1.0
 
 Fonctionnalités:
 - Vue d'ensemble de toutes les briques
@@ -22,12 +21,25 @@ import asyncio
 from datetime import datetime
 from typing import Optional
 import os
-import yaml
+
+# v12.6: Configuration centralisée via network_config.py (plus de yaml hardcodé)
+from network_config import (
+    get_nas_ip,
+    get_port,
+    get_local_url,
+    get_container_name
+)
+
+# v12.6: Version unique pour cohérence (header, health, footer)
+VERSION = "0.3.0"
+
+# v12.6: Timeout health check (pourrait venir de constants.yaml si nécessaire)
+HEALTH_CHECK_TIMEOUT = 5.0
 
 app = FastAPI(
     title="O-GMIT Control Center",
     description="Monitoring unifié des briques O-GMIT",
-    version="0.2.0"
+    version=VERSION
 )
 
 # CORS pour accès depuis navigateur
@@ -39,81 +51,65 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Charger la configuration depuis settings.yaml
-CONFIG_FILE = "/app/shared/config/settings.yaml"
+# v12.6: IP du NAS depuis network_config.py (charge network.yaml centralisé)
+NAS_HOST = get_nas_ip()
 
-def load_settings():
-    """Charge les paramètres depuis settings.yaml"""
-    try:
-        with open(CONFIG_FILE, 'r') as f:
-            return yaml.safe_load(f)
-    except Exception as e:
-        print(f"⚠️ Impossible de charger {CONFIG_FILE}: {e}")
-        return {}
-
-settings = load_settings()
-network = settings.get("network", {})
-
-# IP du NAS depuis settings.yaml ou fallback
-NAS_HOST = network.get("nas_local_ip", os.getenv("NAS_HOST", "localhost"))
-
-# Configuration des modules - v12.0.0 Architecture Unifiée
+# v12.6: Configuration des modules - ports dynamiques depuis network.yaml
 # Ordre d'affichage: Upload Web (PWA) en premier, puis Backup, etc.
-# Note: On utilise un OrderedDict-like pour contrôler l'ordre
 MODULES = [
     {
         "id": "upload-web",
         "name": "Upload Web",
         "description": "Interface web pour lancer des transferts",
-        "api_url": os.getenv("BACKUP_API_URL", "http://ogmit-backup-api:9001"),
-        "ui_url": f"http://{NAS_HOST}:8010",
+        "api_url": f"http://{get_container_name('backup', 'api')}:{get_port('backup', 'api')}",
+        "ui_url": f"http://{NAS_HOST}:{get_port('backup', 'pwa')}",
         "ui_type": "web",
         "icon": "📤",
-        "port": 8010,
+        "port": get_port("backup", "pwa"),
         "category": "backup"
     },
     {
         "id": "backup",
         "name": "Backup",
         "description": "Administration des transferts et agents",
-        "api_url": os.getenv("BACKUP_API_URL", "http://ogmit-backup-api:9001"),
-        "ui_url": f"http://{NAS_HOST}:8501",
+        "api_url": f"http://{get_container_name('backup', 'api')}:{get_port('backup', 'api')}",
+        "ui_url": f"http://{NAS_HOST}:{get_port('backup', 'dash')}",
         "ui_type": "dashboard",
         "icon": "💾",
-        "port": 8501,
+        "port": get_port("backup", "dash"),
         "category": "backup"
     },
     {
         "id": "prep",
         "name": "Preparation",
         "description": "Filtrage, organisation et proxies",
-        "api_url": os.getenv("PREP_API_URL", "http://ogmit-prep-api:9002"),
-        "ui_url": f"http://{NAS_HOST}:8502",
+        "api_url": f"http://ogmit-prep-api:{get_port('prep', 'api')}",
+        "ui_url": f"http://{NAS_HOST}:{get_port('prep', 'dash')}",
         "ui_type": "dashboard",
         "icon": "🎬",
-        "port": 8502,
+        "port": get_port("prep", "dash"),
         "category": "prep"
     },
     {
         "id": "notes",
         "name": "Notes",
         "description": "Gestion des notes terrain",
-        "api_url": os.getenv("NOTES_API_URL", "http://ogmit-notes-api:9003"),
-        "ui_url": f"http://{NAS_HOST}:8030",
+        "api_url": f"http://ogmit-notes-api:{get_port('notes', 'api')}",
+        "ui_url": f"http://{NAS_HOST}:{get_port('notes', 'pwa')}",
         "ui_type": "web",
         "icon": "📝",
-        "port": 8030,
+        "port": get_port("notes", "pwa"),
         "category": "notes"
     },
     {
         "id": "edit",
         "name": "Edit",
         "description": "Generation XML pour Premiere Pro",
-        "api_url": os.getenv("EDIT_API_URL", "http://ogmit-edit-api:9004"),
-        "ui_url": f"http://{NAS_HOST}:8504",
+        "api_url": f"http://ogmit-edit-api:{get_port('edit', 'api')}",
+        "ui_url": f"http://{NAS_HOST}:{get_port('edit', 'dash')}",
         "ui_type": "dashboard",
         "icon": "🎞️",
-        "port": 8504,
+        "port": get_port("edit", "dash"),
         "category": "edit"
     }
 ]
@@ -139,7 +135,7 @@ async def check_brique_health(brique_id: str, brique_config: dict) -> dict:
     }
 
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=HEALTH_CHECK_TIMEOUT) as client:
             # Essayer /api/health puis /health
             for endpoint in ["/api/health", "/health"]:
                 try:
@@ -257,7 +253,7 @@ async def get_system_metrics() -> dict:
 @app.get("/health")
 async def health_check():
     """Healthcheck du Control Center"""
-    return {"status": "healthy", "service": "control-center", "version": "0.1.0"}
+    return {"status": "healthy", "service": "control-center", "version": VERSION}
 
 
 @app.get("/api/briques")
@@ -1009,7 +1005,7 @@ async def root():
         </div>
 
         <footer class="footer">
-            O-GMIT Control Center v0.2.0 | Rafraichissement automatique toutes les 5s
+            O-GMIT Control Center v__VERSION__ | Rafraichissement automatique toutes les 5s
         </footer>
     </div>
 
@@ -1303,9 +1299,10 @@ async def root():
     </script>
 </body>
 </html>
-"""
+""".replace("__VERSION__", VERSION)
 
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    # v12.6: Port depuis network_config (cohérence avec network.yaml)
+    uvicorn.run(app, host="0.0.0.0", port=get_port("hub"))

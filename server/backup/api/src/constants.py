@@ -1,13 +1,18 @@
 """
 Module de chargement des constantes centralisées
-O-GMIT v10.14.2 - Configuration centralisée
+O-GMIT B1 Backup - Configuration centralisée
 
 Ce module charge les constantes depuis /config/constants.yaml
 et les expose comme variables Python pour une utilisation facile.
 
 Usage:
-    from constants import CHUNK_SIZE, UPLOAD_TIMEOUT_HOURS, QUICK_HASH_SAMPLE_SIZE
+    from constants import API_VERSION, CHUNK_SIZE, UPLOAD_TIMEOUT_HOURS
 """
+
+# =============================================================================
+# VERSION B1 BACKUP - Source de vérité unique
+# =============================================================================
+API_VERSION = "1.5.0"  # v1.5.0 - Sync avec CLAUDE.md
 
 import os
 import yaml
@@ -133,6 +138,66 @@ STATE_CACHE_TTL = get_constant("cache", "state_ttl", 5)
 
 # v10.19: Scan progression transferts en cours
 TRANSFER_SCAN_INTERVAL = get_constant("transfer_scan", "interval_seconds", 10)  # Intervalle entre les scans
+
+# v12.6: Cleanup - Intervalles de nettoyage
+BACKUP_INTERVAL_SECONDS = get_constant("cleanup", "backup_interval_seconds", 86400)  # 24h
+PWA_JOBS_CLEANUP_INTERVAL = get_constant("cleanup", "pwa_jobs_interval_seconds", 60)  # 1 min
+TEMP_FOLDERS_CLEANUP_INTERVAL = get_constant("cleanup", "temp_folders_interval_seconds", 3600)  # 1h
+TEMP_FOLDERS_CLEANUP_TIMEOUT = get_constant("cleanup", "temp_folders_timeout_seconds", 86400)  # 24h
+
+# v12.6: Sessions - Timeouts des sessions actives
+DASHBOARD_SESSION_TIMEOUT = get_constant("sessions", "dashboard_timeout_seconds", 15)
+PWA_SESSION_TIMEOUT = get_constant("sessions", "pwa_timeout_seconds", 30)
+
+# v12.6: Logging - Configuration rotation logs
+LOG_MAX_BYTES = get_constant("logging", "max_bytes", 5 * 1024 * 1024)  # 5 Mo
+LOG_BACKUP_COUNT = get_constant("logging", "backup_count", 3)
+
+# v12.6: PWA - Configuration spécifique Agent Web
+PWA_RETRY_ATTEMPTS = get_constant("pwa", "retry_attempts", 5)
+PWA_RETRY_DELAY_BASE_MS = get_constant("pwa", "retry_delay_base_ms", 5000)
+PWA_RETRY_DELAY_MAX_MS = get_constant("pwa", "retry_delay_max_ms", 5000)
+PWA_DUPLICATE_HISTORY_DAYS = get_constant("pwa", "duplicate_history_days", 90)
+PWA_HEARTBEAT_INTERVAL_MS = get_constant("pwa", "heartbeat_interval_ms", 10000)
+
+
+def get_pwa_constants() -> dict:
+    """
+    v12.6: Retourne toutes les constantes nécessaires pour la PWA.
+    Endpoint: /api/config/constants
+
+    Cette fonction centralise les constantes pour éviter la duplication
+    dans le code JavaScript de la PWA (config.js).
+    """
+    return {
+        "upload": {
+            "chunk_size_bytes": CHUNK_SIZE_DEFAULT,
+            "timeout_hours": UPLOAD_TIMEOUT_HOURS,
+            "max_size_gb": MAX_UPLOAD_SIZE_GB,
+            "max_concurrent": MAX_CONCURRENT_UPLOADS
+        },
+        "hash": {
+            "sample_size_bytes": QUICK_HASH_SAMPLE_SIZE,
+            "threshold_bytes": QUICK_HASH_THRESHOLD
+        },
+        "ignored": {
+            "directories": list(IGNORED_DIRS),
+            "files": list(IGNORED_FILES),
+            "prefixes": list(IGNORED_PREFIXES)
+        },
+        "pwa": {
+            "retry_attempts": PWA_RETRY_ATTEMPTS,
+            "retry_delay_base_ms": PWA_RETRY_DELAY_BASE_MS,
+            "retry_delay_max_ms": PWA_RETRY_DELAY_MAX_MS,
+            "duplicate_history_days": PWA_DUPLICATE_HISTORY_DAYS,
+            "heartbeat_interval_ms": PWA_HEARTBEAT_INTERVAL_MS,
+            "polling_interval_seconds": PWA_POLLING_INTERVAL
+        },
+        "timeouts": {
+            "pwa_disconnection_seconds": AGENT_PWA_DISCONNECTION_TIMEOUT,
+            "cancelling_auto_cancel_seconds": CANCELLING_AUTO_TIMEOUT
+        }
+    }
 
 
 def reload_constants():

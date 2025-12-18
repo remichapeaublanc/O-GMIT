@@ -112,8 +112,8 @@ def _calculate_final_path(
     match = re.match(r"^(.*?) \d+$", raw_volume_name)
     clean_vol_name = match.group(1) if match else raw_volume_name
 
-    # Dossier parent (cadreur)
-    parent_rel_path = f"{project_name}/RUSHES/{shoot_date}/{cadreur}"
+    # Dossier parent (cadreur) - v12.2: Ajout niveau CREW pour Agent macOS
+    parent_rel_path = f"{project_name}/RUSHES/{shoot_date}/CREW/{cadreur}"
     parent_local_path = os.path.join(NAS_MOUNT_PATH, parent_rel_path)
 
     # Template du nom de dossier final

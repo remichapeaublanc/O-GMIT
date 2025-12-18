@@ -10,7 +10,7 @@
  * - Expose les fonctions globales pour les onclick HTML
  */
 
-const PWA_VERSION = '11.5.4';
+const PWA_VERSION = '12.6.0';  // v12.6: Chargement constantes centralisées
 
 // ============================================================
 // INITIALISATION AU CHARGEMENT
@@ -33,10 +33,19 @@ document.addEventListener('DOMContentLoaded', async function() {
     initializeDate();
     console.log('✓ Date initialisée');
 
-    // 3. Auto-détecter le serveur et charger les listes (sans token)
+    // 3. Auto-détecter le serveur et charger les constantes/listes (sans token)
     try {
         await OGMIT.autoDetectServer();
         console.log('✓ Serveur détecté:', OGMIT.config.serverUrl);
+
+        // v12.6: Charger les constantes centralisées depuis le serveur
+        // Si échec, les constantes locales (fallback) seront utilisées
+        const constantsLoaded = await OGMIT.loadConstantsFromServer();
+        if (constantsLoaded) {
+            console.log('✓ Constantes serveur chargées');
+        } else {
+            console.log('⚠ Constantes locales utilisées (fallback)');
+        }
 
         // Charger les listes (public, pas besoin de token)
         await OGMIT.loadConfigLists();

@@ -452,10 +452,11 @@ def init_upload(
         raise
 
     # Construire le chemin de destination finale (même logique que l'agent Python)
-    # Format: {DATA_MOUNT}/{PROJECT}/RUSHES/{DATE}/{CADREUR}/{CARD_NAME}_{IDX}_{CAM}_{CADREUR}_{DATE}
+    # Format: {DATA_MOUNT}/{PROJECT}/RUSHES/{DATE}/{CREW_TYPE}/{CADREUR}/{CARD_NAME}_{IDX}_{CAM}_{CADREUR}_{DATE}
     # v11.5.3: Utilise validated_project_name (pas la valeur client)
     # v12.1: Utilise paths.build_destination_path() pour chemins uniformes
-    dest_base = paths.build_destination_path(validated_project_name, shoot_date, cadreur)
+    # v12.2: crew_type="GUESTS" pour les uploads PWA (invités)
+    dest_base = paths.build_destination_path(validated_project_name, shoot_date, cadreur, crew_type="GUESTS")
 
     # Générer un job_id pour tasks.json (v10.10)
     job_id = f"job_{int(time.time())}_{uuid.uuid4().hex[:8]}"
@@ -900,7 +901,8 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
 
     # Trouver le prochain index disponible pour éviter les conflits
     # Format: {NomCarte}_{IDX}_{CAM}_{CADREUR}_{DATE}
-    dest_base_real = os.path.join(NAS_ROOT_MOUNT_POINT, project_name, "RUSHES", shoot_date, cadreur)
+    # v12.2: Ajout niveau GUESTS pour les uploads PWA (invités)
+    dest_base_real = os.path.join(NAS_ROOT_MOUNT_POINT, project_name, "RUSHES", shoot_date, "GUESTS", cadreur)
     os.makedirs(dest_base_real, exist_ok=True)
 
     # Chercher le prochain index libre (même logique que l'agent Python)
@@ -915,7 +917,8 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
             raise ValueError(f"Trop de dossiers existants pour {clean_source_name}")
 
     # v12.1: Utilise paths.build_final_path() pour chemins uniformes (plus de /nas/)
-    final_path_ui = paths.build_final_path(project_name, shoot_date, cadreur, folder_name)
+    # v12.2: crew_type="GUESTS" pour les uploads PWA (invités)
+    final_path_ui = paths.build_final_path(project_name, shoot_date, cadreur, folder_name, crew_type="GUESTS")
 
     # Déplacer les fichiers assemblés vers la destination finale
     # On doit gérer 2 cas:

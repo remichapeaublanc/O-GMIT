@@ -38,20 +38,37 @@ logging.basicConfig(level=log_level, format='%(asctime)s - %(name)s - %(levelnam
 logger = logging.getLogger(__name__)
 
 # v10.18: Import des timeouts configurables
+# v12.6: Ajout sessions et cleanup intervalles
 try:
-    from constants import CANCELLING_AUTO_TIMEOUT, CLEANUP_INACTIVE_AGENTS_TIMEOUT
+    from constants import (
+        CANCELLING_AUTO_TIMEOUT,
+        CLEANUP_INACTIVE_AGENTS_TIMEOUT,
+        DASHBOARD_SESSION_TIMEOUT,
+        PWA_SESSION_TIMEOUT,
+        BACKUP_INTERVAL_SECONDS,
+        PWA_JOBS_CLEANUP_INTERVAL,
+        TEMP_FOLDERS_CLEANUP_INTERVAL,
+        TEMP_FOLDERS_CLEANUP_TIMEOUT
+    )
 except ImportError:
     CANCELLING_AUTO_TIMEOUT = 30
     CLEANUP_INACTIVE_AGENTS_TIMEOUT = 3600
+    DASHBOARD_SESSION_TIMEOUT = 15
+    PWA_SESSION_TIMEOUT = 30
+    BACKUP_INTERVAL_SECONDS = 86400
+    PWA_JOBS_CLEANUP_INTERVAL = 60
+    TEMP_FOLDERS_CLEANUP_INTERVAL = 3600
+    TEMP_FOLDERS_CLEANUP_TIMEOUT = 86400
 
 # v11.5.3: Timeout pour considérer un job PWA comme "fantôme"
 # Après ce délai sans heartbeat (updated_at), le job est marqué FAILED
 # v12.1: Réduit de 300s à 30s pour permettre reprise rapide après fermeture onglet
 PWA_JOB_TIMEOUT = int(os.environ.get("PWA_JOB_TIMEOUT", "30"))  # 30 secondes par défaut
 
-# v11.5.4: Timeout pour nettoyer les dossiers temp orphelins (24h par défaut)
-TEMP_FOLDER_CLEANUP_TIMEOUT = int(os.environ.get("TEMP_FOLDER_CLEANUP_TIMEOUT", "86400"))  # 24h
-TEMP_FOLDER_CLEANUP_INTERVAL = int(os.environ.get("TEMP_FOLDER_CLEANUP_INTERVAL", "3600"))  # Vérifier toutes les heures
+# v11.5.4: Timeout pour nettoyer les dossiers temp orphelins
+# v12.6: Valeurs chargées depuis constants.py (TEMP_FOLDERS_CLEANUP_*)
+TEMP_FOLDER_CLEANUP_TIMEOUT = TEMP_FOLDERS_CLEANUP_TIMEOUT  # Alias pour compatibilité
+TEMP_FOLDER_CLEANUP_INTERVAL = TEMP_FOLDERS_CLEANUP_INTERVAL  # Alias pour compatibilité
 
 # Import lazy du cache pour éviter import circulaire
 _progress_cache = None
@@ -124,12 +141,12 @@ STATE_LOCK = threading.RLock()
 # v11.0.10: Tracking des sessions dashboard actives (en mémoire uniquement)
 # Structure: {session_id: {"token_name": str, "role": str, "last_seen": float}}
 _dashboard_sessions: Dict[str, Dict[str, Any]] = {}
-DASHBOARD_SESSION_TIMEOUT = 15  # secondes avant de considérer une session inactive
+# v12.6: DASHBOARD_SESSION_TIMEOUT importé depuis constants.py
 
 # v11.1: Tracking des sessions PWA actives (agents web connectés)
 # Structure: {session_id: {"token_name": str, "role": str, "last_seen": float, "user_agent": str}}
 _pwa_sessions: Dict[str, Dict[str, Any]] = {}
-PWA_SESSION_TIMEOUT = 30  # secondes (PWA envoie heartbeat toutes les 10s)
+# v12.6: PWA_SESSION_TIMEOUT importé depuis constants.py
 
 _HAS_DONE_BOOT_BACKUP = False
 
@@ -137,10 +154,10 @@ _HAS_DONE_BOOT_BACKUP = False
 # --- THREAD DE BACKUP AUTOMATIQUE 24H (v9.1) ---
 def _backup_loop():
     """Boucle infinie qui déclenche un backup toutes les 24h."""
-    logger.info("⏰ Démarrage du cycle de Backup Automatique (24h).")
+    logger.info(f"⏰ Démarrage du cycle de Backup Automatique ({BACKUP_INTERVAL_SECONDS}s).")
     while True:
-        # Attente 24h (86400 secondes)
-        time.sleep(86400)
+        # v12.6: Intervalle configurable via constants.yaml
+        time.sleep(BACKUP_INTERVAL_SECONDS)
         trigger_manual_backup("auto_daily")
 
 
@@ -168,7 +185,8 @@ def _cleanup_stale_pwa_jobs_loop():
     logger.info(f"⏰ Démarrage cleanup jobs PWA (timeout={PWA_JOB_TIMEOUT}s)")
 
     while True:
-        time.sleep(60)  # Vérifier toutes les minutes
+        # v12.6: Intervalle configurable via constants.yaml
+        time.sleep(PWA_JOBS_CLEANUP_INTERVAL)
 
         try:
             current_time = time.time()
@@ -255,9 +273,9 @@ def _cleanup_orphan_temp_folders_loop():
     """
     import shutil
 
-    # Chemin du dossier temp
-    DATA_DIR = os.environ.get("DATA_DIR", "/volume1/O-GMIT_Data")
-    UPLOADS_TEMP_DIR = os.path.join(DATA_DIR, ".uploads_temp")
+    # Chemin du dossier temp uploads - cohérent avec upload.py
+    # Utilise UPLOADS_DIR défini dans docker-compose.yml (ligne 103)
+    UPLOADS_TEMP_DIR = os.environ.get("UPLOADS_DIR", "/app/mnt_data/.uploads_temp")
 
     logger.info(f"⏰ Démarrage cleanup dossiers temp (timeout={TEMP_FOLDER_CLEANUP_TIMEOUT}s, interval={TEMP_FOLDER_CLEANUP_INTERVAL}s)")
 

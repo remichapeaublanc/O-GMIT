@@ -108,7 +108,8 @@ function ArchivesSection({
       </button>
 
       {/* Contenu (HistoryPanel) - v11.1: Garder monté mais caché pour préserver l'état des filtres */}
-      <div className={`p-4 pt-0 bg-ogmit-bg/30 ${isExpanded ? '' : 'hidden'}`}>
+      {/* v12.2: Espacement identique en haut et en bas (supprimé pt-0) */}
+      <div className={`p-4 bg-ogmit-bg/30 ${isExpanded ? '' : 'hidden'}`}>
         <HistoryPanel
           jobs={archivedJobs}
           todayJobs={activeJobs}

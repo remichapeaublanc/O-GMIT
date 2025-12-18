@@ -25,7 +25,8 @@ from constants import (
     CLEANUP_INACTIVE_AGENTS_TIMEOUT,
     AGENT_POLLING_INTERVAL,
     PWA_POLLING_INTERVAL,
-    DASHBOARD_POLLING_INTERVAL
+    DASHBOARD_POLLING_INTERVAL,
+    get_pwa_constants
 )
 from models import AddEntryRequest
 
@@ -169,3 +170,21 @@ def api_get_timeouts():
             "dashboard": DASHBOARD_POLLING_INTERVAL
         }
     }
+
+
+@router.get("/constants")
+def api_get_pwa_constants():
+    """
+    v12.6: Retourne toutes les constantes centralisées pour la PWA (endpoint public).
+
+    Cet endpoint permet à la PWA de charger les constantes depuis l'API
+    au lieu de les avoir hardcodées dans config.js.
+
+    Constantes retournées:
+    - upload: chunk_size, timeout, max_size, max_concurrent
+    - hash: sample_size, threshold
+    - ignored: directories, files, prefixes
+    - pwa: retry, heartbeat, duplicate_history
+    - timeouts: pwa_disconnection, cancelling_auto_cancel
+    """
+    return get_pwa_constants()

@@ -55,13 +55,20 @@ console_handler = logging.StreamHandler()
 console_handler.setFormatter(formatter)
 root_logger.addHandler(console_handler)
 
-# Handler Fichier (RotatingFileHandler)
-# 5 Mo max par fichier, garde 3 archives (api.log, api.log.1, api.log.2, api.log.3)
+# v12.6: Import version depuis constants.py (source de vérité unique)
 try:
+    from constants import API_VERSION
+except ImportError:
+    API_VERSION = "1.5.0"  # Fallback
+
+# Handler Fichier (RotatingFileHandler)
+# v12.6: Configuration chargée depuis constants.yaml
+try:
+    from constants import LOG_MAX_BYTES, LOG_BACKUP_COUNT
     file_handler = RotatingFileHandler(
         LOG_FILE,
-        maxBytes=5 * 1024 * 1024,  # 5 Mo
-        backupCount=3,
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
         encoding='utf-8'
     )
     file_handler.setFormatter(formatter)
@@ -76,19 +83,29 @@ NAS_ROOT_MOUNT_POINT = os.environ.get("NAS_MOUNT", "/app/mnt_data")
 
 # --- CHARGEMENT CONFIGURATION CENTRALISÉE ---
 CONFIG_FILE = os.environ.get("CONFIG_FILE_PATH", "/app/config/settings.yaml")
+# v12.6: network.yaml pour les ports et IPs
+NETWORK_FILE = os.path.join(os.path.dirname(CONFIG_FILE), "network.yaml")
+
 
 def load_cors_origins():
     """
-    Charge les origines CORS depuis settings.yaml.
-    Génère automatiquement les origines à partir de network.* et urls.*
+    v12.6: Charge les origines CORS depuis settings.yaml et network.yaml.
+    Les ports sont maintenant chargés depuis network.yaml (source de vérité unique).
     """
     origins = []
 
     try:
+        # Charger settings.yaml pour URLs publiques et extra_origins
         with open(CONFIG_FILE, 'r') as f:
             config = yaml.safe_load(f)
 
-        # 1. URLs publiques (HTTPS)
+        # Charger network.yaml pour les IPs et ports (v12.6)
+        network_config = {}
+        if os.path.exists(NETWORK_FILE):
+            with open(NETWORK_FILE, 'r') as f:
+                network_config = yaml.safe_load(f) or {}
+
+        # 1. URLs publiques (HTTPS) depuis settings.yaml
         urls = config.get('urls', {})
         if urls.get('api'):
             origins.append(urls['api'])
@@ -97,21 +114,44 @@ def load_cors_origins():
         if urls.get('dashboard'):
             origins.append(urls['dashboard'])
 
-        # 2. URLs locales générées depuis network.*
-        network = config.get('network', {})
-        nas_ip = network.get('nas_local_ip', 'localhost')
-        nas_name = network.get('nas_local_name', 'localhost')
-        nas_vpn = network.get('nas_vpn_name', 'localhost')
-        api_port = network.get('api_port', 9001)
+        # 2. URLs locales générées depuis network.yaml (v12.6)
+        network = network_config.get('network', {})
+        nas_ip = network.get('nas_ip', '192.168.1.200')
+        nas_hostname = network.get('nas_hostname', '')
 
-        # Ports des interfaces (PWA: 8010, Dashboard: 8501)
-        local_ports = [8010, 8501, 8080]
-        for port in local_ports:
+        # Ports des interfaces depuis network.yaml (v12.6: plus de hardcoding)
+        ports = network_config.get('ports', {})
+        interface_ports = []
+
+        # Backup: dashboard et PWA
+        backup_ports = ports.get('backup', {})
+        if backup_ports.get('dash'):
+            interface_ports.append(backup_ports['dash'])
+        if backup_ports.get('pwa'):
+            interface_ports.append(backup_ports['pwa'])
+
+        # Prep: dashboard
+        prep_ports = ports.get('prep', {})
+        if prep_ports.get('dash'):
+            interface_ports.append(prep_ports['dash'])
+
+        # Hub
+        if ports.get('hub'):
+            interface_ports.append(ports['hub'])
+
+        # VPN hostname (Tailscale)
+        vpn = network_config.get('vpn', {})
+        nas_vpn = vpn.get('nas_tailscale_hostname', '')
+
+        # Génération des origines pour chaque port et chaque host
+        for port in interface_ports:
             origins.append(f"http://{nas_ip}:{port}")
-            origins.append(f"http://{nas_name}:{port}")
-            origins.append(f"http://{nas_vpn}:{port}")
+            if nas_hostname:
+                origins.append(f"http://{nas_hostname}:{port}")
+            if nas_vpn:
+                origins.append(f"http://{nas_vpn}:{port}")
 
-        # 3. Origines supplémentaires (localhost pour dev)
+        # 3. Origines supplémentaires (localhost pour dev, etc.)
         cors_config = config.get('cors', {})
         extra = cors_config.get('extra_origins', [])
         origins.extend(extra)
@@ -120,19 +160,18 @@ def load_cors_origins():
 
     except Exception as e:
         logger.warning(f"Impossible de charger {CONFIG_FILE}: {e}")
-        # Fallback minimal
+        # Fallback minimal - ne devrait jamais arriver en production
         origins = [
-            "http://localhost:8080",
             "http://localhost:8501",
-            "http://localhost:5173",
+            "http://localhost:8010",
         ]
 
     return origins
 
 # --- APPLICATION FASTAPI ---
 app = FastAPI(
-    title="O-GMIT Orchestrator API",
-    version="12.0.0",
+    title="O-GMIT B1 Backup API",
+    version=API_VERSION,
     description="API de gestion des transferts de rushes vidéo"
 )
 
@@ -205,12 +244,12 @@ try:
 except Exception as e:
     logger.warning(f"⚠️ Initialisation index SQLite: {e}")
 
-logger.info(f"🚀 O-GMIT API v10.18 démarrée")
+logger.info(f"🚀 O-GMIT B1 Backup API v{API_VERSION} démarrée")
 logger.info(f"📝 Logs fichier: {LOG_FILE}")
 
-# v10.18: Log centralisé au démarrage
+# Log centralisé au démarrage
 try:
     from unified_logs import log_system
-    log_system("INFO", "API Server démarré (v10.18)", details={"log_file": LOG_FILE})
+    log_system("INFO", f"API Server démarré (v{API_VERSION})", details={"log_file": LOG_FILE})
 except Exception as e:
     logger.warning(f"⚠️ Unified logs non disponible: {e}")

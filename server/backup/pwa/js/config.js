@@ -721,6 +721,92 @@ function validateDate() {
     return true;
 }
 
+// ============================================================
+// CHARGEMENT DES CONSTANTES DEPUIS LE SERVEUR (v12.6)
+// ============================================================
+
+/**
+ * v12.6: Charge les constantes depuis l'API au lieu d'utiliser les valeurs hardcodées.
+ * Cette fonction est appelée au démarrage de la PWA (app.js).
+ *
+ * Les constantes locales (définies en haut de ce fichier) servent de fallback
+ * si le serveur n'est pas accessible.
+ *
+ * @returns {Promise<boolean>} true si chargement réussi, false sinon
+ */
+async function loadConstantsFromServer() {
+    try {
+        // Récupérer l'URL du serveur (peut déjà être configurée ou auto-détectée)
+        let serverUrl = config.serverUrl;
+        if (!serverUrl) {
+            serverUrl = await autoDetectServer();
+            if (!serverUrl) {
+                console.warn('[PWA] loadConstantsFromServer: serveur non trouvé, utilisation constantes locales');
+                return false;
+            }
+        }
+
+        // Timeout court pour ne pas bloquer le démarrage
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+        const response = await fetch(`${serverUrl}/api/config/constants`, {
+            method: 'GET',
+            signal: controller.signal
+        });
+
+        clearTimeout(timeoutId);
+
+        if (!response.ok) {
+            console.warn(`[PWA] loadConstantsFromServer: HTTP ${response.status}, utilisation constantes locales`);
+            return false;
+        }
+
+        const data = await response.json();
+
+        // Mettre à jour les constantes dans OGMIT
+        // Note: On utilise Object.assign car les const ne peuvent pas être réassignées
+        Object.assign(window.OGMIT, {
+            // Upload
+            CHUNK_SIZE: data.upload?.chunk_size_bytes ?? CHUNK_SIZE,
+
+            // Retry
+            RETRY_ATTEMPTS: data.pwa?.retry_attempts ?? RETRY_ATTEMPTS,
+            RETRY_DELAY_BASE: data.pwa?.retry_delay_base_ms ?? RETRY_DELAY_BASE,
+            RETRY_DELAY_MAX: data.pwa?.retry_delay_max_ms ?? RETRY_DELAY_MAX,
+
+            // Hash
+            QUICK_HASH_SAMPLE_SIZE: data.hash?.sample_size_bytes ?? QUICK_HASH_SAMPLE_SIZE,
+            QUICK_HASH_THRESHOLD: data.hash?.threshold_bytes ?? QUICK_HASH_THRESHOLD,
+
+            // Ignored (arrays)
+            IGNORED_FILES: data.ignored?.files ?? IGNORED_FILES,
+            IGNORED_PREFIXES: data.ignored?.prefixes ?? IGNORED_PREFIXES,
+            IGNORED_DIRS: data.ignored?.directories ?? IGNORED_DIRS,
+
+            // PWA specific
+            DUPLICATE_HISTORY_DAYS: data.pwa?.duplicate_history_days ?? DUPLICATE_HISTORY_DAYS,
+            PWA_HEARTBEAT_INTERVAL: data.pwa?.heartbeat_interval_ms ?? PWA_HEARTBEAT_INTERVAL
+        });
+
+        console.log('[PWA] ✅ Constantes chargées depuis serveur:', {
+            chunk_size: window.OGMIT.CHUNK_SIZE,
+            ignored_dirs: window.OGMIT.IGNORED_DIRS.length,
+            ignored_files: window.OGMIT.IGNORED_FILES.length
+        });
+
+        return true;
+
+    } catch (e) {
+        if (e.name === 'AbortError') {
+            console.warn('[PWA] loadConstantsFromServer: timeout, utilisation constantes locales');
+        } else {
+            console.warn('[PWA] loadConstantsFromServer: erreur', e.message, ', utilisation constantes locales');
+        }
+        return false;
+    }
+}
+
 // Exporter pour les autres modules
 window.OGMIT = window.OGMIT || {};
 Object.assign(window.OGMIT, {
@@ -755,6 +841,7 @@ Object.assign(window.OGMIT, {
     cleanAndSaveToken,
     clearSavedToken,
     autoDetectServer,
+    loadConstantsFromServer,  // v12.6: Chargement constantes centralisées
     loadConfigLists,
     populateSelect,
     handleCadreurChange,

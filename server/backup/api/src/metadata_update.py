@@ -181,6 +181,40 @@ def _cleanup_empty_parents(path: str, stop_at: str):
         current = parent
 
 
+def _extract_crew_type_from_path(path: str) -> str:
+    """
+    v12.2: Extrait le crew_type (CREW ou GUESTS) depuis un chemin existant.
+
+    Format attendu (nouveau): {NAS}/PROJECT/RUSHES/DATE/CREW_TYPE/CADREUR/FOLDER
+    Format legacy: {NAS}/PROJECT/RUSHES/DATE/CADREUR/FOLDER
+
+    Returns:
+        "CREW" ou "GUESTS" si trouvé, "CREW" par défaut (rétrocompatibilité)
+    """
+    if not path:
+        return "CREW"
+
+    # Normaliser le chemin
+    parts = path.replace("\\", "/").split("/")
+
+    # Chercher l'index de "RUSHES"
+    try:
+        rushes_idx = parts.index("RUSHES")
+    except ValueError:
+        return "CREW"  # Pas de RUSHES dans le chemin, défaut
+
+    # Après RUSHES: DATE, puis CREW_TYPE ou CADREUR
+    # Format: .../RUSHES/DATE/CREW_TYPE/CADREUR/...
+    # On vérifie si le segment après DATE est "CREW" ou "GUESTS"
+    if len(parts) > rushes_idx + 2:
+        potential_crew_type = parts[rushes_idx + 2]
+        if potential_crew_type in ("CREW", "GUESTS"):
+            return potential_crew_type
+
+    # Si pas trouvé, c'est l'ancien format sans CREW_TYPE
+    return "CREW"
+
+
 def validate_update_request(
     job: Dict[str, Any],
     new_cadreur: Optional[str],
@@ -297,9 +331,14 @@ def calculate_new_path(
     current_folder_name = os.path.basename(current_path_local)
     volume_name = _extract_volume_name_from_folder(current_folder_name)
 
+    # v12.2: Extraire le crew_type du chemin actuel (CREW ou GUESTS)
+    # Préserve le type d'équipe lors des modifications de métadonnées
+    crew_type = _extract_crew_type_from_path(current_path_local)
+
     # Construire le nouveau chemin parent
     # v12.1: Utilise paths.build_destination_path() (plus de /nas/)
-    new_parent_local = paths.build_destination_path(project_name, final_date, final_cadreur)
+    # v12.2: Propage le crew_type extrait du chemin source
+    new_parent_local = paths.build_destination_path(project_name, final_date, final_cadreur, crew_type=crew_type)
 
     # Construire le template de nom de dossier
     # Format: {volume}_{idx:02d}_{camera}_{cadreur}_{date}

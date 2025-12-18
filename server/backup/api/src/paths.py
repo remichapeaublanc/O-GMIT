@@ -130,39 +130,41 @@ def is_legacy_path(path: str) -> bool:
     return path.startswith(LEGACY_PREFIX + "/") or path == LEGACY_PREFIX
 
 
-def build_destination_path(project_name: str, shoot_date: str, cadreur: str) -> str:
+def build_destination_path(project_name: str, shoot_date: str, cadreur: str, crew_type: str = "CREW") -> str:
     """
     Construit le chemin de destination pour un transfert.
 
-    Format: /app/mnt_data/{PROJECT}/RUSHES/{DATE}/{CADREUR}
+    Format: /app/mnt_data/{PROJECT}/RUSHES/{DATE}/{CREW_TYPE}/{CADREUR}
 
     Args:
         project_name: Nom du projet (ex: DEMO-PROJECT)
         shoot_date: Date de tournage (ex: 2025-12-08)
         cadreur: Nom du cadreur (ex: REMI)
+        crew_type: Type d'équipe - "CREW" (Agent macOS) ou "GUESTS" (PWA invités)
 
     Returns:
         Chemin complet de destination
     """
-    return os.path.join(DATA_MOUNT, project_name, "RUSHES", shoot_date, cadreur)
+    return os.path.join(DATA_MOUNT, project_name, "RUSHES", shoot_date, crew_type, cadreur)
 
 
-def build_final_path(project_name: str, shoot_date: str, cadreur: str, folder_name: str) -> str:
+def build_final_path(project_name: str, shoot_date: str, cadreur: str, folder_name: str, crew_type: str = "CREW") -> str:
     """
     Construit le chemin final d'un dossier de transfert.
 
-    Format: /app/mnt_data/{PROJECT}/RUSHES/{DATE}/{CADREUR}/{FOLDER}
+    Format: /app/mnt_data/{PROJECT}/RUSHES/{DATE}/{CREW_TYPE}/{CADREUR}/{FOLDER}
 
     Args:
         project_name: Nom du projet
         shoot_date: Date de tournage
         cadreur: Nom du cadreur
         folder_name: Nom du dossier (ex: Untitled_01_FX3_REMI_2025-12-08)
+        crew_type: Type d'équipe - "CREW" (Agent macOS) ou "GUESTS" (PWA invités)
 
     Returns:
         Chemin complet final
     """
-    return os.path.join(DATA_MOUNT, project_name, "RUSHES", shoot_date, cadreur, folder_name)
+    return os.path.join(DATA_MOUNT, project_name, "RUSHES", shoot_date, crew_type, cadreur, folder_name)
 
 
 def get_relative_path(full_path: str) -> str:
