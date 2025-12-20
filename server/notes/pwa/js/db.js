@@ -1,16 +1,20 @@
 /**
  * O-GMIT Notes - IndexedDB via Dexie.js
  * ======================================
- * Stockage offline-first avec synchronisation.
+ * Stockage offline-first avec nouveaux champs:
+ * - rating (étoiles 0-5)
+ * - time_of_day (matin, midi, soir...)
+ * - location_tags (désert, mer, route...)
+ * - other_operators (autres cadreurs présents)
+ * - GPS (latitude, longitude, accuracy)
  */
 
 // Initialiser Dexie
-const db = new Dexie('ogmit_notes');
+const db = new Dexie('ogmit_notes_v2');
 
 // Schéma de la base de données
 db.version(1).stores({
-    notes: 'id, operator, day, updated_at, synced, conflict',
-    images: 'id, noteId, created_at',
+    notes: 'id, operator, day, updated_at, synced, archived',
     sync_queue: '++id, type, created_at, retry_count',
     preferences: 'key'
 });
@@ -27,28 +31,60 @@ function generateUUID() {
 }
 
 /**
+ * Crée une nouvelle note avec tous les champs
+ */
+function createNote(data) {
+    const now = new Date().toISOString();
+    const today = new Date().toISOString().split('T')[0];
+
+    return {
+        id: data.id || generateUUID(),
+        content: data.content || '',
+        operator: data.operator || '',
+        camera: data.camera || null,
+        day: data.day || today,
+
+        // Nouveaux champs
+        rating: data.rating || 0,
+        time_of_day: data.time_of_day || null,
+        other_operators: data.other_operators || [],
+        location_tags: data.location_tags || [],
+        custom_tags: data.custom_tags || [],
+
+        // GPS
+        latitude: data.latitude || null,
+        longitude: data.longitude || null,
+        gps_accuracy: data.gps_accuracy || null,
+
+        // Métadonnées
+        scene: data.scene || null,
+        shot: data.shot || null,
+
+        // Timestamps et versioning
+        created_at: data.created_at || now,
+        updated_at: now,
+        version: data.version || 1,
+
+        // Sync status
+        synced: false,
+        archived: false
+    };
+}
+
+/**
  * Sauvegarde une note (locale + queue de sync)
  */
 async function saveNote(noteData) {
-    const now = new Date().toISOString();
+    const note = createNote(noteData);
 
-    // Préparer la note
-    const note = {
-        id: noteData.id || generateUUID(),
-        content: noteData.content,
-        operator: noteData.operator,
-        scene: noteData.scene || null,
-        shot: noteData.shot || null,
-        camera: noteData.camera || null,
-        day: noteData.day || null,
-        tags: noteData.tags || [],
-        created_at: noteData.created_at || now,
-        updated_at: now,
-        version: (noteData.version || 0) + 1,
-        synced: false,
-        conflict: false,
-        images: noteData.images || []
-    };
+    // Si c'est une mise à jour, incrémenter la version
+    if (noteData.id) {
+        const existing = await db.notes.get(noteData.id);
+        if (existing) {
+            note.version = (existing.version || 0) + 1;
+            note.created_at = existing.created_at;
+        }
+    }
 
     // Transaction atomique : note + queue
     await db.transaction('rw', [db.notes, db.sync_queue], async () => {
@@ -59,23 +95,35 @@ async function saveNote(noteData) {
         await db.sync_queue.add({
             type: 'NOTE',
             action: 'UPSERT',
-            payload: note,
-            created_at: now,
+            note_id: note.id,
+            created_at: new Date().toISOString(),
             retry_count: 0
         });
     });
 
-    // Déclencher sync si online
-    triggerSync();
-
+    console.log('[DB] Note saved:', note.id);
     return note;
 }
 
 /**
  * Récupère toutes les notes
  */
-async function getAllNotes() {
-    return await db.notes.orderBy('updated_at').reverse().toArray();
+async function getAllNotes(filter = 'all') {
+    let query = db.notes.orderBy('updated_at').reverse();
+
+    const notes = await query.toArray();
+
+    // Filtrer selon le paramètre
+    switch (filter) {
+        case 'pending':
+            return notes.filter(n => !n.synced && !n.archived);
+        case 'synced':
+            return notes.filter(n => n.synced && !n.archived);
+        case 'archived':
+            return notes.filter(n => n.archived);
+        default:
+            return notes.filter(n => !n.archived);
+    }
 }
 
 /**
@@ -89,118 +137,75 @@ async function getNoteById(id) {
  * Supprime une note
  */
 async function deleteNote(id) {
-    const now = new Date().toISOString();
-
     await db.transaction('rw', [db.notes, db.sync_queue], async () => {
-        // Supprimer localement
         await db.notes.delete(id);
 
-        // Ajouter à la queue
+        // Ajouter à la queue de sync
         await db.sync_queue.add({
             type: 'NOTE',
             action: 'DELETE',
-            payload: { id },
-            created_at: now,
+            note_id: id,
+            created_at: new Date().toISOString(),
             retry_count: 0
         });
     });
 
-    triggerSync();
+    console.log('[DB] Note deleted:', id);
 }
 
 /**
  * Récupère les notes non synchronisées
  */
 async function getUnsyncedNotes() {
-    return await db.notes.where('synced').equals(false).toArray();
+    return await db.notes.where('synced').equals(0).toArray();
 }
 
 /**
- * Récupère les notes en conflit
+ * Récupère les notes à synchroniser (non archivées, non synced)
  */
-async function getConflictNotes() {
-    return await db.notes.where('conflict').equals(true).toArray();
+async function getNotesToSync() {
+    const notes = await db.notes.toArray();
+    return notes.filter(n => !n.synced && !n.archived);
 }
 
 /**
- * Marque une note comme synchronisée
+ * Marque des notes comme synchronisées
  */
-async function markNoteSynced(id) {
-    await db.notes.update(id, { synced: true });
+async function markNotesSynced(noteIds) {
+    await db.notes.where('id').anyOf(noteIds).modify({ synced: true });
+    console.log('[DB] Notes marked as synced:', noteIds.length);
 }
 
 /**
- * Marque une note en conflit
+ * Archive des notes après confirmation serveur
  */
-async function markNoteConflict(id, serverVersion) {
-    await db.notes.update(id, {
-        conflict: true,
-        server_version: serverVersion
+async function archiveNotes(noteIds) {
+    await db.notes.where('id').anyOf(noteIds).modify({
+        archived: true,
+        synced: true
     });
+    console.log('[DB] Notes archived:', noteIds.length);
 }
 
 /**
- * Résout un conflit (garde version locale ou serveur)
+ * Vide la queue de sync pour les notes données
  */
-async function resolveNoteConflict(id, keepVersion) {
-    const note = await db.notes.get(id);
+async function clearSyncQueue(noteIds) {
+    if (!noteIds || noteIds.length === 0) return;
 
-    if (!note) return;
+    await db.sync_queue
+        .where('note_id')
+        .anyOf(noteIds)
+        .delete();
 
-    if (keepVersion === 'server' && note.server_version) {
-        // Remplacer par la version serveur
-        const serverNote = {
-            ...note.server_version,
-            synced: true,
-            conflict: false,
-            server_version: null
-        };
-        await db.notes.put(serverNote);
-    } else {
-        // Garder la version locale, réessayer la sync
-        await db.notes.update(id, {
-            conflict: false,
-            server_version: null,
-            version: note.version + 1
-        });
-
-        // Réajouter à la queue
-        const updatedNote = await db.notes.get(id);
-        await db.sync_queue.add({
-            type: 'NOTE',
-            action: 'UPSERT',
-            payload: updatedNote,
-            created_at: new Date().toISOString(),
-            retry_count: 0
-        });
-
-        triggerSync();
-    }
+    console.log('[DB] Sync queue cleared for:', noteIds.length, 'notes');
 }
 
 /**
- * Sauvegarde une image
+ * Récupère le nombre d'éléments dans la queue
  */
-async function saveImage(blob, noteId = null) {
-    const id = generateUUID();
-
-    await db.images.add({
-        id,
-        noteId,
-        blob,
-        mimeType: blob.type,
-        size: blob.size,
-        created_at: new Date().toISOString()
-    });
-
-    return id;
-}
-
-/**
- * Récupère une image
- */
-async function getImage(id) {
-    return await db.images.get(id);
+async function getSyncQueueCount() {
+    return await db.sync_queue.count();
 }
 
 /**
@@ -222,15 +227,43 @@ async function getPreference(key, defaultValue = null) {
  * Statistiques locales
  */
 async function getLocalStats() {
-    const totalNotes = await db.notes.count();
-    const unsyncedNotes = await db.notes.where('synced').equals(false).count();
-    const conflictNotes = await db.notes.where('conflict').equals(true).count();
+    const allNotes = await db.notes.toArray();
     const queueSize = await db.sync_queue.count();
 
     return {
-        totalNotes,
-        unsyncedNotes,
-        conflictNotes,
-        queueSize
+        totalNotes: allNotes.length,
+        activeNotes: allNotes.filter(n => !n.archived).length,
+        unsyncedNotes: allNotes.filter(n => !n.synced && !n.archived).length,
+        archivedNotes: allNotes.filter(n => n.archived).length,
+        queueSize: queueSize
     };
 }
+
+/**
+ * Efface toutes les données locales (pour debug)
+ */
+async function clearAllData() {
+    await db.notes.clear();
+    await db.sync_queue.clear();
+    console.log('[DB] All data cleared');
+}
+
+// Export pour utilisation globale
+window.notesDB = {
+    generateUUID,
+    createNote,
+    saveNote,
+    getAllNotes,
+    getNoteById,
+    deleteNote,
+    getUnsyncedNotes,
+    getNotesToSync,
+    markNotesSynced,
+    archiveNotes,
+    clearSyncQueue,
+    getSyncQueueCount,
+    savePreference,
+    getPreference,
+    getLocalStats,
+    clearAllData
+};

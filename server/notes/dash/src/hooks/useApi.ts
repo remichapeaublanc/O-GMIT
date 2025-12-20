@@ -1,0 +1,132 @@
+import { useCallback } from 'react'
+import type { Note, Task, Stats } from '../App'
+
+const API_BASE = '/api'
+const API_TOKEN = 'demo_admin_xxxxxxxxxxxxxxxx' // Token partagé avec B1/B2
+
+interface FetchNotesParams {
+  filter?: string
+  operator?: string
+  day?: string
+  limit?: number
+  offset?: number
+}
+
+export function useApi() {
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-API-Token': API_TOKEN
+  }
+
+  const fetchNotes = useCallback(async (params: FetchNotesParams = {}): Promise<Note[]> => {
+    const queryParams = new URLSearchParams()
+    if (params.filter && params.filter !== 'all') queryParams.set('filter', params.filter)
+    if (params.operator) queryParams.set('operator', params.operator)
+    if (params.day) queryParams.set('day', params.day)
+    if (params.limit) queryParams.set('limit', params.limit.toString())
+    if (params.offset) queryParams.set('offset', params.offset.toString())
+
+    const url = `${API_BASE}/notes${queryParams.toString() ? '?' + queryParams.toString() : ''}`
+    const response = await fetch(url, { headers })
+
+    if (!response.ok) {
+      throw new Error(`Erreur API: ${response.status}`)
+    }
+
+    const data = await response.json()
+    return data.notes || []
+  }, [])
+
+  const fetchStats = useCallback(async (): Promise<Stats> => {
+    const response = await fetch(`${API_BASE}/stats`, { headers })
+
+    if (!response.ok) {
+      throw new Error(`Erreur API: ${response.status}`)
+    }
+
+    return response.json()
+  }, [])
+
+  const fetchTasks = useCallback(async (): Promise<Task[]> => {
+    const response = await fetch(`${API_BASE}/tasks`, { headers })
+
+    if (!response.ok) {
+      throw new Error(`Erreur API: ${response.status}`)
+    }
+
+    const data = await response.json()
+    return data.tasks || []
+  }, [])
+
+  const linkNoteToTask = useCallback(async (noteId: string, taskId: string): Promise<void> => {
+    const response = await fetch(`${API_BASE}/notes/${noteId}/link`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ task_id: taskId, link_type: 'task' })
+    })
+
+    if (!response.ok) {
+      throw new Error(`Erreur liaison: ${response.status}`)
+    }
+  }, [])
+
+  const unlinkNote = useCallback(async (noteId: string): Promise<void> => {
+    const response = await fetch(`${API_BASE}/notes/${noteId}/unlink`, {
+      method: 'POST',
+      headers
+    })
+
+    if (!response.ok) {
+      throw new Error(`Erreur déliaison: ${response.status}`)
+    }
+  }, [])
+
+  const autoMatch = useCallback(async (): Promise<{ matched: number; failed: number }> => {
+    const response = await fetch(`${API_BASE}/notes/auto-match`, {
+      method: 'POST',
+      headers
+    })
+
+    if (!response.ok) {
+      throw new Error(`Erreur auto-match: ${response.status}`)
+    }
+
+    return response.json()
+  }, [])
+
+  const updateNote = useCallback(async (noteId: string, updates: Partial<Note>): Promise<Note> => {
+    const response = await fetch(`${API_BASE}/notes/${noteId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(updates)
+    })
+
+    if (!response.ok) {
+      throw new Error(`Erreur mise à jour: ${response.status}`)
+    }
+
+    return response.json()
+  }, [])
+
+  const deleteNote = useCallback(async (noteId: string): Promise<void> => {
+    const response = await fetch(`${API_BASE}/notes/${noteId}`, {
+      method: 'DELETE',
+      headers
+    })
+
+    if (!response.ok) {
+      throw new Error(`Erreur suppression: ${response.status}`)
+    }
+  }, [])
+
+  return {
+    fetchNotes,
+    fetchStats,
+    fetchTasks,
+    linkNoteToTask,
+    unlinkNote,
+    autoMatch,
+    updateNote,
+    deleteNote
+  }
+}

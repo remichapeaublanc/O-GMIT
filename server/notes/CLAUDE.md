@@ -1,6 +1,6 @@
 # B3 NOTES - Contexte Claude Code
 
-**Version brique:** v0.2.0
+**Version brique:** v0.4.0
 **Version globale:** v12.5.0
 **Statut:** PROTOTYPE (fonctionnel)
 **Date:** 2025-12-15
@@ -16,24 +16,25 @@
 | Container | Image | Port | Description |
 |-----------|-------|------|-------------|
 | `ogmit-notes-api` | Python FastAPI | 9003 | Backend API + SQLite |
-| `ogmit-notes-pwa` | nginx:alpine | 8030 | PWA Offline-First |
+| `ogmit-notes-pwa` | nginx:alpine | 8030 | PWA Offline-First (cadreurs) |
+| `ogmit-notes-dash` | React + nginx | 8503 | Dashboard admin |
 
 ### Architecture
 
 ```
-┌─────────────────┐     ┌─────────────────────┐
-│   notes-api     │     │     notes-pwa       │
-│   (FastAPI)     │     │   (nginx:alpine)    │
-│   Port 9003     │     │   Port 8030         │
-├─────────────────┤     ├─────────────────────┤
-│ - REST API      │     │ - HTML/CSS/JS       │
-│ - SQLite DB     │     │ - Service Worker    │
-│ - Sync conflicts│     │ - IndexedDB/Dexie   │
-│ - Auth tokens   │     │ - Offline-first     │
-└─────────────────┘     └─────────────────────┘
-        │                        │
-        └────────────────────────┘
-              Sync bidirectionnel
+┌─────────────────┐     ┌─────────────────────┐     ┌─────────────────────┐
+│   notes-api     │     │     notes-pwa       │     │     notes-app       │
+│   (FastAPI)     │     │   (nginx:alpine)    │     │    (Capacitor)      │
+│   Port 9003     │     │   Port 8030         │     │   iOS/Android       │
+├─────────────────┤     ├─────────────────────┤     ├─────────────────────┤
+│ - REST API      │     │ - HTML/CSS/JS       │     │ - SQLite natif      │
+│ - SQLite DB     │     │ - Service Worker    │     │ - GPS plugin natif  │
+│ - Sync conflicts│     │ - IndexedDB/Dexie   │     │ - Pas d'éviction 7j │
+│ - Auth tokens   │     │ - Offline-first     │     │ - App Store / APK   │
+└─────────────────┘     └─────────────────────┘     └─────────────────────┘
+        │                        │                          │
+        └────────────────────────┴──────────────────────────┘
+                        Sync bidirectionnel
 ```
 
 ---
@@ -67,6 +68,7 @@
 /Volumes/O-GMIT_Server/notes/
 ├── api/src/                    # ✅ Backend FastAPI
 ├── pwa/                        # ✅ PWA HTML/JS/CSS
+├── app/                        # ✅ Application Capacitor (iOS/Android)
 ├── docs/                       # ✅ Documentation B3
 └── */Dockerfile                # ✅ Build containers
 ```
@@ -110,6 +112,25 @@ pwa/
 │   └── main.css                # Styles
 └── assets/
     └── icons/                  # Icônes PWA
+```
+
+### Structure App Capacitor (`notes/app/`) - v0.4.0
+
+```
+app/
+├── src/                        # Code source web
+│   ├── index.html              # Interface adaptée Capacitor
+│   ├── css/main.css            # Styles (identique PWA)
+│   └── js/
+│       ├── app.js              # Logique principale (adaptée)
+│       ├── db-sqlite.js        # SQLite natif / localStorage fallback
+│       └── sync.js             # Synchronisation (adaptée)
+├── ios/                        # Projet Xcode (généré)
+├── android/                    # Projet Android Studio (généré)
+├── capacitor.config.ts         # Configuration Capacitor
+├── package.json                # Dépendances npm
+├── scripts/build.sh            # Script de build
+└── README.md                   # Documentation Capacitor
 ```
 
 ### Base de données
@@ -213,6 +234,52 @@ Lier une note à un rush vidéo via :
 - Numéro de clip
 - Heure approximative
 
+### 5. Mitigations iOS (v0.3.0)
+
+Suite à l'audit PWA externe, des mitigations ont été ajoutées :
+
+- **Bannière avertissement iOS** : Alerte sur le risque d'éviction 7 jours (réapparaît tous les 7j)
+- **Export JSON/CSV** : Backup local des notes vers Fichiers/iCloud
+- **Guide installation amélioré** : Instructions claires "Sur l'écran d'accueil"
+- **Retry automatique sync** : 3 tentatives avec exponential backoff
+
+### 6. GPS optimisé (v0.3.0)
+
+- GPS activé uniquement sur le formulaire de note
+- Arrêt automatique en sortie de formulaire ou page cachée
+- Cleanup proper pour éviter fuites de ressources
+
+### 7. Application Capacitor (v0.4.0)
+
+App native iOS/Android avec:
+- **SQLite natif** : Stockage persistant sans risque d'éviction
+- **GPS plugin Capacitor** : Geolocation native
+- **Network plugin** : Détection état réseau
+- **Modal configuration** : URL serveur + token API au 1er lancement
+- **Export JSON/CSV** : Backup des notes
+
+---
+
+## RISQUES CONNUS (iOS)
+
+> **PWA uniquement** : Sur iOS Safari, les données IndexedDB peuvent être supprimées après 7 jours d'inactivité (Storage Eviction Policy Apple).
+
+### Mitigations PWA en place
+- Avertissement visuel pour iOS non-installé
+- Bouton export pour backup manuel
+- Guide d'installation sur l'écran d'accueil
+
+### Solution définitive : App Capacitor (v0.4.0)
+
+L'application Capacitor (`notes/app/`) utilise **SQLite natif** et n'est **pas soumise** à la politique d'éviction iOS.
+
+| Client | Risque iOS 7j | Recommandation |
+|--------|---------------|----------------|
+| PWA (navigateur) | ⚠️ OUI | Usage occasionnel |
+| App Capacitor | ✅ NON | Usage quotidien recommandé |
+
+Voir : `/docs/audits/2025-12-15_Synthese-Audit-B3-Notes.md`
+
 ---
 
 ## CAS D'USAGE TYPE
@@ -273,7 +340,9 @@ open http://192.168.1.200:8030
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-15 | **v0.2.0** | Ajout authentification token (identique B1/B2) |
+| 2025-12-15 | **v0.4.0** | Application Capacitor (SQLite natif, GPS plugin, élimination risque iOS 7j) |
+| 2025-12-15 | v0.3.0 | Mitigations iOS (warning, export), GPS cleanup, retry sync, dashboard React |
+| 2025-12-15 | v0.2.0 | Ajout authentification token (identique B1/B2) |
 | 2025-12-06 | v0.1.0 | Structure initiale, prototype API + PWA |
 
 ---
@@ -285,6 +354,9 @@ open http://192.168.1.200:8030
 | `docs/SPECS_PWA_OFFLINE_FIRST.md` | Spécifications PWA offline-first |
 | `docs/ARCHITECTURE_BRIQUE_3_OPERATORS_NOTES.md` | Architecture complète |
 | `docs/BRIQUE_3_QUESTIONS_ARCHITECTURE.md` | Questions d'architecture |
+| `docs/audits/2025-12-15_Synthese-Audit-B3-Notes.md` | Synthèse audit iOS + recommandations |
+| `docs/audits/2025-12-15_Audit-PWA-Offline-First-Externe.md` | Rapport audit externe complet |
+| `app/README.md` | Documentation application Capacitor |
 
 ---
 
@@ -295,12 +367,20 @@ open http://192.168.1.200:8030
 - [x] PWA avec Dexie.js (IndexedDB)
 - [x] Service Worker basique
 - [x] Authentification par token
+- [x] Interface terrain optimisée (gros boutons, contraste, étoiles, tags)
+- [x] GPS capture avec cleanup proper
+- [x] Mitigations iOS PWA (warning, export, guide)
+- [x] Retry automatique sync (3 tentatives, exponential backoff)
+- [x] Dashboard admin React (8503)
+- [x] **Application Capacitor** (v0.4.0)
+- [x] **SQLite natif** pour stockage persistant
+- [x] **GPS plugin Capacitor** natif
 
-### À faire
-- [ ] Améliorer Service Worker (Workbox)
-- [ ] Interface terrain optimisée (gros boutons, contraste)
+### À faire (Phase 3)
+- [ ] Build et déploiement App Store / Play Store
+- [ ] Background Sync automatique
+- [ ] Notifications push natives
 - [ ] Matching note → fichier vidéo
-- [ ] Support multi-cadreurs
 - [ ] Export vers B4 Edit
 
 ---

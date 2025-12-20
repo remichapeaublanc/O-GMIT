@@ -1,271 +1,387 @@
 /**
  * O-GMIT Notes - Gestionnaire de Synchronisation
  * ===============================================
- * Implémente le Outbox Pattern avec fallbacks multi-stratégies.
+ * Synchronisation MANUELLE avec bouton
+ * - Push notes vers serveur
+ * - Confirmation serveur
+ * - Archivage local après confirmation
  */
 
 const API_BASE = '/api';
+const API_TOKEN_KEY = 'api_token';
+
+// Retry configuration
+const RETRY_CONFIG = {
+    maxRetries: 3,
+    baseDelayMs: 1000,      // 1 second
+    maxDelayMs: 10000,      // 10 seconds max
+    backoffMultiplier: 2    // Exponential backoff
+};
 
 class SyncManager {
     constructor() {
         this.isSyncing = false;
         this.deviceId = null;
-        this.lastSync = null;
+        this.operator = null;
+        this.apiToken = null;
+        this.retryCount = 0;
 
         this.init();
     }
 
     async init() {
         // Récupérer ou générer le device ID
-        this.deviceId = await getPreference('device_id');
+        this.deviceId = await notesDB.getPreference('device_id');
         if (!this.deviceId) {
-            this.deviceId = generateUUID();
-            await savePreference('device_id', this.deviceId);
+            this.deviceId = notesDB.generateUUID();
+            await notesDB.savePreference('device_id', this.deviceId);
         }
 
-        // Récupérer la dernière sync
-        this.lastSync = await getPreference('last_sync');
+        // Récupérer l'opérateur et le token
+        this.operator = await notesDB.getPreference('operator');
+        this.apiToken = await notesDB.getPreference(API_TOKEN_KEY);
 
-        // Configurer les listeners
-        this.setupListeners();
+        // Configurer les listeners réseau
+        this.setupNetworkListeners();
 
-        // Sync au démarrage si online
-        if (navigator.onLine) {
-            setTimeout(() => this.processQueue(), 2000);
-        }
+        // Mettre à jour le statut initial
+        this.updateNetworkStatus();
+
+        console.log('[Sync] Initialized, device:', this.deviceId);
     }
 
-    setupListeners() {
-        // Événement 'online'
+    setupNetworkListeners() {
         window.addEventListener('online', () => {
-            console.log('[Sync] Network reconnected');
-            this.updateStatus('online');
-            this.processQueue();
+            console.log('[Sync] Network: online');
+            this.updateNetworkStatus();
         });
 
-        // Événement 'offline'
         window.addEventListener('offline', () => {
-            console.log('[Sync] Network disconnected');
-            this.updateStatus('offline');
-        });
-
-        // Événement 'visibilitychange' (CRITIQUE pour iOS)
-        document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible' && navigator.onLine) {
-                console.log('[Sync] App visible + online, checking queue...');
-                this.processQueue();
-            }
+            console.log('[Sync] Network: offline');
+            this.updateNetworkStatus();
         });
     }
 
-    updateStatus(status) {
+    updateNetworkStatus() {
         const statusEl = document.getElementById('sync-status');
         if (!statusEl) return;
 
         const dotEl = statusEl.querySelector('.dot');
         const textEl = statusEl.querySelector('.text');
 
-        dotEl.className = 'dot ' + status;
-
-        switch (status) {
-            case 'online':
-                textEl.textContent = 'En ligne';
-                break;
-            case 'offline':
-                textEl.textContent = 'Hors ligne';
-                break;
-            case 'syncing':
-                textEl.textContent = 'Sync...';
-                break;
-            case 'error':
-                textEl.textContent = 'Erreur sync';
-                break;
+        if (navigator.onLine) {
+            dotEl.className = 'dot online';
+            textEl.textContent = 'En ligne';
+        } else {
+            dotEl.className = 'dot offline';
+            textEl.textContent = 'Offline';
         }
     }
 
-    async processQueue() {
-        // Mutex : éviter les sync parallèles
+    /**
+     * Vérifie si on peut atteindre l'API
+     */
+    async checkApiReachable() {
+        try {
+            const response = await fetch('/health', {
+                method: 'GET',
+                cache: 'no-store',
+                signal: AbortSignal.timeout(5000)
+            });
+            return response.ok;
+        } catch (e) {
+            console.log('[Sync] API not reachable:', e.message);
+            return false;
+        }
+    }
+
+    /**
+     * Définit le token API
+     */
+    async setApiToken(token) {
+        this.apiToken = token;
+        await notesDB.savePreference(API_TOKEN_KEY, token);
+    }
+
+    /**
+     * Définit l'opérateur courant
+     */
+    async setOperator(operator) {
+        this.operator = operator;
+        await notesDB.savePreference('operator', operator);
+    }
+
+    /**
+     * Calcule le délai de retry avec exponential backoff
+     */
+    getRetryDelay(attempt) {
+        const delay = Math.min(
+            RETRY_CONFIG.baseDelayMs * Math.pow(RETRY_CONFIG.backoffMultiplier, attempt),
+            RETRY_CONFIG.maxDelayMs
+        );
+        // Ajouter un peu de jitter (±20%)
+        const jitter = delay * 0.2 * (Math.random() - 0.5);
+        return Math.round(delay + jitter);
+    }
+
+    /**
+     * Exécute une requête fetch avec retry automatique
+     */
+    async fetchWithRetry(url, options, maxRetries = RETRY_CONFIG.maxRetries) {
+        let lastError;
+
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            try {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 15000); // 15s timeout
+
+                const response = await fetch(url, {
+                    ...options,
+                    signal: controller.signal
+                });
+
+                clearTimeout(timeoutId);
+
+                // Si erreur serveur (5xx), on peut retry
+                if (response.status >= 500 && attempt < maxRetries) {
+                    console.log(`[Sync] Server error ${response.status}, retry ${attempt + 1}/${maxRetries}`);
+                    const delay = this.getRetryDelay(attempt);
+                    await new Promise(r => setTimeout(r, delay));
+                    continue;
+                }
+
+                return response;
+
+            } catch (error) {
+                lastError = error;
+
+                // Si c'est un timeout ou erreur réseau, on peut retry
+                if (attempt < maxRetries && (error.name === 'AbortError' || error.name === 'TypeError')) {
+                    console.log(`[Sync] Network error, retry ${attempt + 1}/${maxRetries}:`, error.message);
+                    const delay = this.getRetryDelay(attempt);
+                    this.updateRetryStatus(attempt + 1, maxRetries, delay);
+                    await new Promise(r => setTimeout(r, delay));
+                    continue;
+                }
+
+                throw error;
+            }
+        }
+
+        throw lastError;
+    }
+
+    /**
+     * Met à jour le statut pendant un retry
+     */
+    updateRetryStatus(attempt, maxRetries, delayMs) {
+        const statusEl = document.getElementById('sync-status');
+        if (!statusEl) return;
+
+        const textEl = statusEl.querySelector('.text');
+        if (textEl) {
+            textEl.textContent = `Retry ${attempt}/${maxRetries}...`;
+        }
+    }
+
+    /**
+     * Lance la synchronisation manuelle avec retry automatique
+     */
+    async syncNow() {
         if (this.isSyncing) {
-            console.log('[Sync] Already in progress, skipping');
-            return;
+            console.log('[Sync] Already syncing');
+            return { success: false, message: 'Synchronisation déjà en cours' };
         }
 
         if (!navigator.onLine) {
-            console.log('[Sync] Offline, skipping');
-            return;
+            return { success: false, message: 'Pas de connexion réseau' };
+        }
+
+        // Vérifier le token
+        if (!this.apiToken) {
+            return { success: false, message: 'Token API non configuré' };
+        }
+
+        // Vérifier l'opérateur
+        if (!this.operator) {
+            return { success: false, message: 'Opérateur non sélectionné' };
         }
 
         this.isSyncing = true;
-        this.updateStatus('syncing');
+        this.retryCount = 0;
+        this.updateSyncingStatus(true);
 
         try {
-            // Lire la queue
-            const queue = await db.sync_queue.orderBy('created_at').toArray();
+            // 1. Récupérer les notes à synchroniser
+            const notesToSync = await notesDB.getNotesToSync();
 
-            if (queue.length === 0) {
-                console.log('[Sync] Queue empty');
-                this.updateStatus('online');
-                this.isSyncing = false;
-                return;
+            if (notesToSync.length === 0) {
+                return { success: true, message: 'Aucune note à synchroniser', synced: 0 };
             }
 
-            console.log(`[Sync] Processing ${queue.length} items`);
+            console.log('[Sync] Notes to sync:', notesToSync.length);
 
-            // Regrouper les notes
-            const notesToSync = [];
-            for (const task of queue) {
-                if (task.type === 'NOTE' && task.action === 'UPSERT') {
-                    notesToSync.push(task.payload);
-                }
-            }
-
-            if (notesToSync.length > 0) {
-                await this.syncNotes(notesToSync, queue);
-            }
-
-            // Récupérer les notes du serveur
-            await this.pullServerNotes();
-
-            this.updateStatus('online');
-            showToast('Synchronisation réussie', 'success');
-
-        } catch (error) {
-            console.error('[Sync] Error:', error);
-            this.updateStatus('error');
-            showToast('Erreur de synchronisation', 'error');
-        } finally {
-            this.isSyncing = false;
-        }
-    }
-
-    async syncNotes(notes, queue) {
-        try {
-            const response = await fetch(`${API_BASE}/notes/sync`, {
+            // 2. Envoyer au serveur (avec retry automatique)
+            const response = await this.fetchWithRetry(`${API_BASE}/sync`, {
                 method: 'POST',
                 headers: {
-                    'Content-Type': 'application/json'
+                    'Content-Type': 'application/json',
+                    'X-API-Token': this.apiToken
                 },
                 body: JSON.stringify({
                     device_id: this.deviceId,
-                    notes: notes,
-                    last_sync: this.lastSync
+                    operator: this.operator,
+                    notes: notesToSync,
+                    last_sync: await notesDB.getPreference('last_sync')
                 })
             });
 
-            if (response.status === 409) {
-                // Conflit global - ne devrait pas arriver avec notre implémentation
-                throw new Error('Conflict detected');
-            }
-
             if (!response.ok) {
-                throw new Error(`HTTP ${response.status}`);
+                const error = await response.json().catch(() => ({}));
+                throw new Error(error.detail || `Erreur HTTP ${response.status}`);
             }
 
             const result = await response.json();
+            console.log('[Sync] Server response:', result);
 
-            // Traiter les notes synchronisées
-            for (const noteId of result.synced) {
-                await markNoteSynced(noteId);
-            }
+            // 3. Traiter la réponse
+            if (result.synced_ids && result.synced_ids.length > 0) {
+                // Marquer comme synced localement
+                await notesDB.markNotesSynced(result.synced_ids);
 
-            // Traiter les conflits
-            for (const conflict of result.conflicts) {
-                await markNoteConflict(conflict.note_id, conflict.server_data);
-                showConflictNotification(conflict.note_id);
-            }
+                // 4. Confirmer l'archivage auprès du serveur (avec retry)
+                try {
+                    const archiveResponse = await this.fetchWithRetry(`${API_BASE}/sync/confirm-archive`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-API-Token': this.apiToken
+                        },
+                        body: JSON.stringify({
+                            note_ids: result.synced_ids
+                        })
+                    });
 
-            // Supprimer les tâches traitées de la queue
-            for (const task of queue) {
-                if (task.type === 'NOTE') {
-                    await db.sync_queue.delete(task.id);
+                    if (archiveResponse.ok) {
+                        // 5. Archiver localement
+                        await notesDB.archiveNotes(result.synced_ids);
+                        await notesDB.clearSyncQueue(result.synced_ids);
+                    }
+                } catch (archiveError) {
+                    // L'archivage a échoué mais les notes sont sync
+                    console.warn('[Sync] Archive confirmation failed:', archiveError);
+                    // On ne lance pas d'erreur, les notes sont déjà synchronisées
                 }
             }
 
             // Sauvegarder le timestamp de sync
-            this.lastSync = result.server_time;
-            await savePreference('last_sync', this.lastSync);
+            await notesDB.savePreference('last_sync', result.server_time);
 
-            console.log(`[Sync] Synced: ${result.synced.length}, Conflicts: ${result.conflicts.length}`);
+            return {
+                success: result.success,
+                synced: result.synced_count,
+                conflicts: result.conflicts?.length || 0,
+                message: result.message
+            };
 
         } catch (error) {
-            // Gérer les erreurs par type
-            if (error.message.includes('HTTP 4')) {
-                // Erreur client (400, 401, 403) - supprimer de la queue
-                console.error('[Sync] Client error, removing from queue');
-                for (const task of queue) {
-                    await db.sync_queue.delete(task.id);
-                }
-            } else {
-                // Erreur réseau/serveur - incrémenter retry
-                for (const task of queue) {
-                    const newRetryCount = (task.retry_count || 0) + 1;
-                    if (newRetryCount >= 5) {
-                        console.error(`[Sync] Max retries for task ${task.id}`);
-                        await db.sync_queue.delete(task.id);
-                    } else {
-                        await db.sync_queue.update(task.id, { retry_count: newRetryCount });
-                    }
-                }
-            }
-            throw error;
+            console.error('[Sync] Error after retries:', error);
+            return {
+                success: false,
+                message: error.message || 'Erreur de synchronisation'
+            };
+        } finally {
+            this.isSyncing = false;
+            this.retryCount = 0;
+            this.updateSyncingStatus(false);
         }
     }
 
-    async pullServerNotes() {
-        if (!this.lastSync) return;
+    updateSyncingStatus(isSyncing) {
+        const statusEl = document.getElementById('sync-status');
+        if (!statusEl) return;
 
-        try {
-            const response = await fetch(
-                `${API_BASE}/notes?updated_since=${encodeURIComponent(this.lastSync)}`
-            );
+        const dotEl = statusEl.querySelector('.dot');
+        const textEl = statusEl.querySelector('.text');
 
-            if (!response.ok) return;
-
-            const data = await response.json();
-
-            // Mettre à jour les notes locales
-            for (const serverNote of data.notes) {
-                const localNote = await getNoteById(serverNote.id);
-
-                if (!localNote || serverNote.version > localNote.version) {
-                    // Note plus récente sur le serveur
-                    await db.notes.put({
-                        ...serverNote,
-                        synced: true,
-                        conflict: false
-                    });
-                }
-            }
-        } catch (error) {
-            console.error('[Sync] Pull error:', error);
+        if (isSyncing) {
+            dotEl.className = 'dot syncing';
+            textEl.textContent = 'Sync...';
+        } else {
+            this.updateNetworkStatus();
         }
     }
 }
 
-// Déclencher la sync (appelé après save)
-function triggerSync() {
-    if (window.syncManager) {
-        // Attendre un peu pour batching
-        setTimeout(() => window.syncManager.processQueue(), 500);
-    }
-}
-
-// Notification de conflit
-function showConflictNotification(noteId) {
-    showToast('Conflit détecté sur une note', 'warning');
-
-    // Vérifier s'il y a des conflits à résoudre
-    checkConflicts();
-}
-
-// Vérifier les conflits
-async function checkConflicts() {
-    const conflicts = await getConflictNotes();
-    if (conflicts.length > 0) {
-        // Afficher le premier conflit
-        showConflictModal(conflicts[0]);
-    }
-}
-
-// Initialiser le SyncManager
+// Instance globale
 window.syncManager = new SyncManager();
+
+// Fonctions utilitaires globales
+
+/**
+ * Affiche le modal de sync
+ */
+function showSyncModal() {
+    const modal = document.getElementById('sync-modal');
+    const progress = document.getElementById('sync-progress');
+    const result = document.getElementById('sync-result');
+
+    modal.classList.remove('hidden');
+    progress.classList.remove('hidden');
+    result.classList.add('hidden');
+
+    document.body.classList.add('modal-open');
+}
+
+/**
+ * Ferme le modal de sync
+ */
+function closeSyncModal() {
+    const modal = document.getElementById('sync-modal');
+    modal.classList.add('hidden');
+    document.body.classList.remove('modal-open');
+}
+
+/**
+ * Affiche le résultat de la sync
+ */
+function showSyncResult(success, message) {
+    const progress = document.getElementById('sync-progress');
+    const result = document.getElementById('sync-result');
+    const icon = document.getElementById('sync-result-icon');
+    const msg = document.getElementById('sync-result-message');
+
+    progress.classList.add('hidden');
+    result.classList.remove('hidden');
+
+    if (success) {
+        icon.textContent = '✓';
+        icon.style.color = 'var(--success)';
+    } else {
+        icon.textContent = '✗';
+        icon.style.color = 'var(--danger)';
+    }
+
+    msg.textContent = message;
+}
+
+/**
+ * Lance la synchronisation avec UI
+ */
+async function performSync() {
+    showSyncModal();
+
+    const result = await window.syncManager.syncNow();
+
+    let message = result.message;
+    if (result.success && result.synced > 0) {
+        message = `${result.synced} note(s) synchronisée(s) et archivée(s)`;
+    }
+
+    showSyncResult(result.success, message);
+
+    // Rafraîchir la liste des notes
+    if (typeof refreshNotesList === 'function') {
+        await refreshNotesList();
+    }
+}

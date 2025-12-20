@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Notes">
+    <meta name="theme-color" content="#1a1a2e">
+    <meta name="format-detection" content="telephone=no">
+
+    <title>O-GMIT Notes</title>
+
+    <link rel="icon" href="assets/icons/icon-192.png">
+    <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
+
+    <link rel="stylesheet" href="css/main.css">
+</head>
+<body>
+    <!-- Header -->
+    <header id="app-header">
+        <div class="header-left">
+            <button id="btn-back" class="btn-icon hidden" aria-label="Retour">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="24" height="24">
+                    <path d="M19 12H5M12 19l-7-7 7-7"/>
+                </svg>
+            </button>
+            <h1 id="header-title">Notes</h1>
+        </div>
+        <div class="header-right">
+            <div id="sync-status" class="sync-status">
+                <span class="dot offline"></span>
+                <span class="text">Offline</span>
+            </div>
+            <button id="btn-sync" class="btn-icon" aria-label="Synchroniser">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="24" height="24">
+                    <path d="M23 4v6h-6M1 20v-6h6"/>
+                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                </svg>
+            </button>
+            <button id="btn-settings" class="btn-icon" aria-label="Paramètres">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="24" height="24">
+                    <circle cx="12" cy="12" r="3"/>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                </svg>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main id="app-main">
+
+        <!-- ============================================ -->
+        <!-- SECTION: Liste des notes                    -->
+        <!-- ============================================ -->
+        <section id="notes-list-section">
+            <!-- Filtres rapides -->
+            <div id="quick-filters" class="quick-filters">
+                <button class="filter-btn active" data-filter="all">Toutes</button>
+                <button class="filter-btn" data-filter="pending">En attente</button>
+                <button class="filter-btn" data-filter="synced">Sync</button>
+            </div>
+
+            <div id="notes-container" class="notes-container"></div>
+
+            <div id="empty-state" class="empty-state hidden">
+                <div class="empty-icon">📝</div>
+                <p>Aucune note</p>
+                <p class="empty-hint">Appuyez sur + pour créer une note</p>
+            </div>
+
+            <!-- Export/Backup Section -->
+            <div id="export-section" class="export-section">
+                <button id="btn-export" class="btn btn-secondary btn-export" onclick="showExportModal()">
+                    <span class="export-icon">💾</span>
+                    <span>Exporter mes notes</span>
+                </button>
+            </div>
+        </section>
+
+        <!-- ============================================ -->
+        <!-- SECTION: Formulaire de note                 -->
+        <!-- ============================================ -->
+        <section id="note-form-section" class="hidden">
+            <form id="note-form">
+                <input type="hidden" id="note-id">
+                <input type="hidden" id="note-rating" value="0">
+                <input type="hidden" id="note-time-of-day" value="">
+                <input type="hidden" id="note-latitude" value="">
+                <input type="hidden" id="note-longitude" value="">
+                <input type="hidden" id="note-gps-accuracy" value="">
+
+                <!-- ========== QUI ES-TU ? ========== -->
+                <div class="form-group">
+                    <label class="form-label">Qui es-tu ?</label>
+                    <div id="operator-buttons" class="button-grid operators"></div>
+                </div>
+
+                <!-- ========== QUELLE CAMERA ? ========== -->
+                <div class="form-group">
+                    <label class="form-label">Quelle caméra ?</label>
+                    <div id="camera-buttons" class="button-grid cameras"></div>
+                </div>
+
+                <!-- ========== IMPORTANCE (ETOILES) ========== -->
+                <div class="form-group">
+                    <label class="form-label">Importance</label>
+                    <div id="rating-stars" class="star-rating">
+                        <button type="button" class="star" data-value="1">★</button>
+                        <button type="button" class="star" data-value="2">★</button>
+                        <button type="button" class="star" data-value="3">★</button>
+                        <button type="button" class="star" data-value="4">★</button>
+                        <button type="button" class="star" data-value="5">★</button>
+                    </div>
+                </div>
+
+                <!-- ========== QUAND ? ========== -->
+                <div class="form-group">
+                    <label class="form-label">Quand ?</label>
+                    <div id="time-buttons" class="button-grid times">
+                        <button type="button" class="tag-btn" data-value="matin">
+                            <span class="tag-icon">🌅</span>
+                            <span class="tag-text">Matin</span>
+                        </button>
+                        <button type="button" class="tag-btn" data-value="midi">
+                            <span class="tag-icon">☀️</span>
+                            <span class="tag-text">Midi</span>
+                        </button>
+                        <button type="button" class="tag-btn" data-value="après-midi">
+                            <span class="tag-icon">🌤️</span>
+                            <span class="tag-text">Après-midi</span>
+                        </button>
+                        <button type="button" class="tag-btn" data-value="soir">
+                            <span class="tag-icon">🌆</span>
+                            <span class="tag-text">Soir</span>
+                        </button>
+                        <button type="button" class="tag-btn" data-value="lever-soleil">
+                            <span class="tag-icon">🌄</span>
+                            <span class="tag-text">Lever</span>
+                        </button>
+                        <button type="button" class="tag-btn" data-value="coucher-soleil">
+                            <span class="tag-icon">🌇</span>
+                            <span class="tag-text">Coucher</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- ========== OU ? (MULTI-SELECT) ========== -->
+                <div class="form-group">
+                    <label class="form-label">Où ? <span class="hint">(plusieurs possibles)</span></label>
+                    <div id="location-buttons" class="button-grid locations">
+                        <button type="button" class="tag-btn multi" data-value="désert">
+                            <span class="tag-icon">🏜️</span>
+                            <span class="tag-text">Désert</span>
+                        </button>
+                        <button type="button" class="tag-btn multi" data-value="dunes">
+                            <span class="tag-icon">🏝️</span>
+                            <span class="tag-text">Dunes</span>
+                        </button>
+                        <button type="button" class="tag-btn multi" data-value="piste">
+                            <span class="tag-icon">🛤️</span>
+                            <span class="tag-text">Piste</span>
+                        </button>
+                        <button type="button" class="tag-btn multi" data-value="route">
+                            <span class="tag-icon">🛣️</span>
+                            <span class="tag-text">Route</span>
+                        </button>
+                        <button type="button" class="tag-btn multi" data-value="mer">
+                            <span class="tag-icon">🌊</span>
+                            <span class="tag-text">Mer</span>
+                        </button>
+                        <button type="button" class="tag-btn multi" data-value="plage">
+                            <span class="tag-icon">🏖️</span>
+                            <span class="tag-text">Plage</span>
+                        </button>
+                        <button type="button" class="tag-btn multi" data-value="montagne">
+                            <span class="tag-icon">🏔️</span>
+                            <span class="tag-text">Montagne</span>
+                        </button>
+                        <button type="button" class="tag-btn multi" data-value="ville">
+                            <span class="tag-icon">🏙️</span>
+                            <span class="tag-text">Ville</span>
+                        </button>
+                        <button type="button" class="tag-btn multi" data-value="bivouac">
+                            <span class="tag-icon">⛺</span>
+                            <span class="tag-text">Bivouac</span>
+                        </button>
+                        <button type="button" class="tag-btn multi" data-value="forêt">
+                            <span class="tag-icon">🌲</span>
+                            <span class="tag-text">Forêt</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- ========== AUTRES CADREURS ========== -->
+                <div class="form-group">
+                    <label class="form-label">Autres cadreurs présents ?</label>
+                    <div id="other-operators-buttons" class="button-grid other-operators"></div>
+                </div>
+
+                <!-- ========== NOTE TEXTE ========== -->
+                <div class="form-group">
+                    <label class="form-label">Description</label>
+                    <textarea id="note-content"
+                              placeholder="Décrivez la scène filmée..."
+                              rows="4"></textarea>
+                </div>
+
+                <!-- ========== GPS STATUS ========== -->
+                <div id="gps-status" class="gps-status">
+                    <span class="gps-icon">📍</span>
+                    <span class="gps-text">GPS: En attente...</span>
+                </div>
+
+                <!-- ========== BOUTONS ACTION ========== -->
+                <div class="form-actions">
+                    <button type="button" id="btn-delete-note" class="btn btn-danger hidden">
+                        Supprimer
+                    </button>
+                    <button type="submit" class="btn btn-primary btn-large">
+                        ✓ Enregistrer
+                    </button>
+                </div>
+            </form>
+        </section>
+
+    </main>
+
+    <!-- FAB: Nouvelle note -->
+    <button id="btn-new-note" class="fab" aria-label="Nouvelle note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" width="28" height="28">
+            <path d="M12 5v14M5 12h14"/>
+        </svg>
+    </button>
+
+    <!-- Toast container -->
+    <div id="toast-container"></div>
+
+    <!-- Export Modal -->
+    <div id="export-modal" class="modal hidden">
+        <div class="modal-content export-modal-content">
+            <h2>💾 Exporter mes notes</h2>
+            <p class="export-description">Sauvegardez vos notes localement.</p>
+
+            <div class="export-stats" id="export-stats">
+                <!-- Filled by JS -->
+            </div>
+
+            <div class="export-buttons">
+                <button onclick="exportNotes('json')" class="btn btn-secondary">
+                    <span>📄</span> Export JSON
+                </button>
+                <button onclick="exportNotes('csv')" class="btn btn-secondary">
+                    <span>📊</span> Export CSV
+                </button>
+            </div>
+
+            <p class="export-hint">
+                Le fichier sera sauvegardé dans vos documents.
+            </p>
+
+            <button onclick="closeExportModal()" class="btn btn-primary">Fermer</button>
+        </div>
+    </div>
+
+    <!-- Modal Sync -->
+    <div id="sync-modal" class="modal hidden">
+        <div class="modal-content">
+            <h2>Synchronisation</h2>
+            <div id="sync-progress">
+                <div class="spinner"></div>
+                <p id="sync-message">Envoi des notes...</p>
+            </div>
+            <div id="sync-result" class="hidden">
+                <div id="sync-result-icon"></div>
+                <p id="sync-result-message"></p>
+                <button onclick="closeSyncModal()" class="btn btn-primary">OK</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Settings Modal (API URL) -->
+    <div id="settings-modal" class="modal hidden">
+        <div class="modal-content settings-modal-content">
+            <h2>⚙️ Configuration</h2>
+            <div class="settings-form">
+                <div class="form-group">
+                    <label for="settings-api-url">URL du serveur</label>
+                    <input type="url" id="settings-api-url" placeholder="http://192.168.1.200:9003">
+                    <span class="settings-hint">Adresse IP du NAS O-GMIT</span>
+                </div>
+                <div class="form-group">
+                    <label for="settings-api-token">Token API</label>
+                    <input type="text" id="settings-api-token" placeholder="Votre token d'authentification">
+                    <span class="settings-hint">Demandez votre token à l'administrateur</span>
+                </div>
+                <div class="settings-buttons">
+                    <button type="button" onclick="closeSettingsModal()" class="btn btn-secondary">Annuler</button>
+                    <button type="button" onclick="saveSettings()" class="btn btn-primary">Sauvegarder</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- App Scripts (loaded in order) -->
+    <script src="js/db-sqlite.js"></script>
+    <script src="js/sync.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

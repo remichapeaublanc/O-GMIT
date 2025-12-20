@@ -1,58 +1,68 @@
 """
-O-GMIT Brique 3 - Operators Notes API
-======================================
+O-GMIT Brique 3 - Notes API
+============================
 Backend pour la PWA Offline-First de notes terrain.
 
 Port: 9003
-Version: 0.2.0
+Version: 1.0.0
 
 Fonctionnalités:
-- Synchronisation des notes (avec gestion conflits)
-- Upload d'images (invités)
+- CRUD notes avec champs enrichis (étoiles, tags, GPS, etc.)
+- Synchronisation avec confirmation et archivage
+- Auto-matching notes → tâches B1 (niveau fichier et carte)
+- Lecture des tâches B1 pour le dashboard
 - Authentification par token (partagée avec B1/B2)
 """
 
 import os
 import logging
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Depends
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional, List, Dict
-from datetime import datetime
-import sqlite3
-import uuid
 import json
+import sqlite3
+from datetime import datetime
 from pathlib import Path
+from typing import Optional, List, Dict, Any
+from contextlib import contextmanager
 
-from auth import verify_token, verify_token_optional, require_admin, reload_tokens
+from fastapi import FastAPI, HTTPException, Depends, Query
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
+from auth import verify_token, require_admin, reload_tokens
+
+# =============================================================================
 # Configuration du logging
+# =============================================================================
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
 
+# =============================================================================
+# Application FastAPI
+# =============================================================================
 app = FastAPI(
-    title="O-GMIT Brique 3 - Operators Notes",
+    title="O-GMIT Brique 3 - Notes",
     description="API pour la PWA Offline-First de notes terrain",
-    version="0.2.0"
+    version="1.0.0"
 )
 
 # =============================================================================
-# CORS - Origines autorisées
+# CORS
 # =============================================================================
 CORS_ORIGINS = [
-    "http://localhost:8030",       # PWA B3 local
-    "http://127.0.0.1:8030",       # PWA B3 local
-    "http://192.168.1.200:8030",   # PWA B3 NAS
-    "http://ogmit-notes-pwa",      # PWA B3 Docker interne
-    "http://ogmit-notes-pwa:80",   # PWA B3 Docker interne
-    "http://localhost:9003",       # API elle-même (dev)
-    "http://192.168.1.200:9003",   # API NAS
+    "http://localhost:8030",
+    "http://localhost:8503",
+    "http://127.0.0.1:8030",
+    "http://127.0.0.1:8503",
+    "http://192.168.1.200:8030",
+    "http://192.168.1.200:8503",
+    "http://ogmit-notes-pwa",
+    "http://ogmit-notes-pwa:80",
+    "http://ogmit-notes-dash",
+    "http://ogmit-notes-dash:80",
 ]
 
-# En dev, ajouter wildcard si variable d'environnement
 if os.environ.get("CORS_ALLOW_ALL", "").lower() == "true":
     CORS_ORIGINS = ["*"]
 
@@ -64,395 +74,776 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-API-Token", "Authorization"],
 )
 
+# =============================================================================
 # Configuration
+# =============================================================================
 DATA_DIR = os.getenv("DATA_DIR", "/app/data")
 NAS_ROOT = os.getenv("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
-UPLOADS_DIR = os.path.join(NAS_ROOT, "NOTES_UPLOADS")
-DB_PATH = os.path.join(DATA_DIR, "operators_notes.db")
+DB_PATH = os.path.join(DATA_DIR, "notes_b3.db")
+TASKS_JSON_PATH = os.path.join(DATA_DIR, "tasks.json")
 
+# Tags prédéfinis pour l'UI
+LOCATION_TAGS = ["désert", "mer", "route", "montagne", "ville", "bivouac", "dunes", "piste", "plage", "forêt"]
+TIME_OF_DAY = ["matin", "midi", "après-midi", "soir", "nuit", "lever-soleil", "coucher-soleil"]
 
-# ============================================================
+# =============================================================================
 # Modèles Pydantic
-# ============================================================
+# =============================================================================
 
-class Note(BaseModel):
-    id: str  # UUID généré par le client
+class NoteCreate(BaseModel):
+    """Modèle pour créer/modifier une note"""
+    id: str = Field(..., description="UUID généré côté client")
+    content: str = Field(..., description="Contenu texte de la note")
+    operator: str = Field(..., description="Nom du cadreur principal")
+    camera: Optional[str] = Field(None, description="Caméra utilisée")
+    day: Optional[str] = Field(None, description="Date de tournage YYYY-MM-DD")
+
+    # Nouveaux champs
+    rating: int = Field(0, ge=0, le=5, description="Notation 0-5 étoiles")
+    time_of_day: Optional[str] = Field(None, description="Moment: matin, midi, soir...")
+    other_operators: Optional[List[str]] = Field(None, description="Autres cadreurs présents")
+    location_tags: Optional[List[str]] = Field(None, description="Tags de lieu: désert, mer, route...")
+    custom_tags: Optional[List[str]] = Field(None, description="Tags personnalisés")
+
+    # GPS
+    latitude: Optional[float] = Field(None, description="Latitude GPS")
+    longitude: Optional[float] = Field(None, description="Longitude GPS")
+    gps_accuracy: Optional[float] = Field(None, description="Précision GPS en mètres")
+
+    # Métadonnées
+    scene: Optional[str] = Field(None, description="Numéro de scène")
+    shot: Optional[str] = Field(None, description="Numéro de plan")
+
+    # Versioning
+    version: int = Field(1, description="Version pour gestion conflits")
+    created_at: str = Field(..., description="Date création ISO 8601")
+    updated_at: str = Field(..., description="Date modification ISO 8601")
+
+
+class NoteResponse(BaseModel):
+    """Modèle de réponse pour une note"""
+    id: str
     content: str
     operator: str
-    scene: Optional[str] = None
-    shot: Optional[str] = None
-    camera: Optional[str] = None
-    day: Optional[str] = None
-    tags: Optional[List[str]] = None
+    camera: Optional[str]
+    day: Optional[str]
+    rating: int
+    time_of_day: Optional[str]
+    other_operators: List[str]
+    location_tags: List[str]
+    custom_tags: List[str]
+    latitude: Optional[float]
+    longitude: Optional[float]
+    gps_accuracy: Optional[float]
+    scene: Optional[str]
+    shot: Optional[str]
+    version: int
     created_at: str
     updated_at: str
-    version: int = 1
-    images: Optional[List[str]] = None  # Liste des IDs d'images
+    synced_at: Optional[str]
+    archived: bool
+    match_level: Optional[str]
+    match_confidence: Optional[str]
+    linked_tasks: List[str]
+    linked_files: List[str]
 
 
 class SyncRequest(BaseModel):
+    """Requête de synchronisation"""
     device_id: str
-    notes: List[Note]
+    operator: str
+    notes: List[NoteCreate]
     last_sync: Optional[str] = None
 
 
 class SyncResponse(BaseModel):
-    synced: List[str]  # IDs des notes synchronisées
-    conflicts: List[dict]  # Notes en conflit
-    server_notes: List[Note]  # Notes du serveur (nouvelles/modifiées)
+    """Réponse de synchronisation"""
+    success: bool
+    synced_count: int
+    synced_ids: List[str]
+    conflicts: List[Dict[str, Any]]
     server_time: str
+    message: str
 
 
-# ============================================================
+class ArchiveRequest(BaseModel):
+    """Requête d'archivage après confirmation"""
+    note_ids: List[str]
+
+
+class LinkRequest(BaseModel):
+    """Requête de liaison manuelle"""
+    task_id: Optional[str] = None
+    file_path: Optional[str] = None
+    link_type: str = Field("TASK", description="TASK ou FILE")
+
+
+# =============================================================================
 # Base de données
-# ============================================================
+# =============================================================================
+
+@contextmanager
+def get_db():
+    """Context manager pour les connexions DB"""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+    finally:
+        conn.close()
+
 
 def init_db():
     """Initialise la base de données SQLite"""
     os.makedirs(DATA_DIR, exist_ok=True)
-    os.makedirs(UPLOADS_DIR, exist_ok=True)
 
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
+    with get_db() as conn:
+        cursor = conn.cursor()
 
-    # Table des notes
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS notes (
-            id TEXT PRIMARY KEY,
-            content TEXT NOT NULL,
-            operator TEXT NOT NULL,
-            scene TEXT,
-            shot TEXT,
-            camera TEXT,
-            day TEXT,
-            tags TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            version INTEGER DEFAULT 1,
-            deleted INTEGER DEFAULT 0
-        )
-    """)
+        # Table des notes
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS notes (
+                id TEXT PRIMARY KEY,
+                content TEXT NOT NULL,
+                operator TEXT NOT NULL,
+                camera TEXT,
+                day TEXT,
 
-    # Table des images
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS images (
-            id TEXT PRIMARY KEY,
-            note_id TEXT,
-            filename TEXT NOT NULL,
-            mime_type TEXT,
-            size_bytes INTEGER,
-            uploaded_by TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (note_id) REFERENCES notes(id)
-        )
-    """)
+                -- Nouveaux champs
+                rating INTEGER DEFAULT 0,
+                time_of_day TEXT,
+                other_operators TEXT,
+                location_tags TEXT,
+                custom_tags TEXT,
 
-    # Table des devices (pour suivi sync)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS devices (
-            device_id TEXT PRIMARY KEY,
-            last_seen TEXT,
-            user_agent TEXT
-        )
-    """)
+                -- GPS
+                latitude REAL,
+                longitude REAL,
+                gps_accuracy REAL,
 
-    # Index
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_notes_operator ON notes(operator)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_images_note ON images(note_id)")
+                -- Métadonnées
+                scene TEXT,
+                shot TEXT,
 
-    conn.commit()
-    conn.close()
+                -- Timestamps
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                synced_at TEXT,
+
+                -- Versioning
+                version INTEGER DEFAULT 1,
+                device_id TEXT,
+
+                -- Archivage
+                archived INTEGER DEFAULT 0,
+                archived_at TEXT,
+
+                -- Matching
+                match_level TEXT,
+                match_confidence TEXT,
+                matched_at TEXT,
+                matched_by TEXT,
+
+                -- Soft delete
+                deleted INTEGER DEFAULT 0,
+                deleted_at TEXT,
+                deleted_by TEXT
+            )
+        """)
+
+        # Table des liens notes → tâches
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS notes_task_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                note_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                link_type TEXT DEFAULT 'TASK',
+                confidence TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                created_by TEXT,
+                FOREIGN KEY (note_id) REFERENCES notes(id),
+                UNIQUE(note_id, task_id)
+            )
+        """)
+
+        # Table des liens notes → fichiers
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS notes_file_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                note_id TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_name TEXT,
+                match_method TEXT,
+                confidence TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                created_by TEXT,
+                FOREIGN KEY (note_id) REFERENCES notes(id)
+            )
+        """)
+
+        # Table des devices
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS devices (
+                device_id TEXT PRIMARY KEY,
+                operator TEXT,
+                device_name TEXT,
+                user_agent TEXT,
+                last_sync TEXT,
+                first_seen TEXT,
+                sync_count INTEGER DEFAULT 0
+            )
+        """)
+
+        # Table sync_log
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS sync_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT,
+                operator TEXT,
+                sync_type TEXT,
+                notes_count INTEGER DEFAULT 0,
+                conflicts INTEGER DEFAULT 0,
+                duration_ms INTEGER,
+                status TEXT,
+                error_message TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # Index
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_notes_operator ON notes(operator)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_notes_day ON notes(day)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_notes_archived ON notes(archived)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_notes_match_level ON notes(match_level)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_task_links_note ON notes_task_links(note_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_task_links_task ON notes_task_links(task_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_file_links_note ON notes_file_links(note_id)")
+
+        conn.commit()
+
     logger.info(f"Base de données initialisée: {DB_PATH}")
 
 
-# ============================================================
+def row_to_note(row: sqlite3.Row, linked_tasks: List[str] = None, linked_files: List[str] = None) -> Dict:
+    """Convertit une row SQLite en dict note"""
+    return {
+        "id": row["id"],
+        "content": row["content"],
+        "operator": row["operator"],
+        "camera": row["camera"],
+        "day": row["day"],
+        "rating": row["rating"] or 0,
+        "time_of_day": row["time_of_day"],
+        "other_operators": json.loads(row["other_operators"]) if row["other_operators"] else [],
+        "location_tags": json.loads(row["location_tags"]) if row["location_tags"] else [],
+        "custom_tags": json.loads(row["custom_tags"]) if row["custom_tags"] else [],
+        "latitude": row["latitude"],
+        "longitude": row["longitude"],
+        "gps_accuracy": row["gps_accuracy"],
+        "scene": row["scene"],
+        "shot": row["shot"],
+        "version": row["version"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "synced_at": row["synced_at"],
+        "archived": bool(row["archived"]),
+        "match_level": row["match_level"],
+        "match_confidence": row["match_confidence"],
+        "linked_tasks": linked_tasks or [],
+        "linked_files": linked_files or [],
+    }
+
+
+# =============================================================================
+# Tâches B1 (lecture seule)
+# =============================================================================
+
+def load_b1_tasks() -> List[Dict]:
+    """Charge les tâches B1 depuis tasks.json"""
+    try:
+        if os.path.exists(TASKS_JSON_PATH):
+            with open(TASKS_JSON_PATH, 'r') as f:
+                data = json.load(f)
+                return data.get("jobs", [])
+    except Exception as e:
+        logger.error(f"Erreur lecture tasks.json: {e}")
+    return []
+
+
+def get_task_by_id(task_id: str) -> Optional[Dict]:
+    """Récupère une tâche B1 par son ID"""
+    tasks = load_b1_tasks()
+    for task in tasks:
+        if task.get("id") == task_id:
+            return task
+    return None
+
+
+# =============================================================================
+# Auto-Matching
+# =============================================================================
+
+def auto_match_note(note_id: str, conn: sqlite3.Connection) -> Dict:
+    """
+    Auto-matching d'une note vers une tâche B1.
+
+    Niveaux:
+    - NIVEAU 1 (FILE): operator + camera + day + timestamp → fichier spécifique
+    - NIVEAU 2 (TASK): operator + camera + day → tâche/carte
+
+    Si aucun match, retourne match_level=None pour traitement manuel.
+    """
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM notes WHERE id = ?", (note_id,))
+    note = cursor.fetchone()
+
+    if not note:
+        return {"matched": False, "level": None, "message": "Note non trouvée"}
+
+    operator = note["operator"]
+    camera = note["camera"]
+    day = note["day"]
+
+    if not operator or not day:
+        return {"matched": False, "level": None, "message": "Données insuffisantes (operator/day requis)"}
+
+    # Charger les tâches B1
+    tasks = load_b1_tasks()
+
+    # NIVEAU 2: Match sur tâche (operator + camera + day)
+    matching_tasks = []
+    for task in tasks:
+        task_operator = task.get("cadreur", "").upper()
+        task_camera = task.get("camera", "")
+        task_day = task.get("shoot_date", "")
+
+        if task_operator == operator.upper() and task_day == day:
+            if camera and task_camera == camera:
+                # Match exact avec caméra
+                matching_tasks.append((task, "HIGH"))
+            elif not camera:
+                # Match sans caméra spécifiée
+                matching_tasks.append((task, "MEDIUM"))
+
+    if matching_tasks:
+        # Prendre le meilleur match
+        best_task, confidence = matching_tasks[0]
+        task_id = best_task.get("id")
+
+        # Enregistrer le lien
+        cursor.execute("""
+            INSERT OR REPLACE INTO notes_task_links (note_id, task_id, link_type, confidence, created_by)
+            VALUES (?, ?, 'TASK', ?, 'auto')
+        """, (note_id, task_id, confidence))
+
+        # Mettre à jour la note
+        cursor.execute("""
+            UPDATE notes
+            SET match_level = 'TASK', match_confidence = ?, matched_at = ?, matched_by = 'auto'
+            WHERE id = ?
+        """, (confidence, datetime.now().isoformat(), note_id))
+
+        conn.commit()
+
+        return {
+            "matched": True,
+            "level": "TASK",
+            "confidence": confidence,
+            "task_id": task_id,
+            "message": f"Matched to task {task_id}"
+        }
+
+    # Aucun match automatique possible
+    return {"matched": False, "level": None, "message": "Aucun match automatique trouvé - validation manuelle requise"}
+
+
+# =============================================================================
 # Lifecycle
-# ============================================================
+# =============================================================================
 
 @app.on_event("startup")
 async def startup():
     logger.info("=" * 60)
-    logger.info("O-GMIT B3 Notes API - Démarrage")
+    logger.info("O-GMIT B3 Notes API v1.0.0 - Démarrage")
     logger.info("=" * 60)
     init_db()
     logger.info(f"Configuration:")
     logger.info(f"  - DATA_DIR: {DATA_DIR}")
-    logger.info(f"  - UPLOADS_DIR: {UPLOADS_DIR}")
-    logger.info("=" * 60)
-    logger.info("API prête - http://0.0.0.0:9003")
+    logger.info(f"  - DB_PATH: {DB_PATH}")
+    logger.info(f"  - TASKS_JSON: {TASKS_JSON_PATH}")
+    logger.info(f"  - Location tags: {LOCATION_TAGS}")
+    logger.info(f"  - Time of day: {TIME_OF_DAY}")
     logger.info("=" * 60)
 
 
-# ============================================================
-# Endpoints PUBLICS (pas d'auth)
-# ============================================================
+# =============================================================================
+# Endpoints PUBLICS
+# =============================================================================
 
 @app.get("/health")
 async def health_check():
-    """Healthcheck de la Brique 3 (PUBLIC)"""
+    """Health check de la Brique 3"""
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM notes WHERE deleted = 0")
-        notes_count = cursor.fetchone()[0]
-        conn.close()
-        db_status = "ok"
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM notes WHERE deleted = 0")
+            notes_count = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM notes WHERE archived = 0 AND deleted = 0")
+            active_count = cursor.fetchone()[0]
+            db_status = "ok"
     except Exception as e:
         notes_count = 0
+        active_count = 0
         db_status = f"error: {e}"
 
     return {
         "status": "ok",
-        "service": "operators-notes",
-        "version": "0.2.0",
+        "service": "notes-b3",
+        "version": "1.0.0",
         "notes_count": notes_count,
+        "active_notes": active_count,
         "database": db_status,
-        "auth_enabled": True,
         "timestamp": datetime.utcnow().isoformat(),
     }
 
 
 @app.get("/api/info")
 async def get_info():
-    """Informations sur la Brique 3 (PUBLIC)"""
+    """Informations sur la Brique 3"""
     return {
-        "name": "Operators Notes",
-        "version": "0.2.0",
-        "description": "PWA Offline-First pour notes terrain et uploads invités",
+        "name": "Notes B3",
+        "version": "1.0.0",
+        "description": "PWA Offline-First pour notes terrain des cadreurs",
         "features": [
-            "Offline-First avec IndexedDB",
-            "Synchronisation automatique",
-            "Gestion des conflits",
-            "Upload d'images compressées",
-            "Authentification par token",
+            "Offline-First avec IndexedDB/Dexie",
+            "Synchronisation manuelle avec confirmation",
+            "Auto-matching vers tâches B1",
+            "Notation par étoiles (0-5)",
+            "Tags de lieu et moment",
+            "Support GPS",
+            "Dashboard admin",
         ],
-        "paths": {
-            "data_dir": DATA_DIR,
-            "uploads_dir": UPLOADS_DIR,
-        }
+        "location_tags": LOCATION_TAGS,
+        "time_of_day": TIME_OF_DAY,
     }
 
 
-# ============================================================
+@app.get("/api/config")
+async def get_config():
+    """Configuration pour la PWA (tags, opérateurs, etc.)"""
+    # Charger les opérateurs depuis shared/config
+    operators = []
+    cameras = []
+
+    try:
+        operators_path = "/app/config/operators.json"
+        if os.path.exists(operators_path):
+            with open(operators_path) as f:
+                data = json.load(f)
+                operators = data.get("operators", [])
+    except Exception as e:
+        logger.error(f"Erreur lecture operators.json: {e}")
+
+    try:
+        cameras_path = "/app/config/cameras.json"
+        if os.path.exists(cameras_path):
+            with open(cameras_path) as f:
+                data = json.load(f)
+                cameras = data.get("cameras", [])
+    except Exception as e:
+        logger.error(f"Erreur lecture cameras.json: {e}")
+
+    return {
+        "operators": operators,
+        "cameras": cameras,
+        "location_tags": LOCATION_TAGS,
+        "time_of_day": TIME_OF_DAY,
+    }
+
+
+# =============================================================================
 # Authentification
-# ============================================================
+# =============================================================================
 
 @app.get("/api/auth/validate")
 async def validate_token_endpoint(token_info: Dict = Depends(verify_token)):
-    """
-    Valide un token API et retourne les informations utilisateur.
-    Utilisé par la PWA pour vérifier l'authentification.
-
-    Header requis: X-API-Token
-    """
+    """Valide un token API"""
     return {
         "valid": True,
         "name": token_info.get("name"),
         "role": token_info.get("role"),
-        "permissions": token_info.get("permissions", {}),
     }
 
 
-@app.post("/api/auth/reload")
-async def reload_tokens_endpoint(token_info: Dict = Depends(verify_token)):
-    """Recharge les tokens depuis le fichier (admin uniquement)."""
-    if token_info.get("role") != "admin":
-        raise HTTPException(403, "Permission refusée: admin requis")
+# =============================================================================
+# Synchronisation
+# =============================================================================
 
-    reload_tokens()
-    return {"status": "reloaded", "message": "Tokens rechargés"}
-
-
-# ============================================================
-# Synchronisation (PROTÉGÉ)
-# ============================================================
-
-@app.post("/api/notes/sync", response_model=SyncResponse)
+@app.post("/api/sync", response_model=SyncResponse)
 async def sync_notes(
     request: SyncRequest,
     token_info: Dict = Depends(verify_token)
 ):
     """
-    Synchronise les notes entre client et serveur.
+    Synchronisation des notes depuis le device.
 
-    Gestion des conflits:
-    - Si version serveur > version client → conflit
-    - Renvoie la version serveur pour résolution manuelle
+    1. Reçoit les notes du client
+    2. Détecte les conflits (version serveur > client)
+    3. Sauvegarde les notes sans conflit
+    4. Retourne confirmation pour archivage côté client
     """
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    start_time = datetime.now()
 
-    synced = []
-    conflicts = []
+    with get_db() as conn:
+        cursor = conn.cursor()
 
-    # Enregistrer le device
-    cursor.execute("""
-        INSERT OR REPLACE INTO devices (device_id, last_seen)
-        VALUES (?, ?)
-    """, (request.device_id, datetime.now().isoformat()))
+        synced_ids = []
+        conflicts = []
 
-    # Traiter chaque note du client
-    for note in request.notes:
-        # Vérifier si la note existe
-        cursor.execute("SELECT * FROM notes WHERE id = ?", (note.id,))
-        existing = cursor.fetchone()
+        # Enregistrer/mettre à jour le device
+        cursor.execute("""
+            INSERT INTO devices (device_id, operator, last_sync, first_seen, sync_count)
+            VALUES (?, ?, ?, ?, 1)
+            ON CONFLICT(device_id) DO UPDATE SET
+                operator = excluded.operator,
+                last_sync = excluded.last_sync,
+                sync_count = sync_count + 1
+        """, (
+            request.device_id,
+            request.operator,
+            datetime.now().isoformat(),
+            datetime.now().isoformat()
+        ))
 
-        if existing:
-            # Vérifier la version
-            if existing["version"] > note.version:
-                # CONFLIT : version serveur plus récente
+        # Traiter chaque note
+        for note in request.notes:
+            # Vérifier si la note existe
+            cursor.execute("SELECT version FROM notes WHERE id = ?", (note.id,))
+            existing = cursor.fetchone()
+
+            if existing and existing["version"] > note.version:
+                # CONFLIT: version serveur plus récente
+                cursor.execute("SELECT * FROM notes WHERE id = ?", (note.id,))
+                server_note = cursor.fetchone()
                 conflicts.append({
                     "note_id": note.id,
                     "client_version": note.version,
                     "server_version": existing["version"],
-                    "server_data": {
-                        "id": existing["id"],
-                        "content": existing["content"],
-                        "operator": existing["operator"],
-                        "scene": existing["scene"],
-                        "shot": existing["shot"],
-                        "camera": existing["camera"],
-                        "day": existing["day"],
-                        "tags": json.loads(existing["tags"]) if existing["tags"] else [],
-                        "created_at": existing["created_at"],
-                        "updated_at": existing["updated_at"],
-                        "version": existing["version"],
-                    }
+                    "server_content": server_note["content"] if server_note else None,
                 })
-            else:
-                # Mettre à jour (version client >= serveur)
-                cursor.execute("""
-                    UPDATE notes SET
-                        content = ?,
-                        operator = ?,
-                        scene = ?,
-                        shot = ?,
-                        camera = ?,
-                        day = ?,
-                        tags = ?,
-                        updated_at = ?,
-                        version = ?
-                    WHERE id = ?
-                """, (
-                    note.content,
-                    note.operator,
-                    note.scene,
-                    note.shot,
-                    note.camera,
-                    note.day,
-                    json.dumps(note.tags) if note.tags else None,
-                    note.updated_at,
-                    note.version + 1,  # Incrémenter la version
-                    note.id
-                ))
-                synced.append(note.id)
-        else:
-            # Nouvelle note
+                continue
+
+            # Sauvegarder/mettre à jour la note
             cursor.execute("""
-                INSERT INTO notes (id, content, operator, scene, shot, camera, day, tags, created_at, updated_at, version)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO notes (
+                    id, content, operator, camera, day,
+                    rating, time_of_day, other_operators, location_tags, custom_tags,
+                    latitude, longitude, gps_accuracy,
+                    scene, shot,
+                    created_at, updated_at, synced_at,
+                    version, device_id
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    content = excluded.content,
+                    operator = excluded.operator,
+                    camera = excluded.camera,
+                    day = excluded.day,
+                    rating = excluded.rating,
+                    time_of_day = excluded.time_of_day,
+                    other_operators = excluded.other_operators,
+                    location_tags = excluded.location_tags,
+                    custom_tags = excluded.custom_tags,
+                    latitude = excluded.latitude,
+                    longitude = excluded.longitude,
+                    gps_accuracy = excluded.gps_accuracy,
+                    scene = excluded.scene,
+                    shot = excluded.shot,
+                    updated_at = excluded.updated_at,
+                    synced_at = excluded.synced_at,
+                    version = excluded.version
             """, (
                 note.id,
                 note.content,
                 note.operator,
-                note.scene,
-                note.shot,
                 note.camera,
                 note.day,
-                json.dumps(note.tags) if note.tags else None,
+                note.rating,
+                note.time_of_day,
+                json.dumps(note.other_operators) if note.other_operators else None,
+                json.dumps(note.location_tags) if note.location_tags else None,
+                json.dumps(note.custom_tags) if note.custom_tags else None,
+                note.latitude,
+                note.longitude,
+                note.gps_accuracy,
+                note.scene,
+                note.shot,
                 note.created_at,
                 note.updated_at,
-                1
+                datetime.now().isoformat(),
+                note.version + 1,
+                request.device_id
             ))
-            synced.append(note.id)
 
-    # Récupérer les notes modifiées depuis last_sync
-    server_notes = []
-    if request.last_sync:
+            synced_ids.append(note.id)
+
+            # Auto-matching
+            match_result = auto_match_note(note.id, conn)
+            if match_result["matched"]:
+                logger.info(f"Note {note.id} auto-matched: {match_result}")
+
+        # Log de sync
+        duration = (datetime.now() - start_time).total_seconds() * 1000
         cursor.execute("""
-            SELECT * FROM notes
-            WHERE updated_at > ? AND deleted = 0
-            ORDER BY updated_at
-        """, (request.last_sync,))
+            INSERT INTO sync_log (device_id, operator, sync_type, notes_count, conflicts, duration_ms, status)
+            VALUES (?, ?, 'PUSH', ?, ?, ?, ?)
+        """, (
+            request.device_id,
+            request.operator,
+            len(synced_ids),
+            len(conflicts),
+            int(duration),
+            "SUCCESS" if not conflicts else "PARTIAL"
+        ))
 
-        for row in cursor.fetchall():
-            server_notes.append(Note(
-                id=row["id"],
-                content=row["content"],
-                operator=row["operator"],
-                scene=row["scene"],
-                shot=row["shot"],
-                camera=row["camera"],
-                day=row["day"],
-                tags=json.loads(row["tags"]) if row["tags"] else [],
-                created_at=row["created_at"],
-                updated_at=row["updated_at"],
-                version=row["version"],
-            ))
-
-    conn.commit()
-    conn.close()
-
-    logger.info(f"Sync: {len(synced)} synced, {len(conflicts)} conflicts, {len(server_notes)} server notes")
+        conn.commit()
 
     return SyncResponse(
-        synced=synced,
+        success=len(conflicts) == 0,
+        synced_count=len(synced_ids),
+        synced_ids=synced_ids,
         conflicts=conflicts,
-        server_notes=server_notes,
-        server_time=datetime.now().isoformat()
+        server_time=datetime.now().isoformat(),
+        message=f"{len(synced_ids)} notes synchronisées" + (f", {len(conflicts)} conflits" if conflicts else "")
     )
 
 
-# ============================================================
-# Notes CRUD (PROTÉGÉ)
-# ============================================================
-
-@app.get("/api/notes")
-async def get_all_notes(
-    operator: Optional[str] = None,
-    day: Optional[str] = None,
-    limit: int = 100,
+@app.post("/api/sync/confirm-archive")
+async def confirm_archive(
+    request: ArchiveRequest,
     token_info: Dict = Depends(verify_token)
 ):
-    """Récupère les notes (filtres optionnels)"""
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    """
+    Confirmation d'archivage après sync réussie.
+    Le client appelle cet endpoint après avoir reçu la confirmation de sync.
+    """
+    with get_db() as conn:
+        cursor = conn.cursor()
 
-    query = "SELECT * FROM notes WHERE deleted = 0"
-    params = []
+        archived_count = 0
+        for note_id in request.note_ids:
+            cursor.execute("""
+                UPDATE notes
+                SET archived = 1, archived_at = ?
+                WHERE id = ? AND deleted = 0
+            """, (datetime.now().isoformat(), note_id))
+            archived_count += cursor.rowcount
 
-    if operator:
-        query += " AND operator = ?"
-        params.append(operator)
-    if day:
-        query += " AND day = ?"
-        params.append(day)
+        conn.commit()
 
-    query += " ORDER BY updated_at DESC LIMIT ?"
-    params.append(limit)
+    return {
+        "success": True,
+        "archived_count": archived_count,
+        "message": f"{archived_count} notes archivées"
+    }
 
-    cursor.execute(query, params)
-    rows = cursor.fetchall()
-    conn.close()
 
-    notes = []
-    for row in rows:
-        notes.append({
-            "id": row["id"],
-            "content": row["content"],
-            "operator": row["operator"],
-            "scene": row["scene"],
-            "shot": row["shot"],
-            "camera": row["camera"],
-            "day": row["day"],
-            "tags": json.loads(row["tags"]) if row["tags"] else [],
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-            "version": row["version"],
-        })
+# =============================================================================
+# Notes CRUD
+# =============================================================================
+
+@app.get("/api/notes")
+async def get_notes(
+    operator: Optional[str] = None,
+    day: Optional[str] = None,
+    archived: Optional[bool] = None,
+    matched: Optional[bool] = None,
+    limit: int = Query(100, le=500),
+    offset: int = 0,
+    token_info: Dict = Depends(verify_token)
+):
+    """Liste les notes avec filtres"""
+    with get_db() as conn:
+        cursor = conn.cursor()
+
+        query = "SELECT * FROM notes WHERE deleted = 0"
+        params = []
+
+        if operator:
+            query += " AND operator = ?"
+            params.append(operator)
+        if day:
+            query += " AND day = ?"
+            params.append(day)
+        if archived is not None:
+            query += " AND archived = ?"
+            params.append(1 if archived else 0)
+        if matched is not None:
+            if matched:
+                query += " AND match_level IS NOT NULL"
+            else:
+                query += " AND match_level IS NULL"
+
+        query += " ORDER BY updated_at DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+
+        notes = []
+        for row in rows:
+            # Récupérer les liens
+            cursor.execute("SELECT task_id FROM notes_task_links WHERE note_id = ?", (row["id"],))
+            linked_tasks = [r["task_id"] for r in cursor.fetchall()]
+
+            cursor.execute("SELECT file_path FROM notes_file_links WHERE note_id = ?", (row["id"],))
+            linked_files = [r["file_path"] for r in cursor.fetchall()]
+
+            notes.append(row_to_note(row, linked_tasks, linked_files))
+
+        # Compteur total
+        count_query = "SELECT COUNT(*) FROM notes WHERE deleted = 0"
+        count_params = []
+        if operator:
+            count_query += " AND operator = ?"
+            count_params.append(operator)
+        if day:
+            count_query += " AND day = ?"
+            count_params.append(day)
+        if archived is not None:
+            count_query += " AND archived = ?"
+            count_params.append(1 if archived else 0)
+
+        cursor.execute(count_query, count_params)
+        total = cursor.fetchone()[0]
+
+    return {
+        "notes": notes,
+        "count": len(notes),
+        "total": total,
+        "limit": limit,
+        "offset": offset
+    }
+
+
+@app.get("/api/notes/unmatched")
+async def get_unmatched_notes(
+    limit: int = Query(50, le=200),
+    token_info: Dict = Depends(verify_token)
+):
+    """Liste les notes non-rattachées (pour le dashboard)"""
+    with get_db() as conn:
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT * FROM notes
+            WHERE deleted = 0 AND match_level IS NULL
+            ORDER BY updated_at DESC
+            LIMIT ?
+        """, (limit,))
+
+        notes = [row_to_note(row) for row in cursor.fetchall()]
 
     return {"notes": notes, "count": len(notes)}
 
@@ -463,36 +854,80 @@ async def get_note(
     token_info: Dict = Depends(verify_token)
 ):
     """Récupère une note par son ID"""
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    with get_db() as conn:
+        cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM notes WHERE id = ? AND deleted = 0", (note_id,))
-    row = cursor.fetchone()
+        cursor.execute("SELECT * FROM notes WHERE id = ? AND deleted = 0", (note_id,))
+        row = cursor.fetchone()
 
-    # Récupérer les images associées
-    cursor.execute("SELECT id, filename FROM images WHERE note_id = ?", (note_id,))
-    images = [{"id": r["id"], "filename": r["filename"]} for r in cursor.fetchall()]
+        if not row:
+            raise HTTPException(404, "Note non trouvée")
 
-    conn.close()
+        # Récupérer les liens
+        cursor.execute("SELECT task_id FROM notes_task_links WHERE note_id = ?", (note_id,))
+        linked_tasks = [r["task_id"] for r in cursor.fetchall()]
 
-    if not row:
-        raise HTTPException(status_code=404, detail="Note non trouvée")
+        cursor.execute("SELECT file_path FROM notes_file_links WHERE note_id = ?", (note_id,))
+        linked_files = [r["file_path"] for r in cursor.fetchall()]
 
-    return {
-        "id": row["id"],
-        "content": row["content"],
-        "operator": row["operator"],
-        "scene": row["scene"],
-        "shot": row["shot"],
-        "camera": row["camera"],
-        "day": row["day"],
-        "tags": json.loads(row["tags"]) if row["tags"] else [],
-        "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
-        "version": row["version"],
-        "images": images,
-    }
+    return row_to_note(row, linked_tasks, linked_files)
+
+
+@app.put("/api/notes/{note_id}")
+async def update_note(
+    note_id: str,
+    note: NoteCreate,
+    token_info: Dict = Depends(verify_token)
+):
+    """Met à jour une note"""
+    with get_db() as conn:
+        cursor = conn.cursor()
+
+        cursor.execute("SELECT id FROM notes WHERE id = ? AND deleted = 0", (note_id,))
+        if not cursor.fetchone():
+            raise HTTPException(404, "Note non trouvée")
+
+        cursor.execute("""
+            UPDATE notes SET
+                content = ?,
+                operator = ?,
+                camera = ?,
+                day = ?,
+                rating = ?,
+                time_of_day = ?,
+                other_operators = ?,
+                location_tags = ?,
+                custom_tags = ?,
+                latitude = ?,
+                longitude = ?,
+                gps_accuracy = ?,
+                scene = ?,
+                shot = ?,
+                updated_at = ?,
+                version = version + 1
+            WHERE id = ?
+        """, (
+            note.content,
+            note.operator,
+            note.camera,
+            note.day,
+            note.rating,
+            note.time_of_day,
+            json.dumps(note.other_operators) if note.other_operators else None,
+            json.dumps(note.location_tags) if note.location_tags else None,
+            json.dumps(note.custom_tags) if note.custom_tags else None,
+            note.latitude,
+            note.longitude,
+            note.gps_accuracy,
+            note.scene,
+            note.shot,
+            datetime.now().isoformat(),
+            note_id
+        ))
+
+        conn.commit()
+
+    return {"success": True, "message": "Note mise à jour"}
 
 
 @app.delete("/api/notes/{note_id}")
@@ -502,156 +937,233 @@ async def delete_note(
     _: None = Depends(require_admin())
 ):
     """Supprime une note (soft delete) - ADMIN ONLY"""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
+    with get_db() as conn:
+        cursor = conn.cursor()
 
-    cursor.execute("""
-        UPDATE notes SET deleted = 1, updated_at = ?
-        WHERE id = ?
-    """, (datetime.now().isoformat(), note_id))
+        cursor.execute("""
+            UPDATE notes SET deleted = 1, deleted_at = ?, deleted_by = ?
+            WHERE id = ?
+        """, (datetime.now().isoformat(), token_info.get("name"), note_id))
 
-    affected = cursor.rowcount
-    conn.commit()
-    conn.close()
+        if cursor.rowcount == 0:
+            raise HTTPException(404, "Note non trouvée")
 
-    if affected == 0:
-        raise HTTPException(status_code=404, detail="Note non trouvée")
+        conn.commit()
 
     logger.info(f"Note {note_id} supprimée par {token_info.get('name')}")
     return {"success": True, "deleted": note_id}
 
 
-# ============================================================
-# Upload d'images (PROTÉGÉ)
-# ============================================================
+# =============================================================================
+# Matching manuel
+# =============================================================================
 
-@app.post("/api/images/upload")
-async def upload_image(
-    file: UploadFile = File(...),
-    note_id: Optional[str] = Form(None),
-    uploaded_by: str = Form(...),
+@app.post("/api/notes/{note_id}/link")
+async def link_note(
+    note_id: str,
+    request: LinkRequest,
     token_info: Dict = Depends(verify_token)
 ):
-    """
-    Upload une image (compressée par le client).
+    """Lie manuellement une note à une tâche ou un fichier"""
+    with get_db() as conn:
+        cursor = conn.cursor()
 
-    L'image peut être associée à une note ou être standalone (invité).
-    """
-    # Générer un ID unique
-    image_id = str(uuid.uuid4())
+        # Vérifier que la note existe
+        cursor.execute("SELECT id FROM notes WHERE id = ? AND deleted = 0", (note_id,))
+        if not cursor.fetchone():
+            raise HTTPException(404, "Note non trouvée")
 
-    # Déterminer le chemin de stockage
-    date_folder = datetime.now().strftime("%Y-%m-%d")
-    save_dir = Path(UPLOADS_DIR) / date_folder
-    save_dir.mkdir(parents=True, exist_ok=True)
+        if request.link_type == "TASK" and request.task_id:
+            # Lier à une tâche
+            cursor.execute("""
+                INSERT OR REPLACE INTO notes_task_links (note_id, task_id, link_type, confidence, created_by)
+                VALUES (?, ?, 'TASK', 'MANUAL', ?)
+            """, (note_id, request.task_id, f"admin:{token_info.get('name')}"))
 
-    # Nom de fichier sécurisé
-    ext = Path(file.filename).suffix.lower() or ".jpg"
-    filename = f"{image_id}{ext}"
-    file_path = save_dir / filename
+            cursor.execute("""
+                UPDATE notes
+                SET match_level = 'TASK', match_confidence = 'MANUAL', matched_at = ?, matched_by = ?
+                WHERE id = ?
+            """, (datetime.now().isoformat(), f"admin:{token_info.get('name')}", note_id))
 
-    # Sauvegarder le fichier
-    content = await file.read()
-    with open(file_path, "wb") as f:
-        f.write(content)
+        elif request.link_type == "FILE" and request.file_path:
+            # Lier à un fichier
+            cursor.execute("""
+                INSERT INTO notes_file_links (note_id, file_path, match_method, confidence, created_by)
+                VALUES (?, ?, 'manual', 'MANUAL', ?)
+            """, (note_id, request.file_path, f"admin:{token_info.get('name')}"))
 
-    # Enregistrer en base
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
+            cursor.execute("""
+                UPDATE notes
+                SET match_level = 'FILE', match_confidence = 'MANUAL', matched_at = ?, matched_by = ?
+                WHERE id = ?
+            """, (datetime.now().isoformat(), f"admin:{token_info.get('name')}", note_id))
 
-    cursor.execute("""
-        INSERT INTO images (id, note_id, filename, mime_type, size_bytes, uploaded_by)
-        VALUES (?, ?, ?, ?, ?, ?)
-    """, (
-        image_id,
-        note_id,
-        str(file_path),
-        file.content_type,
-        len(content),
-        uploaded_by
-    ))
+        else:
+            raise HTTPException(400, "task_id ou file_path requis")
 
-    conn.commit()
-    conn.close()
+        conn.commit()
 
-    logger.info(f"Image {image_id} uploadée par {token_info.get('name')}")
-
-    return {
-        "success": True,
-        "image_id": image_id,
-        "filename": filename,
-        "size_bytes": len(content),
-        "path": str(file_path),
-    }
+    return {"success": True, "message": "Lien créé"}
 
 
-@app.get("/api/images/{image_id}")
-async def get_image_info(
-    image_id: str,
+@app.delete("/api/notes/{note_id}/links")
+async def unlink_note(
+    note_id: str,
     token_info: Dict = Depends(verify_token)
 ):
-    """Récupère les infos d'une image"""
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    """Supprime tous les liens d'une note"""
+    with get_db() as conn:
+        cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM images WHERE id = ?", (image_id,))
-    row = cursor.fetchone()
-    conn.close()
+        cursor.execute("DELETE FROM notes_task_links WHERE note_id = ?", (note_id,))
+        cursor.execute("DELETE FROM notes_file_links WHERE note_id = ?", (note_id,))
+        cursor.execute("""
+            UPDATE notes
+            SET match_level = NULL, match_confidence = NULL, matched_at = NULL, matched_by = NULL
+            WHERE id = ?
+        """, (note_id,))
 
-    if not row:
-        raise HTTPException(status_code=404, detail="Image non trouvée")
+        conn.commit()
 
-    return {
-        "id": row["id"],
-        "note_id": row["note_id"],
-        "filename": row["filename"],
-        "mime_type": row["mime_type"],
-        "size_bytes": row["size_bytes"],
-        "uploaded_by": row["uploaded_by"],
-        "created_at": row["created_at"],
-    }
+    return {"success": True, "message": "Liens supprimés"}
 
 
-# ============================================================
-# Statistiques (PROTÉGÉ)
-# ============================================================
+# =============================================================================
+# Tâches B1 (lecture)
+# =============================================================================
 
-@app.get("/api/statistics")
-async def get_statistics(token_info: Dict = Depends(verify_token)):
+@app.get("/api/tasks")
+async def get_tasks(
+    status: Optional[str] = None,
+    day: Optional[str] = None,
+    operator: Optional[str] = None,
+    limit: int = Query(50, le=200),
+    token_info: Dict = Depends(verify_token)
+):
+    """Liste les tâches B1"""
+    tasks = load_b1_tasks()
+
+    # Filtrer
+    if status:
+        tasks = [t for t in tasks if t.get("status") == status]
+    if day:
+        tasks = [t for t in tasks if t.get("shoot_date") == day]
+    if operator:
+        tasks = [t for t in tasks if t.get("cadreur", "").upper() == operator.upper()]
+
+    # Limiter
+    tasks = tasks[:limit]
+
+    # Enrichir avec le nombre de notes liées
+    with get_db() as conn:
+        cursor = conn.cursor()
+        for task in tasks:
+            cursor.execute(
+                "SELECT COUNT(*) FROM notes_task_links WHERE task_id = ?",
+                (task.get("id"),)
+            )
+            task["notes_count"] = cursor.fetchone()[0]
+
+    return {"tasks": tasks, "count": len(tasks)}
+
+
+@app.get("/api/tasks/{task_id}")
+async def get_task(
+    task_id: str,
+    token_info: Dict = Depends(verify_token)
+):
+    """Récupère une tâche B1 avec ses notes liées"""
+    task = get_task_by_id(task_id)
+    if not task:
+        raise HTTPException(404, "Tâche non trouvée")
+
+    # Récupérer les notes liées
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT n.* FROM notes n
+            JOIN notes_task_links l ON n.id = l.note_id
+            WHERE l.task_id = ? AND n.deleted = 0
+            ORDER BY n.updated_at DESC
+        """, (task_id,))
+
+        notes = [row_to_note(row) for row in cursor.fetchall()]
+
+    task["linked_notes"] = notes
+    return task
+
+
+# =============================================================================
+# Statistiques
+# =============================================================================
+
+@app.get("/api/stats")
+async def get_stats(token_info: Dict = Depends(verify_token)):
     """Statistiques globales"""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
+    with get_db() as conn:
+        cursor = conn.cursor()
 
-    cursor.execute("SELECT COUNT(*) FROM notes WHERE deleted = 0")
-    notes_count = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM notes WHERE deleted = 0")
+        total_notes = cursor.fetchone()[0]
 
-    cursor.execute("SELECT COUNT(*) FROM images")
-    images_count = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM notes WHERE deleted = 0 AND archived = 0")
+        active_notes = cursor.fetchone()[0]
 
-    cursor.execute("SELECT SUM(size_bytes) FROM images")
-    images_size = cursor.fetchone()[0] or 0
+        cursor.execute("SELECT COUNT(*) FROM notes WHERE deleted = 0 AND archived = 1")
+        archived_notes = cursor.fetchone()[0]
 
-    cursor.execute("SELECT DISTINCT operator FROM notes WHERE deleted = 0")
-    operators = [r[0] for r in cursor.fetchall()]
+        cursor.execute("SELECT COUNT(*) FROM notes WHERE deleted = 0 AND match_level IS NOT NULL")
+        matched_notes = cursor.fetchone()[0]
 
-    cursor.execute("SELECT DISTINCT day FROM notes WHERE deleted = 0 AND day IS NOT NULL")
-    days = [r[0] for r in cursor.fetchall()]
+        cursor.execute("SELECT COUNT(*) FROM notes WHERE deleted = 0 AND match_level IS NULL")
+        unmatched_notes = cursor.fetchone()[0]
 
-    conn.close()
+        cursor.execute("SELECT COUNT(DISTINCT operator) FROM notes WHERE deleted = 0")
+        operators_count = cursor.fetchone()[0]
+
+        cursor.execute("SELECT COUNT(DISTINCT day) FROM notes WHERE deleted = 0 AND day IS NOT NULL")
+        days_count = cursor.fetchone()[0]
+
+        cursor.execute("SELECT AVG(rating) FROM notes WHERE deleted = 0 AND rating > 0")
+        avg_rating = cursor.fetchone()[0] or 0
+
+        # Stats par opérateur
+        cursor.execute("""
+            SELECT operator, COUNT(*) as count, AVG(rating) as avg_rating
+            FROM notes WHERE deleted = 0
+            GROUP BY operator
+            ORDER BY count DESC
+        """)
+        by_operator = [{"operator": r[0], "count": r[1], "avg_rating": round(r[2] or 0, 1)} for r in cursor.fetchall()]
+
+        # Stats par jour
+        cursor.execute("""
+            SELECT day, COUNT(*) as count
+            FROM notes WHERE deleted = 0 AND day IS NOT NULL
+            GROUP BY day
+            ORDER BY day DESC
+            LIMIT 14
+        """)
+        by_day = [{"day": r[0], "count": r[1]} for r in cursor.fetchall()]
 
     return {
-        "notes_count": notes_count,
-        "images_count": images_count,
-        "images_size_mb": round(images_size / (1024 * 1024), 2),
-        "operators": operators,
-        "days": days,
+        "total_notes": total_notes,
+        "active_notes": active_notes,
+        "archived_notes": archived_notes,
+        "matched_notes": matched_notes,
+        "unmatched_notes": unmatched_notes,
+        "operators_count": operators_count,
+        "days_count": days_count,
+        "avg_rating": round(avg_rating, 1),
+        "by_operator": by_operator,
+        "by_day": by_day,
     }
 
 
-# ============================================================
+# =============================================================================
 # Main
-# ============================================================
+# =============================================================================
 
 if __name__ == "__main__":
     import uvicorn
