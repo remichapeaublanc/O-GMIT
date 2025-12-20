@@ -39,6 +39,14 @@ router = APIRouter(prefix="/api/admin", tags=["Admin"])
 @router.post("/backup")
 def admin_backup(token_info: Dict = Depends(verify_token)):
     """Déclenche un backup manuel de l'état."""
+    # v12.7.0: SEC - Vérification permission admin
+    if not check_permission(token_info, "can_reload_config"):
+        logger.warning(f"❌ {token_info['name']} a tenté un backup sans permission")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission admin requise pour effectuer un backup"
+        )
+
     logger.info(f"Admin backup triggered by {token_info['name']}")
     success = trigger_manual_backup(label="web_admin")
     if success:
@@ -54,6 +62,14 @@ def admin_clean_history(
     token_info: Dict = Depends(verify_token)
 ):
     """Archive les anciens jobs terminés."""
+    # v12.7.0: SEC - Vérification permission admin
+    if not check_permission(token_info, "can_reload_config"):
+        logger.warning(f"❌ {token_info['name']} a tenté un nettoyage sans permission")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission admin requise pour archiver les jobs"
+        )
+
     logger.info(f"Admin clean triggered by {token_info['name']}")
     count = archive_old_jobs(hours, force_all_success=force_all)
     return {"status": "success", "archived_count": count}
@@ -62,6 +78,14 @@ def admin_clean_history(
 @router.post("/archive/{job_id}")
 def admin_archive_job_endpoint(job_id: str, token_info: Dict = Depends(verify_token)):
     """Archive un job spécifique."""
+    # v12.7.0: SEC - Vérification permission admin
+    if not check_permission(token_info, "can_reload_config"):
+        logger.warning(f"❌ {token_info['name']} a tenté d'archiver {job_id} sans permission")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission admin requise pour archiver un job"
+        )
+
     logger.info(f"Admin archive job {job_id} by {token_info['name']}")
 
     # v11.2: Traçabilité - Archivage
@@ -84,6 +108,14 @@ def admin_clean_agents(timeout: int = 3600, token_info: Dict = Depends(verify_to
     Nettoie les agents inactifs.
     Par défaut: 3600s = 1 heure.
     """
+    # v12.7.0: SEC - Vérification permission admin
+    if not check_permission(token_info, "can_reload_config"):
+        logger.warning(f"❌ {token_info['name']} a tenté de nettoyer les agents sans permission")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission admin requise pour nettoyer les agents"
+        )
+
     logger.info(f"Admin clean agents triggered by {token_info['name']} (timeout={timeout}s)")
     count = clean_inactive_agents(timeout_seconds=timeout)
     return {"status": "success", "cleaned_count": count}
@@ -95,6 +127,14 @@ def admin_unarchive_all(token_info: Dict = Depends(verify_token)):
     DÉVELOPPEMENT UNIQUEMENT.
     Remet visible: true sur tous les jobs masqués.
     """
+    # v12.7.0: SEC - Vérification permission admin (endpoint sensible!)
+    if not check_permission(token_info, "can_reload_config"):
+        logger.warning(f"❌ {token_info['name']} a tenté unarchive_all sans permission")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission admin requise pour dé-archiver tous les jobs"
+        )
+
     logger.info(f"Admin unarchive all triggered by {token_info['name']} (DEV)")
     count = unarchive_all_jobs()
     return {"status": "success", "unarchived_count": count}
@@ -106,6 +146,14 @@ def admin_unarchive_job(job_id: str, token_info: Dict = Depends(verify_token)):
     v11.0.1: Dé-archive un job spécifique.
     Remet archived: false pour faire remonter le job dans "Aujourd'hui".
     """
+    # v12.7.0: SEC - Vérification permission admin
+    if not check_permission(token_info, "can_reload_config"):
+        logger.warning(f"❌ {token_info['name']} a tenté de dé-archiver {job_id} sans permission")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission admin requise pour dé-archiver un job"
+        )
+
     logger.info(f"🔄 Dé-archivage job {job_id} par {token_info['name']}")
 
     # v11.2: Traçabilité - Dé-archivage

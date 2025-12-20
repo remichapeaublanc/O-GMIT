@@ -40,6 +40,50 @@ class MetadataUpdateError(Exception):
         self.code = code
 
 
+def _validate_path_component(value: str, field_name: str) -> str:
+    """
+    v12.7.0: SEC - Valide qu'un composant de chemin ne contient pas de caractères dangereux.
+
+    Protection contre les attaques path traversal via cadreur/camera/shoot_date malicieux.
+
+    Args:
+        value: Valeur à valider
+        field_name: Nom du champ pour le message d'erreur
+
+    Returns:
+        Valeur nettoyée (stripped)
+
+    Raises:
+        MetadataUpdateError: Si caractère interdit détecté
+    """
+    if not value:
+        return ""
+
+    # Caractères interdits dans un composant de chemin
+    FORBIDDEN_CHARS = ['/', '\\', '\x00']
+    FORBIDDEN_SEQUENCES = ['..', './', '.\\']
+
+    # Vérifier caractères interdits
+    for char in FORBIDDEN_CHARS:
+        if char in value:
+            logger.warning(f"⚠️ SEC: Caractère interdit '{repr(char)}' dans {field_name}: {value}")
+            raise MetadataUpdateError(
+                f"Caractère interdit dans {field_name}",
+                "PATH_TRAVERSAL"
+            )
+
+    # Vérifier séquences interdites
+    for seq in FORBIDDEN_SEQUENCES:
+        if seq in value:
+            logger.warning(f"⚠️ SEC: Séquence interdite '{seq}' dans {field_name}: {value}")
+            raise MetadataUpdateError(
+                f"Séquence interdite dans {field_name}",
+                "PATH_TRAVERSAL"
+            )
+
+    return value.strip()
+
+
 def _ui_path_to_local(ui_path: str) -> str:
     """
     Convertit un chemin (legacy /nas/... ou nouveau /app/mnt_data/...) en chemin local.
@@ -248,6 +292,14 @@ def validate_update_request(
     current_cadreur = job.get("cadreur", "")
     current_camera = job.get("camera", "")
     current_date = job.get("shoot_date", "")
+
+    # v12.7.0: SEC - Valider les nouvelles valeurs contre path traversal
+    if new_cadreur is not None:
+        new_cadreur = _validate_path_component(new_cadreur, "cadreur")
+    if new_camera is not None:
+        new_camera = _validate_path_component(new_camera, "camera")
+    if new_shoot_date is not None:
+        new_shoot_date = _validate_path_component(new_shoot_date, "shoot_date")
 
     # Déterminer les nouvelles valeurs (garder l'existante si None)
     final_cadreur = new_cadreur if new_cadreur is not None else current_cadreur

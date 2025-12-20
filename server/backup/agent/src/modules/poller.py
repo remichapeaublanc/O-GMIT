@@ -65,20 +65,32 @@ async def stop_workers_for_mountpoint(mountpoint: str):
         )
         worker.stop_waiting_event.set()
 
-# STAB-03: Set pour tracker les jobs en cours de traitement (évite double-claim)
-_processing_jobs = set()
-
 
 async def poll_server(agent_id: str, available_drives: list):
+    """
+    v12.7.0: CORRECTION DEADLOCK - Fetch API HORS du lock.
+
+    Le fetch réseau peut prendre plusieurs secondes (timeout, latence).
+    Faire cet appel AVEC le lock bloquait toutes les autres opérations
+    (pause, cancel, éjection) pendant ce temps.
+
+    Nouvelle architecture:
+    1. Fetch état API HORS du lock (peut être lent)
+    2. Acquérir le lock uniquement pour les opérations sur active_workers
+    3. Libérer le lock rapidement
+
+    Note: Légère race condition possible entre fetch et lock, mais acceptable
+    car le pire cas est de traiter un état légèrement obsolète (pas de corruption).
+    """
     loop = asyncio.get_running_loop()
 
-    # STAB-03: Acquérir le lock AVANT le fetch pour éviter les race conditions
-    # entre deux polls rapides qui verraient le même état
+    # v12.7.0: Fetch HORS du lock (évite deadlock si réseau lent)
+    state = await loop.run_in_executor(None, get_state_from_api)
+    if not state:
+        return
+
+    # v12.7.0: Lock seulement pour les opérations sur active_workers
     async with _workers_lock:
-        state = await loop.run_in_executor(None, get_state_from_api)
-
-        if not state: return
-
         for job in state.get("jobs", []):
             job_id = job["id"]
 

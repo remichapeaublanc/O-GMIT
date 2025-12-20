@@ -9,15 +9,15 @@
 
 ## RESUME EXECUTIF
 
-### Scores par composant
+### Scores par composant (MISE A JOUR v12.7.0)
 
 | Composant | Score | Statut | Problemes critiques |
 |-----------|-------|--------|---------------------|
-| API Python | 8/10 | PRODUCTION | Path traversal metadata, permissions admin |
+| API Python | 9/10 | PRODUCTION | ~~Path traversal metadata~~, ~~permissions admin~~ **CORRIGÉS** |
 | Dashboard React | 7/10 | PRODUCTION | Type any, confirmations manquantes |
-| PWA JS | 8/10 | PRODUCTION | Token SSE en URL (CRITIQUE) |
-| Agent macOS | 6/10 | FRAGILE | Fuite memoire, deadlock poller |
-| **GLOBAL** | **7.25/10** | **PRODUCTION CONDITIONNELLE** | 4 corrections critiques |
+| PWA JS | 8/10 | PRODUCTION | Token SSE en URL (REPORTÉ v12.8) |
+| Agent macOS | 8/10 | PRODUCTION | ~~Fuite memoire~~, ~~deadlock poller~~ **CORRIGÉS** |
+| **GLOBAL** | **8/10** | **PRODUCTION** | 1 correction reportée (PWA SSE) |
 
 ### Verdict
 

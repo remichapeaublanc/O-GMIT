@@ -67,7 +67,7 @@ class SSEClient:
 
     Usage:
         client = SSEClient(
-            api_url="http://192.168.1.200:9000",
+            api_url="http://<NAS_IP>:9001",  # Configuré via .env
             api_token="...",
             agent_id="MacBook-Pro-xxx"
         )
@@ -212,8 +212,9 @@ class SSEClient:
             if self._on_disconnect:
                 try:
                     self._on_disconnect()
-                except:
-                    pass
+                except Exception as e:
+                    # v12.7.0: Logger les erreurs de callback au lieu de les ignorer
+                    logger.debug(f"Erreur callback on_disconnect: {e}")
 
             logger.info(f"🔄 Reconnexion SSE dans {current_delay:.0f}s...")
             time.sleep(current_delay)
@@ -255,8 +256,9 @@ class SSEClient:
         if self._on_connect:
             try:
                 self._on_connect()
-            except:
-                pass
+            except Exception as e:
+                # v12.7.0: Logger les erreurs de callback au lieu de les ignorer
+                logger.debug(f"Erreur callback on_connect: {e}")
 
         logger.info("✅ Connexion SSE établie")
 

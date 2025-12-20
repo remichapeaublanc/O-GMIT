@@ -593,6 +593,7 @@ class AsyncRsyncWorker:
     async def run(self):
         """
         v10.15.4: Méthode principale avec support DELTA, retry automatique et pré-scan.
+        v12.7.0: Correction fuite mémoire - libération systématique manifests dans finally.
 
         Scénarios supportés:
         - A: Nouvelle carte → transfert complet
@@ -618,6 +619,18 @@ class AsyncRsyncWorker:
         try:
             await self._run_internal()
         finally:
+            # v12.7.0: CORRECTION FUITE MÉMOIRE - Libération systématique
+            # Le manifest peut contenir des milliers d'entrées (~2MB pour 5000 fichiers)
+            # Il DOIT être libéré même en cas d'erreur/annulation
+            if self.manifest is not None:
+                logger.debug(f"💾 Libération mémoire manifeste ({len(self.manifest)} fichiers)")
+                self.manifest = None
+            if self.files_to_transfer is not None:
+                self.files_to_transfer = None
+
+            # Nettoyage fichiers temporaires
+            self._cleanup_temp_resources()
+
             # v10.15.4: Libérer la carte quand le job est terminé
             if _CARD_SCANNER_AVAILABLE:
                 try:
@@ -1042,12 +1055,8 @@ class AsyncRsyncWorker:
         except Exception as e:
             logger.warning(f"⚠️ Enregistrement carte échoué: {e}")
 
-        # v12.4: CORRECTION A-02 - Libérer mémoire après enregistrement
-        # Le manifest peut contenir des milliers d'entrées (~2MB pour 5000 fichiers)
-        # et n'est plus nécessaire après l'enregistrement dans l'index
-        self.manifest = None
-        self.files_to_transfer = None
-        logger.debug(f"💾 Mémoire manifeste libérée pour {self.job_id}")
+        # v12.7.0: Nettoyage mémoire déplacé dans finally de run()
+        # (Libération systématique même en cas d'erreur/annulation)
 
         # Attendre ordre final (éjection)
         logger.info("Attente ordre final...")

@@ -593,6 +593,7 @@ class AsyncRsyncWorker:
     async def run(self):
         """
         v10.15.4: Méthode principale avec support DELTA, retry automatique et pré-scan.
+        v12.7.0: Correction fuite mémoire - libération systématique manifests dans finally.
 
         Scénarios supportés:
         - A: Nouvelle carte → transfert complet
@@ -618,6 +619,18 @@ class AsyncRsyncWorker:
         try:
             await self._run_internal()
         finally:
+            # v12.7.0: CORRECTION FUITE MÉMOIRE - Libération systématique
+            # Le manifest peut contenir des milliers d'entrées (~2MB pour 5000 fichiers)
+            # Il DOIT être libéré même en cas d'erreur/annulation
+            if self.manifest is not None:
+                logger.debug(f"💾 Libération mémoire manifeste ({len(self.manifest)} fichiers)")
+                self.manifest = None
+            if self.files_to_transfer is not None:
+                self.files_to_transfer = None
+
+            # Nettoyage fichiers temporaires
+            self._cleanup_temp_resources()
+
             # v10.15.4: Libérer la carte quand le job est terminé
             if _CARD_SCANNER_AVAILABLE:
                 try:
@@ -864,24 +877,29 @@ class AsyncRsyncWorker:
                 self.final_path_for_ui = self._local_to_ui_path(self.destination)
                 logger.info(f"📂 Destination (calculée localement): {self.destination}")
 
-        # v10.19.7: Envoyer total_files et total_size au serveur pour persistence
-        # Le serveur a besoin de ces infos pour l'affichage même si le cache cartes est vide
-        total_files_count = len(self.manifest) if self.manifest else 0
-        await self._report_status("RUNNING",
-                                  final_path=self.final_path_for_ui,
-                                  total_files=total_files_count,
-                                  total_size=self.total_source_size)
-
-        # Préparer le mode DELTA si nécessaire
+        # Préparer le mode DELTA si nécessaire (AVANT l'envoi du statut)
         if mode == "DELTA":
             if not self._prepare_delta_files_list():
                 logger.warning("Impossible de préparer DELTA, bascule en STANDARD")
                 mode = "STANDARD"
                 self.delta_mode = False
+            else:
+                # Recalculer la taille à transférer pour l'ETA
+                self.total_source_size = sum(f.get("size", 0) for f in self.files_to_transfer)
+                logger.info(f"📦 DELTA: {len(self.files_to_transfer)} fichiers, {self.total_source_size} octets")
 
-            # Recalculer la taille à transférer pour l'ETA
-            self.total_source_size = sum(f.get("size", 0) for f in self.files_to_transfer)
-            logger.info(f"📦 DELTA: {len(self.files_to_transfer)} fichiers, {self.total_source_size} octets")
+        # v12.4: Envoyer total_files et total_size APRÈS préparation DELTA
+        # En mode DELTA, afficher uniquement les fichiers à transférer (cohérent avec PWA)
+        # En mode STANDARD, afficher tous les fichiers du manifest
+        if self.delta_mode and self.files_to_transfer:
+            total_files_count = len(self.files_to_transfer)
+        else:
+            total_files_count = len(self.manifest) if self.manifest else 0
+
+        await self._report_status("RUNNING",
+                                  final_path=self.final_path_for_ui,
+                                  total_files=total_files_count,
+                                  total_size=self.total_source_size)
 
         # Créer le répertoire destination
         try:
@@ -1037,12 +1055,8 @@ class AsyncRsyncWorker:
         except Exception as e:
             logger.warning(f"⚠️ Enregistrement carte échoué: {e}")
 
-        # v12.4: CORRECTION A-02 - Libérer mémoire après enregistrement
-        # Le manifest peut contenir des milliers d'entrées (~2MB pour 5000 fichiers)
-        # et n'est plus nécessaire après l'enregistrement dans l'index
-        self.manifest = None
-        self.files_to_transfer = None
-        logger.debug(f"💾 Mémoire manifeste libérée pour {self.job_id}")
+        # v12.7.0: Nettoyage mémoire déplacé dans finally de run()
+        # (Libération systématique même en cas d'erreur/annulation)
 
         # Attendre ordre final (éjection)
         logger.info("Attente ordre final...")
@@ -1051,15 +1065,6 @@ class AsyncRsyncWorker:
                 await asyncio.wait_for(self.stop_waiting_event.wait(), timeout=5.0)
             except asyncio.TimeoutError:
                 pass
-
-    # v10.19.6: DEPRECATED - Cette méthode n'est plus utilisée
-    # Selon ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md (Règle N°1):
-    # L'agent ne doit JAMAIS attendre de décision utilisateur
-    # Les décisions sont prises AVANT la création du job dans le Dashboard
-    #
-    # async def _wait_for_user_decision(self, accept_delta: bool = False, accept_resume: bool = False) -> Optional[str]:
-    #     """DEPRECATED v10.19.6 - Violation de la Règle N°1"""
-    #     pass
 
     async def _execute_rsync(self, cmd: List[str]) -> tuple:
         """
