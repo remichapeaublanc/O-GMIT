@@ -154,8 +154,11 @@ export function useApi(): UseApiReturn {
         jobs[existingIndex] = { ...jobs[existingIndex], ...jobData } as unknown as Job;
         return { ...prev, jobs };
       } else {
-        // Nouveau job (via job_created)
-        return { ...prev, jobs: [...prev.jobs, jobData as unknown as Job] };
+        // v13.1.1: Ne PAS créer de job depuis job_updated car les données sont partielles
+        // Cela évite les "tâches fantômes" avec "Inconnu", "Projet par défaut", etc.
+        // Les nouveaux jobs arrivent via job_created ou le prochain fetch HTTP
+        console.log(`[SSE] job_updated ignoré pour job inconnu: ${jobId}`);
+        return prev;
       }
     });
     setLastUpdate(new Date());

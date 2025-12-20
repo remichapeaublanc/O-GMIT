@@ -43,14 +43,23 @@ function showStatus(message, type = 'info') {
     statusEl.className = `status-message ${type}`;
     statusEl.style.display = 'block';
 
-    // Auto-hide après 5 secondes pour les messages de succès
-    if (type === 'success') {
-        setTimeout(() => {
-            if (statusEl.textContent === message) {
-                statusEl.style.display = 'none';
-            }
-        }, 5000);
-    }
+    // v13.2.1: Auto-hide intelligent selon le type de message
+    // Durées adaptées: success=5s, info=8s, warning=10s, error=60s
+    const autoHideDelays = {
+        success: 5000,
+        info: 8000,
+        warning: 10000,
+        error: 60000
+    };
+
+    const delay = autoHideDelays[type] || 8000;
+
+    setTimeout(() => {
+        // Ne cacher que si le message n'a pas changé entre-temps
+        if (statusEl.textContent === message) {
+            statusEl.style.display = 'none';
+        }
+    }, delay);
 }
 
 function hideStatus() {

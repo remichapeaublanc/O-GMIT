@@ -103,10 +103,29 @@
             gap: 16px;
         }
 
+        /* v13.0: Layout responsive 2 colonnes (desktop) / 1 colonne (mobile) */
+        .form-row-responsive {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+            margin-bottom: 16px;
+        }
+
         @media (max-width: 600px) {
-            .form-row {
+            .form-row,
+            .form-row-responsive {
                 grid-template-columns: 1fr;
             }
+        }
+
+        /* v13.0.1: Cacher les spinners (flèches) des input number */
+        input[type="number"].no-spinners::-webkit-outer-spin-button,
+        input[type="number"].no-spinners::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+        input[type="number"].no-spinners {
+            -moz-appearance: textfield;
         }
 
         /* Custom select with input option */
@@ -546,7 +565,8 @@
             to { transform: rotate(360deg); }
         }
 
-        /* Date validation message */
+        /* v13.0: Field hints (nom, date, etc.) */
+        .field-hint,
         .date-hint {
             font-size: 0.75rem;
             color: var(--text-muted);
@@ -621,4 +641,86 @@
             z-index: 99999;
             box-shadow: 0 4px 20px rgba(211, 47, 47, 0.6);
             pointer-events: auto;
+        }
+
+        /* v13.2: Wake Lock Toggle - empêche mise en veille mobile */
+        .wakelock-toggle {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 16px;
+            padding: 10px 14px;
+            background: var(--bg-dark);
+            border-radius: 8px;
+            font-size: 0.85rem;
+        }
+
+        .wakelock-switch {
+            position: relative;
+            display: inline-block;
+            width: 40px;
+            height: 22px;
+            flex-shrink: 0;
+        }
+
+        .wakelock-switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .wakelock-slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: var(--border);
+            transition: 0.3s;
+            border-radius: 22px;
+        }
+
+        .wakelock-slider:before {
+            position: absolute;
+            content: "";
+            height: 16px;
+            width: 16px;
+            left: 3px;
+            bottom: 3px;
+            background-color: white;
+            transition: 0.3s;
+            border-radius: 50%;
+        }
+
+        .wakelock-switch input:checked + .wakelock-slider {
+            background-color: var(--primary);
+        }
+
+        .wakelock-switch input:checked + .wakelock-slider:before {
+            transform: translateX(18px);
+        }
+
+        .wakelock-label {
+            color: var(--text);
+            font-weight: 500;
+        }
+
+        .wakelock-indicator {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: var(--border);
+            transition: background-color 0.3s;
+        }
+
+        .wakelock-indicator.active {
+            background-color: var(--success);
+            box-shadow: 0 0 6px var(--success);
+        }
+
+        .wakelock-hint {
+            color: var(--text-muted);
+            font-size: 0.75rem;
+            margin-left: auto;
         }

@@ -10,7 +10,7 @@
  * - Expose les fonctions globales pour les onclick HTML
  */
 
-const PWA_VERSION = '12.8.0';  // v12.8.0: Migration onclick vers addEventListener (CSP strict)
+const PWA_VERSION = '13.2.0';  // v13.2.0: Wake Lock (empêche mise en veille mobile)
 
 // ============================================================
 // INITIALISATION AU CHARGEMENT
@@ -55,8 +55,8 @@ document.addEventListener('DOMContentLoaded', async function() {
         // Continuer quand même, l'utilisateur pourra entrer le token
     }
 
-    // 4. Restaurer le token sauvegardé si présent (et le valider pour récupérer projectName)
-    await restoreSavedToken();
+    // 4. v13.0: Mode invité - précharger le token et restaurer les données
+    await initializeGuestMode();
 
     // v11.5.3: Initialiser deviceInfo et heartbeat TOUJOURS (pas seulement à la validation)
     // IMPORTANT: Doit être fait au démarrage pour que le device_id soit présent dans les jobs
@@ -69,7 +69,13 @@ document.addEventListener('DOMContentLoaded', async function() {
     // 5. Setup des event listeners
     setupEventListeners();
 
-    // 6. Cacher l'overlay de chargement
+    // 6. v13.2: Initialiser le module Wake Lock (empêche mise en veille mobile)
+    if (OGMIT.initWakeLock) {
+        OGMIT.initWakeLock();
+        console.log('✓ Wake Lock initialisé');
+    }
+
+    // 7. Cacher l'overlay de chargement
     const overlay = document.getElementById('loadingOverlay');
     if (overlay) {
         overlay.classList.add('hidden');
@@ -128,39 +134,56 @@ function initializeDate() {
 }
 
 // ============================================================
-// RESTAURER TOKEN SAUVEGARDÉ
+// v13.0: INITIALISATION MODE INVITÉ
 // ============================================================
 
-async function restoreSavedToken() {
-    // SEC D-02/CRIT-01: Utiliser loadApiToken() qui gère localStorage/sessionStorage
-    const savedToken = OGMIT.loadApiToken();
-    if (savedToken) {
-        const tokenInput = document.getElementById('apiToken');
-        if (tokenInput) {
-            tokenInput.value = savedToken;
-            const storageType = OGMIT.isRememberMeEnabled() ? 'localStorage' : 'sessionStorage';
-            console.log(`✓ Token restauré depuis ${storageType}`);
+async function initializeGuestMode() {
+    // Précharger le token invité (invisible pour l'utilisateur)
+    OGMIT.preloadGuestToken();
+    console.log('✓ Token invité préchargé');
 
-            // Restaurer l'état de la checkbox "Se souvenir"
-            const rememberCheckbox = document.getElementById('rememberMe');
-            if (rememberCheckbox) {
-                rememberCheckbox.checked = OGMIT.isRememberMeEnabled();
-            }
-
-            // v11.5.3: Valider le token automatiquement pour récupérer projectName
-            try {
-                const valid = await OGMIT.validateToken(savedToken);
-                if (valid) {
-                    OGMIT.config.apiToken = savedToken;
-                    console.log('✓ Token validé automatiquement, projectName:', OGMIT.config.projectName);
-                } else {
-                    console.warn('Token sauvegardé invalide');
-                    OGMIT.clearApiToken();
-                }
-            } catch (err) {
-                console.warn('Erreur validation token sauvegardé:', err.message);
-            }
+    // Restaurer les données sauvegardées si "Se souvenir de moi" est activé
+    const rememberCheckbox = document.getElementById('rememberMe');
+    if (rememberCheckbox) {
+        // La checkbox est cochée par défaut dans le HTML
+        // On vérifie si l'utilisateur l'avait décochée précédemment
+        const wasRememberEnabled = OGMIT.isRememberMeEnabled();
+        if (!wasRememberEnabled) {
+            rememberCheckbox.checked = false;
         }
+    }
+
+    // Restaurer les données invité (nom, numéro, caméra)
+    if (OGMIT.isRememberMeEnabled()) {
+        const guestData = OGMIT.loadGuestData();
+
+        const nomInput = document.getElementById('cadreurNom');
+        if (nomInput && guestData.nom) {
+            nomInput.value = guestData.nom;
+            console.log('✓ Nom restauré:', guestData.nom);
+        }
+
+        const numeroInput = document.getElementById('numeroCourse');
+        if (numeroInput && guestData.numero) {
+            numeroInput.value = guestData.numero;
+            console.log('✓ Numéro restauré:', guestData.numero);
+        }
+
+        // La caméra sera restaurée par loadConfigLists() via ogmit_last_camera
+    }
+
+    // Valider le token invité pour récupérer projectName
+    const token = OGMIT.GUEST_TOKEN;
+    try {
+        const valid = await OGMIT.validateToken(token);
+        if (valid) {
+            console.log('✓ Token invité validé, projectName:', OGMIT.config.projectName);
+        } else {
+            console.warn('⚠ Token invité non activé sur le serveur');
+            showStatus('Mode invité non activé. Contactez l\'administrateur.', 'warning');
+        }
+    } catch (err) {
+        console.warn('Erreur validation token invité:', err.message);
     }
 }
 
@@ -191,27 +214,33 @@ function setupEventListeners() {
         dropZone.addEventListener('click', triggerFileInput);  // v12.8.0
     }
 
-    // --- Token ---
-    const tokenInput = document.getElementById('apiToken');
-    if (tokenInput) {
-        tokenInput.addEventListener('change', handleTokenChange);
-        tokenInput.addEventListener('blur', handleTokenChange);
+    // --- v13.0: Champ nom du cadreur (transformation en temps réel) ---
+    const cadreurNomInput = document.getElementById('cadreurNom');
+    if (cadreurNomInput) {
+        cadreurNomInput.addEventListener('input', handleCadreurNomInput);
+        cadreurNomInput.addEventListener('blur', handleCadreurNomBlur);
     }
 
-    const btnClearToken = document.getElementById('btnClearToken');
-    if (btnClearToken) {
-        btnClearToken.addEventListener('click', clearSavedToken);  // v12.8.0
+    // --- v13.0: Champ numéro de course ---
+    const numeroCourseInput = document.getElementById('numeroCourse');
+    if (numeroCourseInput) {
+        // v13.0.1: Bloquer les caractères non-numériques (e, E, +, -, .)
+        // HTML5 type="number" autorise la notation scientifique par défaut
+        numeroCourseInput.addEventListener('keydown', handleNumeroCourseKeydown);
+        numeroCourseInput.addEventListener('input', handleNumeroCourseInput);
+        numeroCourseInput.addEventListener('blur', handleNumeroCourseBlur);
     }
 
-    // --- Selects configuration ---
-    const cadreurSelect = document.getElementById('cadreur');
-    if (cadreurSelect) {
-        cadreurSelect.addEventListener('change', handleCadreurChange);  // v12.8.0
-    }
-
+    // --- Select caméra ---
     const cameraSelect = document.getElementById('camera');
     if (cameraSelect) {
         cameraSelect.addEventListener('change', handleCameraChange);  // v12.8.0
+    }
+
+    // --- v13.0.2: Champ caméra custom (sanitisation en temps réel) ---
+    const cameraCustomInput = document.getElementById('cameraCustom');
+    if (cameraCustomInput) {
+        cameraCustomInput.addEventListener('input', handleCameraCustomInput);
     }
 
     const shootDateInput = document.getElementById('shootDate');
@@ -273,6 +302,12 @@ function setupEventListeners() {
     if (repairBtn) {
         repairBtn.addEventListener('click', repairCorruptedFiles);  // v12.8.0
     }
+
+    // --- v13.2: Wake Lock toggle ---
+    const wakeLockToggle = document.getElementById('wakeLockToggle');
+    if (wakeLockToggle) {
+        wakeLockToggle.addEventListener('change', handleWakeLockToggle);
+    }
 }
 
 // ============================================================
@@ -326,23 +361,113 @@ function handleDrop(event) {
     }
 }
 
-async function handleTokenChange() {
-    const tokenInput = document.getElementById('apiToken');
-    if (!tokenInput || !tokenInput.value) return;
+// ============================================================
+// v13.0: HANDLERS POUR NOM ET NUMÉRO DE COURSE
+// ============================================================
 
-    const token = tokenInput.value.trim();
-    if (token.length > 10) {
-        try {
-            const valid = await OGMIT.validateToken(token);
-            if (valid) {
-                // SEC D-02/CRIT-01: Sauvegarder selon préférence utilisateur
-                OGMIT.saveApiToken(token);
-                OGMIT.config.apiToken = token;
-                console.log('✓ Token validé et sauvegardé');
-            }
-        } catch (err) {
-            console.warn('Token invalide:', err.message);
-        }
+/**
+ * Transforme le nom en temps réel pendant la frappe.
+ * Convertit en majuscules et filtre les caractères non-alphabétiques.
+ */
+function handleCadreurNomInput(event) {
+    const input = event.target;
+    const cursorPos = input.selectionStart;
+    const originalLength = input.value.length;
+
+    // Transformer avec sanitizeCadreurNom
+    const sanitized = OGMIT.sanitizeCadreurNom(input.value);
+    input.value = sanitized;
+
+    // Ajuster la position du curseur
+    const lengthDiff = originalLength - sanitized.length;
+    const newPos = Math.max(0, cursorPos - lengthDiff);
+    input.setSelectionRange(newPos, newPos);
+}
+
+/**
+ * Sauvegarde le nom au blur si "Se souvenir de moi" est coché.
+ */
+function handleCadreurNomBlur(event) {
+    const nom = event.target.value;
+    const rememberCheckbox = document.getElementById('rememberMe');
+
+    if (rememberCheckbox && rememberCheckbox.checked && nom) {
+        const guestData = OGMIT.loadGuestData();
+        OGMIT.saveGuestData(nom, guestData.numero, guestData.camera);
+    }
+}
+
+/**
+ * v13.0.1: Bloque les caractères non-numériques dans le champ numéro de course.
+ * HTML5 type="number" autorise e, E, +, -, . pour la notation scientifique.
+ */
+function handleNumeroCourseKeydown(event) {
+    // Bloquer: e, E, +, -, . (notation scientifique et décimales)
+    const blockedKeys = ['e', 'E', '+', '-', '.', ','];
+    if (blockedKeys.includes(event.key)) {
+        event.preventDefault();
+        return false;
+    }
+}
+
+/**
+ * v13.0.1: Limite le numéro à 2 chiffres (00-99).
+ * Filtre les caractères non-numériques et tronque à 2 chiffres.
+ */
+function handleNumeroCourseInput(event) {
+    const input = event.target;
+    // Supprimer tout ce qui n'est pas un chiffre
+    let value = input.value.replace(/\D/g, '');
+    // Limiter à 2 chiffres
+    if (value.length > 2) {
+        value = value.substring(0, 2);
+    }
+    // Mettre à jour si différent
+    if (input.value !== value) {
+        input.value = value;
+    }
+}
+
+/**
+ * Sauvegarde le numéro au blur si "Se souvenir de moi" est coché.
+ */
+function handleNumeroCourseBlur(event) {
+    const numero = event.target.value;
+    const rememberCheckbox = document.getElementById('rememberMe');
+
+    if (rememberCheckbox && rememberCheckbox.checked && numero) {
+        const guestData = OGMIT.loadGuestData();
+        OGMIT.saveGuestData(guestData.nom, numero, guestData.camera);
+    }
+}
+
+/**
+ * v13.0.2: Sanitise le nom de caméra custom en temps réel.
+ * Autorise uniquement: lettres, chiffres, tiret, underscore.
+ */
+function handleCameraCustomInput(event) {
+    const input = event.target;
+    const cursorPos = input.selectionStart;
+    const originalLength = input.value.length;
+
+    // Transformer avec sanitizeCameraName
+    const sanitized = OGMIT.sanitizeCameraName(input.value);
+    input.value = sanitized;
+
+    // Ajuster la position du curseur
+    const lengthDiff = originalLength - sanitized.length;
+    const newPos = Math.max(0, cursorPos - lengthDiff);
+    input.setSelectionRange(newPos, newPos);
+}
+
+/**
+ * v13.2: Gère le changement du toggle Wake Lock.
+ * Active/désactive la protection contre la mise en veille mobile.
+ */
+function handleWakeLockToggle(event) {
+    const enabled = event.target.checked;
+    if (OGMIT.setWakeLockPreference) {
+        OGMIT.setWakeLockPreference(enabled);
     }
 }
 
@@ -356,45 +481,77 @@ window.validateConfig = function(mode) {
     OGMIT.currentImportMode = mode;
     console.log('Mode sélectionné:', mode);
 
-    // Récupérer les valeurs du formulaire
+    // v13.0: Récupérer les valeurs du formulaire mode invité
     const tokenInput = document.getElementById('apiToken');
-    const cadreurSelect = document.getElementById('cadreur');
-    const cadreurCustom = document.getElementById('cadreurCustom');
+    const cadreurNomInput = document.getElementById('cadreurNom');
+    const numeroCourseInput = document.getElementById('numeroCourse');
     const cameraSelect = document.getElementById('camera');
     const cameraCustom = document.getElementById('cameraCustom');
     const shootDate = document.getElementById('shootDate');
 
-    // Valider le token
-    const token = tokenInput ? tokenInput.value.trim() : '';
+    // Token invité préchargé (invisible)
+    const token = tokenInput ? tokenInput.value.trim() : OGMIT.GUEST_TOKEN;
     if (!token) {
-        showStatus('Veuillez entrer votre token API', 'error');
+        showStatus('Erreur: token invité non configuré', 'error');
         return;
     }
 
-    // Récupérer cadreur (select ou custom)
-    let cadreur = '';
-    if (cadreurSelect && cadreurSelect.value && cadreurSelect.value !== '__OTHER__') {
-        cadreur = cadreurSelect.value;
-    } else if (cadreurCustom && cadreurCustom.value) {
-        cadreur = cadreurCustom.value.toUpperCase().trim();
+    // v13.0: Récupérer et valider le nom du cadreur
+    const nom = cadreurNomInput ? cadreurNomInput.value.trim() : '';
+    if (!nom) {
+        showStatus('Veuillez entrer votre nom', 'error');
+        if (cadreurNomInput) cadreurNomInput.focus();
+        return;
     }
+
+    // v13.0: Récupérer et valider le numéro de course
+    const numero = numeroCourseInput ? numeroCourseInput.value.trim() : '';
+    if (!numero) {
+        showStatus('Veuillez entrer votre numéro de course', 'error');
+        if (numeroCourseInput) numeroCourseInput.focus();
+        return;
+    }
+
+    // v13.0: Fusionner nom + numéro pour créer le cadreurId (format: NOM-NUMERO)
+    // Exception: numéro 00 = staff officiel (doit correspondre à un opérateur officiel)
+    const result = OGMIT.buildCadreurId(nom, numero);
+    if (result.error) {
+        showStatus(result.error, 'error');
+        return;
+    }
+    const cadreur = result.cadreurId;
+    const isOfficial = result.isOfficial;
 
     if (!cadreur) {
-        showStatus('Veuillez sélectionner ou saisir un cadreur', 'error');
+        showStatus('Nom ou numéro invalide', 'error');
         return;
+    }
+
+    // Log pour debug
+    if (isOfficial) {
+        console.log(`[PWA] Mode crew officiel: ${cadreur}`);
+    } else {
+        console.log(`[PWA] Mode invité: ${cadreur}`);
     }
 
     // Récupérer caméra (select ou custom)
     let camera = '';
+    let isCustomCamera = false;
     if (cameraSelect && cameraSelect.value && cameraSelect.value !== '__OTHER__') {
         camera = cameraSelect.value;
     } else if (cameraCustom && cameraCustom.value) {
-        camera = cameraCustom.value.toUpperCase().trim();
+        camera = cameraCustom.value.trim();
+        isCustomCamera = true;
     }
 
     if (!camera) {
-        showStatus('Veuillez sélectionner ou saisir une caméra', 'error');
+        showStatus('Veuillez sélectionner une caméra', 'error');
         return;
+    }
+
+    // v13.0.1: Enregistrer la caméra custom dans custom_entries.json via l'API
+    if (isCustomCamera && camera) {
+        OGMIT.registerCustomCamera(camera);  // Appel asynchrone non-bloquant
     }
 
     // Valider la date
@@ -410,13 +567,13 @@ window.validateConfig = function(mode) {
     if (!projectName) {
         console.warn('[PWA] ⚠️ projectName vide - token peut-être pas encore validé');
         // Tenter de valider le token maintenant pour récupérer le projectName
-        showStatus('Validation du token en cours...', 'warning');
+        showStatus('Validation en cours...', 'warning');
         OGMIT.validateToken(token).then(valid => {
             if (valid) {
                 // Relancer validateConfig après validation
                 validateConfig(mode);
             } else {
-                showStatus('Token invalide - impossible de récupérer le projet', 'error');
+                showStatus('Mode invité non activé. Contactez l\'administrateur.', 'error');
             }
         });
         return;
@@ -424,17 +581,22 @@ window.validateConfig = function(mode) {
 
     // Stocker dans config
     OGMIT.config.apiToken = token;
-    OGMIT.config.projectName = projectName;  // v11.5.3: Ne pas oublier le projectName !
-    OGMIT.config.cadreur = cadreur;
+    OGMIT.config.projectName = projectName;
+    OGMIT.config.cadreur = cadreur;  // Format: NOM-NUMERO ou NOM (si officiel)
+    OGMIT.config.isOfficialCrew = isOfficial;  // v13.0: true si crew officiel (numéro 00)
     OGMIT.config.camera = camera;
     OGMIT.config.shootDate = shootDate.value;
 
-    // SEC D-02/CRIT-01: Mettre à jour préférence "Se souvenir" et sauvegarder
+    // v13.0: Sauvegarder les données si "Se souvenir de moi" est coché
     const rememberCheckbox = document.getElementById('rememberMe');
     if (rememberCheckbox) {
         OGMIT.setRememberMe(rememberCheckbox.checked);
+        if (rememberCheckbox.checked) {
+            OGMIT.saveGuestData(nom, numero, camera);
+        } else {
+            OGMIT.clearGuestData();
+        }
     }
-    OGMIT.saveApiToken(token);
 
     // Mettre à jour le résumé
     const summary = document.getElementById('configSummary');
@@ -491,37 +653,7 @@ window.triggerFileInput = function() {
     }
 };
 
-// Token
-window.clearSavedToken = function() {
-    // SEC D-02/CRIT-01: Effacer de tous les stockages
-    OGMIT.clearApiToken();
-    const tokenInput = document.getElementById('apiToken');
-    if (tokenInput) {
-        tokenInput.value = '';
-    }
-    showStatus('Token oublié', 'info');
-};
-
-// Cadreur/Camera handlers
-window.handleCadreurChange = function() {
-    const select = document.getElementById('cadreur');
-    const custom = document.getElementById('cadreurCustom');
-    if (select && custom) {
-        if (select.value === '__OTHER__') {
-            custom.style.display = 'block';
-            custom.focus();
-        } else {
-            custom.style.display = 'none';
-            custom.value = '';
-        }
-    }
-    // v11.5.4: Sauvegarder le choix pour la prochaine session
-    if (select && select.value && select.value !== '__OTHER__') {
-        localStorage.setItem('ogmit_last_cadreur', select.value);
-        console.log('[PWA] 💾 Cadreur sauvegardé:', select.value);
-    }
-};
-
+// v13.0: Camera handler (cadreur géré par les nouveaux champs nom + numéro)
 window.handleCameraChange = function() {
     const select = document.getElementById('camera');
     const custom = document.getElementById('cameraCustom');

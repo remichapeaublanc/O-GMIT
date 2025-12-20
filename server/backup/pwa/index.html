@@ -28,7 +28,7 @@
 
     <div class="container">
         <header>
-            <h1>O-GMIT Web Upload</h1>
+            <h1 style="font-size: 1.4rem;">Web Upload <span style="font-weight: normal; font-size: 0.9rem; color: var(--text-muted);">v13.2.0</span></h1>
         </header>
 
         <!-- Status Messages -->
@@ -37,57 +37,47 @@
         <!-- Step 1: Configuration -->
         <section id="configSection" class="config-section active">
             <div class="card">
-                <h2>Configuration</h2>
-
-                <!-- Champs serveur (masques par defaut, visibles en mode avance) -->
-                <div id="advancedFields" style="display: none;">
-                    <div class="form-group">
-                        <label for="serverUrl">URL du Serveur</label>
-                        <input type="url" id="serverUrl" placeholder="http://votre-nas:9000" value="" disabled>
-                        <div class="field-locked">Configuration admin</div>
-                    </div>
-                </div>
-
-                <div class="form-group">
-                    <label for="apiToken">🔑 Token API</label>
-                    <div style="display: flex; gap: 8px;">
-                        <input type="password" id="apiToken" placeholder="beta_xxx_xxxxxxxxxxxx" style="flex: 1;">
-                        <button type="button" id="btnClearToken" class="btn btn-secondary btn-small" title="Oublier le token sauvegardé">
-                            🚪
-                        </button>
-                    </div>
-                    <!-- SEC D-02/CRIT-01: Option Se souvenir pour persistance du token -->
-                    <label class="checkbox-label" style="margin-top: 8px; display: flex; align-items: center; gap: 6px; font-size: 0.9em; color: var(--text-muted);">
-                        <input type="checkbox" id="rememberMe" style="width: auto; margin: 0;">
-                        Se souvenir de moi sur cet appareil
-                    </label>
-                </div>
+                <!-- Token invité préchargé (invisible) -->
+                <input type="hidden" id="apiToken" value="">
 
                 <!-- Projet masqué (géré par config admin) -->
                 <input type="hidden" id="projectName" value="">
 
-                <div class="form-row">
-                    <div class="form-group select-with-custom">
-                        <label for="cadreur">👤 Cadreur</label>
-                        <select id="cadreur">
-                            <option value="">-- Chargement... --</option>
-                        </select>
-                        <input type="text" id="cadreurCustom" class="custom-input" placeholder="Nom du cadreur (MAJUSCULES)">
+                <!-- v13.0: Layout responsive 2 colonnes (desktop) / 1 colonne (mobile) -->
+                <!-- Ligne 1: Nom + Numéro -->
+                <div class="form-row-responsive">
+                    <div class="form-group">
+                        <label for="cadreurNom">👤 Nom du cadreur</label>
+                        <input type="text" id="cadreurNom" placeholder="Votre nom" autocomplete="off" spellcheck="false">
+                        <div id="cadreurHint" class="field-hint"></div>
                     </div>
+                    <div class="form-group">
+                        <label for="numeroCourse">🏁 N° de course</label>
+                        <input type="number" id="numeroCourse" placeholder="Ex: 42" min="0" max="99" autocomplete="off" class="no-spinners">
+                    </div>
+                </div>
+
+                <!-- Ligne 2: Caméra + Date -->
+                <div class="form-row-responsive">
                     <div class="form-group select-with-custom">
                         <label for="camera">📷 Caméra</label>
                         <select id="camera">
                             <option value="">-- Chargement... --</option>
                         </select>
-                        <input type="text" id="cameraCustom" class="custom-input" placeholder="Nom de la caméra (MAJUSCULES)">
+                        <input type="text" id="cameraCustom" class="custom-input" placeholder="Nom de la caméra">
+                    </div>
+                    <div class="form-group">
+                        <label for="shootDate">📅 Date de tournage</label>
+                        <input type="date" id="shootDate">
+                        <div id="dateHint" class="date-hint"></div>
                     </div>
                 </div>
 
-                <div class="form-group">
-                    <label for="shootDate">📅 Date de tournage</label>
-                    <input type="date" id="shootDate">
-                    <div id="dateHint" class="date-hint"></div>
-                </div>
+                <!-- Option Se souvenir (cochée par défaut) - après tous les champs -->
+                <label class="checkbox-label" style="margin-top: 16px; display: flex; align-items: center; gap: 6px; font-size: 0.9em; color: var(--text-muted);">
+                    <input type="checkbox" id="rememberMe" checked style="width: auto; margin: 0;">
+                    Se souvenir de moi sur cet appareil
+                </label>
 
                 <!-- Choix du mode d'import -->
                 <div class="import-mode-choice">
@@ -171,6 +161,17 @@
                     <div id="currentFileName">-</div>
                 </div>
 
+                <!-- v13.2: Wake Lock toggle - empêche la mise en veille mobile -->
+                <div class="wakelock-toggle" id="wakeLockContainer">
+                    <label class="wakelock-switch">
+                        <input type="checkbox" id="wakeLockToggle" checked>
+                        <span class="wakelock-slider"></span>
+                    </label>
+                    <span class="wakelock-label" id="wakeLockLabel">Veille bloquée</span>
+                    <span class="wakelock-indicator active" id="wakeLockIndicator"></span>
+                    <span class="wakelock-hint">Consomme plus de batterie</span>
+                </div>
+
                 <div class="actions">
                     <button class="btn btn-secondary" id="pauseBtn">
                         Pause
@@ -252,15 +253,17 @@
     <script src="js/http.js?v=11.5"></script>
     <!-- 4. Fonctions UI -->
     <script src="js/ui.js?v=11.5"></script>
-    <!-- 5. Hash (dépend de xxhash) -->
+    <!-- 5. Wake Lock (empêche mise en veille mobile) -->
+    <script src="js/wakelock.js?v=13.2"></script>
+    <!-- 6. Hash (dépend de xxhash) -->
     <script src="js/hash.js?v=11.5"></script>
-    <!-- 6. Device identification -->
+    <!-- 7. Device identification -->
     <script src="js/device.js?v=11.5"></script>
-    <!-- 7. Upload logic -->
+    <!-- 8. Upload logic -->
     <script src="js/upload.js?v=11.5"></script>
-    <!-- 8. Commands (SSE, heartbeat) -->
+    <!-- 9. Commands (SSE, heartbeat) -->
     <script src="js/commands.js?v=11.5"></script>
-    <!-- 9. Point d'entrée (initialise l'application) -->
+    <!-- 10. Point d'entrée (initialise l'application) -->
     <script src="js/app.js?v=11.5"></script>
 </body>
 </html>

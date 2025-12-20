@@ -286,13 +286,14 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
             <span className="text-xs text-ogmit-text-muted whitespace-nowrap">
               {formatDate(job.created_at)}
             </span>
-            <span className="flex items-center gap-1 text-xs text-ogmit-text-muted" title={isWebAgent ? "Agent Web" : "Agent macOS"}>
+            <span className="flex items-center gap-1 text-xs text-ogmit-text-muted" title={isWebAgent ? "Agent web" : "Agent macOS"}>
               {isWebAgent ? (
                 <Globe className="w-3 h-3 text-blue-400" />
               ) : (
                 <Monitor className="w-3 h-3" />
               )}
-              <span className="truncate max-w-[100px]">{cleanAgentName(job.agent_id)}</span>
+              {/* v13.2.1: Afficher "Agent web" au lieu du nom du token pour les agents web */}
+              <span className="truncate max-w-[100px]">{isWebAgent ? 'Agent web' : cleanAgentName(job.agent_id)}</span>
             </span>
             <span className="text-xs text-ogmit-text-muted">•</span>
             <span className="flex items-center gap-1 text-xs text-ogmit-text">
@@ -587,8 +588,9 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
               <div className="flex items-baseline gap-1">
                 <HardDrive className="w-3 h-3 text-ogmit-text-muted flex-shrink-0 mt-0.5" />
                 <span className="text-ogmit-text-muted">Source:</span>
-                <span className="text-ogmit-text truncate" title={`${cleanAgentName(job.agent_id)}/${sourceName}`}>
-                  {cleanAgentName(job.agent_id)}/{sourceName}
+                {/* v13.2.1: Afficher "Agent web" sans doublon pour les agents web */}
+                <span className="text-ogmit-text truncate" title={isWebAgent ? 'Agent web' : `${cleanAgentName(job.agent_id)}/${sourceName}`}>
+                  {isWebAgent ? 'Agent web' : `${cleanAgentName(job.agent_id)}/${sourceName}`}
                 </span>
               </div>
               <div className="flex items-baseline gap-1">
@@ -599,12 +601,20 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
               </div>
 
               {/* Ligne 3: Destination | Fichiers */}
-              {/* v12.1: displayPath() masque les préfixes techniques (/app/mnt_data, /nas) */}
+              {/* v13.2.1: Raccourcir le chemin en retirant PROJECT/RUSHES/ */}
               <div className="flex items-baseline gap-1 min-w-0">
                 <span className="text-ogmit-text-muted flex-shrink-0">Destination:</span>
-                <span className="text-ogmit-text text-xs truncate" title={displayPath(job.final_path || job.destination_path)}>
-                  {displayPath(job.final_path || job.destination_path)}
-                </span>
+                {(() => {
+                  const fullPath = displayPath(job.final_path || job.destination_path);
+                  // Retirer les 2 premiers niveaux (PROJECT/RUSHES/)
+                  const parts = fullPath.split('/');
+                  const shortPath = parts.length > 2 ? parts.slice(2).join('/') : fullPath;
+                  return (
+                    <span className="text-ogmit-text text-xs truncate" title={fullPath}>
+                      {shortPath}
+                    </span>
+                  );
+                })()}
               </div>
               <div className="flex items-baseline gap-1">
                 <span className="text-ogmit-text-muted">Fichiers:</span>

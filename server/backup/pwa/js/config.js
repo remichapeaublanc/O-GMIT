@@ -20,6 +20,15 @@ const RETRY_DELAY_BASE = 5000;  // 5 secondes (délai fixe, pas de backoff)
 const RETRY_DELAY_MAX = 5000;   // 5 secondes max (= pas de backoff exponentiel)
 const DUPLICATE_HISTORY_DAYS = 90;
 
+// v13.0: Token invité préchargé pour mode simplifié
+// Ce token doit être activé dans tokens.yaml (guest_enabled: true + active: true)
+const GUEST_TOKEN = 'guest_public_access_2024';
+
+// Clés localStorage pour mode invité
+const GUEST_NOM_KEY = 'ogmit_guest_nom';
+const GUEST_NUMERO_KEY = 'ogmit_guest_numero';
+const GUEST_CAMERA_KEY = 'ogmit_last_camera';
+
 // v10.9: Constantes pour hash rapide (premier+dernier Mo)
 const QUICK_HASH_SAMPLE_SIZE = 1024 * 1024;  // 1 Mo
 const QUICK_HASH_THRESHOLD = 50 * 1024 * 1024;  // 50 Mo - en dessous on fait un hash spécial
@@ -269,8 +278,197 @@ function cleanAndSaveToken() {
 
 function clearSavedToken() {
     clearApiToken();
-    document.getElementById('apiToken').value = '';
+    const tokenInput = document.getElementById('apiToken');
+    if (tokenInput) {
+        tokenInput.value = '';
+    }
     showStatus('Token oublié', 'warning');
+}
+
+// ============================================================
+// v13.0: MODE INVITÉ - Validation nom et gestion session
+// ============================================================
+
+/**
+ * Transforme le nom en majuscules, lettres uniquement.
+ * Filtre silencieusement les caractères non-alphabétiques.
+ * @param {string} input - Le texte saisi par l'utilisateur
+ * @returns {string} - Le nom nettoyé (majuscules, lettres uniquement)
+ */
+function sanitizeCadreurNom(input) {
+    if (!input) return '';
+    // Supprimer les accents et convertir en majuscules
+    const normalized = input.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    // Ne garder que les lettres A-Z
+    return normalized.toUpperCase().replace(/[^A-Z]/g, '');
+}
+
+/**
+ * Précharge le token invité dans le champ hidden.
+ * Appelé au démarrage de la PWA.
+ */
+function preloadGuestToken() {
+    const tokenInput = document.getElementById('apiToken');
+    if (tokenInput) {
+        tokenInput.value = GUEST_TOKEN;
+        config.apiToken = GUEST_TOKEN;
+        console.log('[PWA] Token invité préchargé');
+    }
+}
+
+/**
+ * Sauvegarde les données invité (nom, numéro, caméra) dans localStorage.
+ */
+function saveGuestData(nom, numero, camera) {
+    try {
+        if (nom) localStorage.setItem(GUEST_NOM_KEY, nom);
+        if (numero) localStorage.setItem(GUEST_NUMERO_KEY, numero);
+        if (camera) localStorage.setItem(GUEST_CAMERA_KEY, camera);
+        console.log('[PWA] Données invité sauvegardées:', { nom, numero, camera });
+    } catch (e) {
+        console.warn('[PWA] Erreur sauvegarde données invité:', e);
+    }
+}
+
+/**
+ * Restaure les données invité depuis localStorage.
+ * @returns {Object} - { nom, numero, camera }
+ */
+function loadGuestData() {
+    try {
+        return {
+            nom: localStorage.getItem(GUEST_NOM_KEY) || '',
+            numero: localStorage.getItem(GUEST_NUMERO_KEY) || '',
+            camera: localStorage.getItem(GUEST_CAMERA_KEY) || ''
+        };
+    } catch (e) {
+        console.warn('[PWA] Erreur chargement données invité:', e);
+        return { nom: '', numero: '', camera: '' };
+    }
+}
+
+/**
+ * Efface les données invité de localStorage.
+ */
+function clearGuestData() {
+    try {
+        localStorage.removeItem(GUEST_NOM_KEY);
+        localStorage.removeItem(GUEST_NUMERO_KEY);
+        localStorage.removeItem(GUEST_CAMERA_KEY);
+    } catch (e) {
+        console.warn('[PWA] Erreur suppression données invité:', e);
+    }
+}
+
+/**
+ * v13.0.3: Sanitise le nom de caméra custom.
+ * Autorise: lettres (a-z, A-Z), chiffres (0-9), tiret (-), underscore (_)
+ * Supprime: espaces, emojis, caractères spéciaux, accents
+ * @param {string} input - Le texte saisi par l'utilisateur
+ * @returns {string} - Le nom nettoyé (caractères autorisés uniquement, casse préservée)
+ */
+function sanitizeCameraName(input) {
+    if (!input) return '';
+    // Supprimer les accents
+    const normalized = input.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    // Garder a-z, A-Z, 0-9, -, _ (casse préservée)
+    return normalized.replace(/[^a-zA-Z0-9\-_]/g, '');
+}
+
+/**
+ * v13.0.1: Enregistre une caméra custom dans custom_entries.json via l'API.
+ * Appel asynchrone non-bloquant - l'upload peut continuer même si ça échoue.
+ * @param {string} cameraName - Nom de la caméra à enregistrer
+ */
+async function registerCustomCamera(cameraName) {
+    if (!cameraName || !config.serverUrl) {
+        console.warn('[PWA] registerCustomCamera: paramètres manquants');
+        return;
+    }
+
+    try {
+        const response = await fetch(`${config.serverUrl}/api/config/cameras`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-API-Token': config.apiToken || GUEST_TOKEN
+            },
+            body: JSON.stringify({
+                name: cameraName,
+                official: false  // C'est une entrée custom
+            })
+        });
+
+        if (response.ok) {
+            const result = await response.json();
+            if (result.added) {
+                console.log(`[PWA] ✅ Caméra custom enregistrée: ${result.final_name}`);
+            } else {
+                console.log(`[PWA] ℹ️ Caméra déjà connue: ${result.message}`);
+            }
+        } else {
+            console.warn(`[PWA] ⚠️ Échec enregistrement caméra: HTTP ${response.status}`);
+        }
+    } catch (e) {
+        // Ne pas bloquer l'upload si l'enregistrement échoue
+        console.warn('[PWA] ⚠️ Erreur enregistrement caméra custom:', e.message);
+    }
+}
+
+/**
+ * Vérifie si un nom correspond à un opérateur officiel (crew).
+ * Compare en majuscules sans accents.
+ * @param {string} nom - Le nom à vérifier (sera sanitized)
+ * @returns {boolean} - true si c'est un opérateur officiel
+ */
+function isOfficialOperator(nom) {
+    const cleanNom = sanitizeCadreurNom(nom);
+    if (!cleanNom || !configLists.operators) return false;
+
+    // Comparer avec la liste des opérateurs officiels (en majuscules)
+    return configLists.operators.some(op =>
+        sanitizeCadreurNom(op) === cleanNom
+    );
+}
+
+/**
+ * Fusionne nom et numéro en format API: "NOM-NUMERO"
+ * Exception: Si numéro = 00 et nom est un opérateur officiel, retourne juste le nom.
+ *
+ * @param {string} nom - Le nom du cadreur (déjà sanitized)
+ * @param {string|number} numero - Le numéro de course
+ * @returns {Object} - { cadreurId, isOfficial, error }
+ */
+function buildCadreurId(nom, numero) {
+    const cleanNom = sanitizeCadreurNom(nom);
+    const cleanNumero = String(numero).replace(/\D/g, '');
+
+    if (!cleanNom) {
+        return { cadreurId: '', isOfficial: false, error: 'Nom invalide' };
+    }
+
+    // Exception: Numéro 00 = staff officiel
+    if (cleanNumero === '0' || cleanNumero === '00') {
+        if (isOfficialOperator(cleanNom)) {
+            // C'est un opérateur officiel (crew) - pas de numéro
+            console.log(`[PWA] Cadreur officiel détecté: ${cleanNom}`);
+            return { cadreurId: cleanNom, isOfficial: true, error: null };
+        } else {
+            // Numéro 00 mais pas dans la liste officielle = erreur
+            return {
+                cadreurId: '',
+                isOfficial: false,
+                error: `Le numéro 00 est réservé au staff. "${cleanNom}" n'est pas dans la liste des cadreurs officiels.`
+            };
+        }
+    }
+
+    if (!cleanNumero) {
+        return { cadreurId: cleanNom, isOfficial: false, error: null };
+    }
+
+    // Cas normal: invité avec numéro de course
+    return { cadreurId: `${cleanNom}-${cleanNumero}`, isOfficial: false, error: null };
 }
 
 // ============================================================
@@ -919,6 +1117,8 @@ Object.assign(window.OGMIT, {
     IGNORED_DIRS,
     PWA_HEARTBEAT_INTERVAL,
     PWA_SESSION_ID,
+    // v13.0: Mode invité
+    GUEST_TOKEN,
 
     // State
     get config() { return config; },
@@ -952,5 +1152,17 @@ Object.assign(window.OGMIT, {
     validateDate,
     initDateConstraints,
     formatDateLocal,
-    get dateConfig() { return dateConfig; }
+    get dateConfig() { return dateConfig; },
+    // v13.0: Mode invité
+    sanitizeCadreurNom,
+    preloadGuestToken,
+    saveGuestData,
+    loadGuestData,
+    clearGuestData,
+    buildCadreurId,
+    isOfficialOperator,
+    // v13.0.1: Enregistrement caméra custom
+    registerCustomCamera,
+    // v13.0.2: Sanitisation caméra custom
+    sanitizeCameraName
 });

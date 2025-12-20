@@ -1,8 +1,10 @@
 // v11.0.3: Panneau d'historique dynamique avec groupement et filtres sur une ligne
-import { useState, useMemo } from 'react';
-import type { Job } from '../types/api';
+// v13.1.0: Ajout filtre Type (Équipe/Invités) basé sur opérateurs officiels
+import { useState, useMemo, useEffect } from 'react';
+import type { Job, ConfigLists } from '../types/api';
 import { JobCard } from './JobCard';
 import { formatBytes, isSuccessStatus, isErrorStatus } from '../types/api';
+import { fetchConfigWithProjects } from '../services/api';
 import { cleanAgentName, isWebAgent } from '../utils/agent';
 import {
   ChevronDown,
@@ -16,6 +18,7 @@ import {
   ChevronsUpDown,
   CalendarPlus,
   Globe,
+  Users,
 } from 'lucide-react';
 
 interface HistoryPanelProps {
@@ -58,7 +61,8 @@ function getGroupKey(job: Job, groupBy: GroupBy): string {
     case 'camera':
       return job.camera || 'Non définie';
     case 'agent':
-      return cleanAgentName(job.agent_id);
+      // v13.2.1: Afficher "Agent web" au lieu du nom du token pour les agents web
+      return isWebAgent(job) ? 'Agent web' : cleanAgentName(job.agent_id);
     case 'status':
       if (isSuccessStatus(job.status)) return 'success';
       if (isErrorStatus(job.status)) return 'error';
@@ -111,25 +115,58 @@ function computeGroupStats(jobs: Job[]): GroupStats {
   };
 }
 
+// v13.1.0: Détermine si un cadreur est officiel (CREW) ou invité (GUESTS)
+// v13.1.1: Correction logique - seul le numéro 00 + nom officiel = Équipe
+// Tout autre numéro (01, 42, 69...) = Invités, même si le nom existe dans la liste
+function getCrewType(cadreur: string, operators: string[]): 'Équipe' | 'Invités' {
+  if (!cadreur || !operators?.length) return 'Invités';
+
+  const cadreurUpper = cadreur.toUpperCase().trim();
+
+  // Format "NOM-NN" (ex: "REMI-00", "HERVE-42")
+  if (cadreur.includes('-')) {
+    const parts = cadreur.split('-');
+    const lastPart = parts[parts.length - 1];
+    // Si la dernière partie est un nombre, c'est le format PWA invité
+    if (/^\d+$/.test(lastPart)) {
+      // SEUL le numéro 00 peut être Équipe (si nom officiel)
+      // Tout autre numéro (01, 42, 69...) = Invités même si le nom existe
+      if (lastPart === '0' || lastPart === '00') {
+        const namePart = parts.slice(0, -1).join('-').toUpperCase();
+        return operators.some(op => op.toUpperCase() === namePart) ? 'Équipe' : 'Invités';
+      }
+      // Numéro différent de 00 = toujours Invités
+      return 'Invités';
+    }
+  }
+
+  // Nom simple sans numéro (ex: "REMI" depuis Agent macOS)
+  return operators.some(op => op.toUpperCase() === cadreurUpper) ? 'Équipe' : 'Invités';
+}
+
 // Extraire les valeurs uniques pour les filtres
-function extractFilterOptions(jobs: Job[]): {
+function extractFilterOptions(jobs: Job[], operators: string[]): {
   cadreurs: string[];
   cameras: string[];
   agents: string[];
   statuses: string[];
+  crewTypes: string[];
 } {
   const cadreurs = new Set<string>();
   const cameras = new Set<string>();
   const agents = new Set<string>();
   const statuses = new Set<string>();
+  const crewTypes = new Set<string>();
 
   jobs.forEach((job) => {
-    if (job.cadreur) cadreurs.add(job.cadreur);
+    if (job.cadreur) {
+      cadreurs.add(job.cadreur);
+      crewTypes.add(getCrewType(job.cadreur, operators));
+    }
     if (job.camera) cameras.add(job.camera);
     if (job.agent_id) {
-      const name = cleanAgentName(job.agent_id);
-      // Ajouter (web) pour les agents web
-      agents.add(isWebAgent(job) ? `${name} (web)` : name);
+      // v13.2.1: Afficher "Agent web" au lieu du nom du token pour les agents web
+      agents.add(isWebAgent(job) ? 'Agent web' : cleanAgentName(job.agent_id));
     }
     statuses.add(job.status);
   });
@@ -139,6 +176,7 @@ function extractFilterOptions(jobs: Job[]): {
     cameras: Array.from(cameras).sort(),
     agents: Array.from(agents).sort(),
     statuses: Array.from(statuses).sort(),
+    crewTypes: Array.from(crewTypes).sort(),
   };
 }
 
@@ -346,6 +384,18 @@ export function HistoryPanel({
   onArchiveConfirm,
   onDeleteConfirm,
 }: HistoryPanelProps) {
+  // v13.1.0: Liste des opérateurs officiels pour filtre Type
+  const [operators, setOperators] = useState<string[]>([]);
+
+  // Charger les opérateurs au montage
+  useEffect(() => {
+    fetchConfigWithProjects()
+      .then((config: ConfigLists) => {
+        setOperators(config.operators || []);
+      })
+      .catch(console.error);
+  }, []);
+
   // État des contrôles
   const [groupBy, setGroupBy] = useState<GroupBy>('date');
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
@@ -356,6 +406,7 @@ export function HistoryPanel({
   const [filterCameras, setFilterCameras] = useState<Set<string>>(new Set());
   const [filterAgents, setFilterAgents] = useState<Set<string>>(new Set());
   const [filterStatuses, setFilterStatuses] = useState<Set<string>>(new Set());
+  const [filterCrewTypes, setFilterCrewTypes] = useState<Set<string>>(new Set()); // v13.1.0
 
   // Combiner les jobs selon le toggle
   const allJobs = useMemo(() => {
@@ -365,8 +416,8 @@ export function HistoryPanel({
     return jobs;
   }, [jobs, todayJobs, includeToday]);
 
-  // Extraire les options de filtres
-  const filterOptions = useMemo(() => extractFilterOptions(allJobs), [allJobs]);
+  // Extraire les options de filtres (v13.1.0: inclut operators pour crewTypes)
+  const filterOptions = useMemo(() => extractFilterOptions(allJobs, operators), [allJobs, operators]);
 
   // Filtrer les jobs
   const filteredJobs = useMemo(() => {
@@ -375,15 +426,17 @@ export function HistoryPanel({
       if (filterCadreurs.size > 0 && !filterCadreurs.has(job.cadreur)) return false;
       if (filterCameras.size > 0 && !filterCameras.has(job.camera)) return false;
       if (filterAgents.size > 0) {
-        const agentName = cleanAgentName(job.agent_id);
-        const agentLabel = isWebAgent(job) ? `${agentName} (web)` : agentName;
+        // v13.2.1: Afficher "Agent web" au lieu du nom du token pour les agents web
+        const agentLabel = isWebAgent(job) ? 'Agent web' : cleanAgentName(job.agent_id);
         if (!filterAgents.has(agentLabel)) return false;
       }
       if (filterStatuses.size > 0 && !filterStatuses.has(job.status)) return false;
+      // v13.1.0: Filtre par type (Équipe/Invités)
+      if (filterCrewTypes.size > 0 && !filterCrewTypes.has(getCrewType(job.cadreur, operators))) return false;
 
       return true;
     });
-  }, [allJobs, filterCadreurs, filterCameras, filterAgents, filterStatuses]);
+  }, [allJobs, filterCadreurs, filterCameras, filterAgents, filterStatuses, filterCrewTypes, operators]);
 
   // Grouper les jobs filtrés
   const groupedJobs = useMemo(() => {
@@ -439,9 +492,9 @@ export function HistoryPanel({
     }
   };
 
-  // Nombre de filtres actifs
+  // Nombre de filtres actifs (v13.1.0: inclut filterCrewTypes)
   const activeFiltersCount =
-    filterCadreurs.size + filterCameras.size + filterAgents.size + filterStatuses.size;
+    filterCadreurs.size + filterCameras.size + filterAgents.size + filterStatuses.size + filterCrewTypes.size;
 
   // Effacer tous les filtres
   const clearAllFilters = () => {
@@ -449,6 +502,7 @@ export function HistoryPanel({
     setFilterCameras(new Set());
     setFilterAgents(new Set());
     setFilterStatuses(new Set());
+    setFilterCrewTypes(new Set()); // v13.1.0
   };
 
   if (jobs.length === 0) {
@@ -531,6 +585,14 @@ export function HistoryPanel({
             options={filterOptions.statuses}
             selected={filterStatuses}
             onChange={setFilterStatuses}
+          />
+          {/* v13.1.0: Filtre Type (Équipe/Invités) */}
+          <FilterDropdown
+            label="Type"
+            icon={Users}
+            options={filterOptions.crewTypes}
+            selected={filterCrewTypes}
+            onChange={setFilterCrewTypes}
           />
 
           {/* Séparateur */}

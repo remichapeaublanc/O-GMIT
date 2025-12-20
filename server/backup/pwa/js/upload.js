@@ -115,6 +115,11 @@ async function startUpload() {
 
     showSection('progressSection');
 
+    // v13.2: Activer le wake lock pour empêcher la mise en veille mobile
+    if (OGMIT.enableWakeLock) {
+        OGMIT.enableWakeLock();
+    }
+
     try {
         // Initialiser xxhash
         await initXXHash();
@@ -383,6 +388,11 @@ async function startUpload() {
         stopCommandPolling();
         uploadState.isUploading = false;
 
+        // v13.2: Désactiver le wake lock en cas d'erreur
+        if (OGMIT.disableWakeLock) {
+            OGMIT.disableWakeLock();
+        }
+
         // Notifier le serveur de l'erreur
         if (uploadState.uploadId) {
             try {
@@ -589,7 +599,7 @@ async function uploadChunkWithRetry(chunk, filePath, chunkIndex, totalChunks) {
 // ============================================================
 
 async function completeUpload(filesManifest) {
-    const { config, uploadState, fetchWithRetry, showSection, showStatus, formatBytes,
+    const { config, uploadState, fetchWithRetry, showSection, showStatus, hideStatus, formatBytes,
             stopCommandPolling, clearUploadState } = OGMIT;
 
     stopCommandPolling();
@@ -688,8 +698,14 @@ async function completeUpload(filesManifest) {
 
     clearUploadState();
 
+    // v13.2: Désactiver le wake lock après succès
+    if (OGMIT.disableWakeLock) {
+        OGMIT.disableWakeLock();
+    }
+
     // Afficher succès
     showSection('completeSection');
+    hideStatus(); // v13.1.1: Cacher le message "Vérification des fichiers..."
     document.getElementById('completeSummary').textContent =
         `${finalStats.filesCount} fichiers (${formatBytes(finalStats.totalBytes)}) transférés vers le serveur.`;
 
@@ -862,6 +878,11 @@ async function cancelUpload() {
         uploadState.isCancelled = true;
         uploadState.isUploading = false;
 
+        // v13.2: Désactiver le wake lock
+        if (OGMIT.disableWakeLock) {
+            OGMIT.disableWakeLock();
+        }
+
         // Synchroniser AVANT d'arrêter le polling
         if (uploadState.uploadId) {
             try {
@@ -886,6 +907,11 @@ function resetUploader() {
     // L'utilisateur doit pouvoir relancer un nouvel upload
     if (OGMIT.uploadState.cancelledByAdmin) {
         console.log('[PWA] Reset après annulation admin - autorisé pour nouvel upload');
+    }
+
+    // v13.2: Désactiver le wake lock
+    if (OGMIT.disableWakeLock) {
+        OGMIT.disableWakeLock();
     }
 
     stopCommandPolling();

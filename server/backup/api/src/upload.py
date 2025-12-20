@@ -35,7 +35,8 @@ from transfer_scanner import _scan_destination
 from routes.jobs_verify import verify_integrity_task
 
 # v11.5.3: Import config pour validation project_name (principe "Le Serveur décide")
-from config_lists import get_client_config
+# v13.1.0: Import get_operators pour déterminer CREW/GUESTS
+from config_lists import get_client_config, get_operators
 
 # v12.1: Import module paths pour chemins uniformes
 import paths
@@ -137,6 +138,76 @@ def validate_project_name(client_project_name: str) -> str:
         # Pas de projet spécifié → utiliser le défaut
         logger.info(f"📋 [SERVER_DECIDES] project_name vide, utilisation défaut: '{default_project}'")
         return default_project
+
+
+# ============================================================
+# v13.1.0: DÉTERMINATION CREW/GUESTS (Principe "Le Serveur décide")
+# ============================================================
+
+def determine_crew_type(cadreur: str) -> tuple:
+    """
+    Détermine le crew_type (CREW ou GUESTS) à partir du cadreur.
+
+    Logique (Le Serveur décide):
+    1. Parse le cadreur (ex: "REMI-00" → name="REMI", number="00")
+    2. Si number == "00" ou "0" ET name est un opérateur officiel → "CREW"
+    3. Sinon → "GUESTS"
+
+    Format cadreur PWA invité: "NOM-NN" (ex: "HERVE-42", "REMI-00")
+    Format cadreur officiel (Agent macOS): "NOM" sans numéro
+
+    Args:
+        cadreur: Le cadreur envoyé par l'agent/PWA (ex: "HERVE-42" ou "REMI")
+
+    Returns:
+        tuple: (crew_type, clean_cadreur)
+            - crew_type: "CREW" ou "GUESTS"
+            - clean_cadreur: Le nom nettoyé (sans le numéro pour staff)
+    """
+    if not cadreur:
+        return ("GUESTS", cadreur)
+
+    cadreur = cadreur.strip().upper()
+
+    # Tenter de parser le format "NOM-NN"
+    if "-" in cadreur:
+        parts = cadreur.rsplit("-", 1)  # Split sur le dernier "-"
+        if len(parts) == 2:
+            name_part, number_part = parts
+
+            # Vérifier si c'est un numéro (0, 00, 01, etc.)
+            if number_part.isdigit():
+                # Numéro 00 ou 0 = potentiel staff officiel
+                if number_part in ("0", "00"):
+                    officials = get_operators()
+                    officials_upper = [op.upper() for op in officials]
+
+                    if name_part in officials_upper:
+                        logger.info(f"✅ [SERVER_DECIDES] Cadreur '{cadreur}' → CREW "
+                                   f"(numéro {number_part} + opérateur officiel '{name_part}')")
+                        return ("CREW", name_part)
+                    else:
+                        logger.warning(f"⚠️ [SERVER_DECIDES] Cadreur '{cadreur}' → GUESTS "
+                                      f"(numéro 00 mais '{name_part}' n'est PAS opérateur officiel)")
+                        return ("GUESTS", cadreur)
+                else:
+                    # Numéro != 00 = invité avec numéro de course
+                    logger.info(f"📋 [SERVER_DECIDES] Cadreur '{cadreur}' → GUESTS "
+                               f"(numéro de course {number_part})")
+                    return ("GUESTS", cadreur)
+
+    # Pas de format "NOM-NN" → vérifier si c'est un opérateur officiel (Agent macOS)
+    officials = get_operators()
+    officials_upper = [op.upper() for op in officials]
+
+    if cadreur in officials_upper:
+        logger.info(f"✅ [SERVER_DECIDES] Cadreur '{cadreur}' → CREW (opérateur officiel, sans numéro)")
+        return ("CREW", cadreur)
+
+    # Ni format numéroté, ni opérateur officiel → GUESTS
+    logger.info(f"📋 [SERVER_DECIDES] Cadreur '{cadreur}' → GUESTS (ni format numéroté, ni opérateur officiel)")
+    return ("GUESTS", cadreur)
+
 
 # Cache des uploads en cours (persisté en fichier pour survie au redémarrage)
 UPLOADS_STATE_FILE = os.path.join(os.path.dirname(UPLOADS_DIR), ".uploads_state.json")
@@ -414,6 +485,10 @@ def init_upload(
     # Le serveur ne fait pas confiance à ce que l'agent envoie - il valide/corrige
     validated_project_name = validate_project_name(project_name)
 
+    # v13.1.0: Déterminer CREW ou GUESTS selon le cadreur (principe "Le Serveur décide")
+    # Parse "NOM-00" → CREW si opérateur officiel, sinon GUESTS
+    crew_type, validated_cadreur = determine_crew_type(cadreur)
+
     # v10.14: Vérifier si le device est bloqué
     blocked, block_info = is_device_blocked(device_id, local_ip)
     if blocked:
@@ -455,8 +530,8 @@ def init_upload(
     # Format: {DATA_MOUNT}/{PROJECT}/RUSHES/{DATE}/{CREW_TYPE}/{CADREUR}/{CARD_NAME}_{IDX}_{CAM}_{CADREUR}_{DATE}
     # v11.5.3: Utilise validated_project_name (pas la valeur client)
     # v12.1: Utilise paths.build_destination_path() pour chemins uniformes
-    # v12.2: crew_type="GUESTS" pour les uploads PWA (invités)
-    dest_base = paths.build_destination_path(validated_project_name, shoot_date, cadreur, crew_type="GUESTS")
+    # v13.1.0: crew_type déterminé par determine_crew_type() (Le Serveur décide)
+    dest_base = paths.build_destination_path(validated_project_name, shoot_date, validated_cadreur, crew_type=crew_type)
 
     # Générer un job_id pour tasks.json (v10.10)
     job_id = f"job_{int(time.time())}_{uuid.uuid4().hex[:8]}"
@@ -466,7 +541,8 @@ def init_upload(
         "upload_id": upload_id,
         "job_id": job_id,  # v10.10 - Lien vers tasks.json
         "project_name": validated_project_name,  # v11.5.3: Utilise la valeur validée
-        "cadreur": cadreur,
+        "cadreur": validated_cadreur,  # v13.1.0: Utilise le cadreur nettoyé par determine_crew_type()
+        "crew_type": crew_type,  # v13.1.0: CREW ou GUESTS (Le Serveur décide)
         "camera": camera,
         "shoot_date": shoot_date,
         "total_files": total_files,
@@ -912,6 +988,7 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
     cadreur = upload_info["cadreur"]
     camera = upload_info["camera"]
     shoot_date = upload_info["shoot_date"]
+    crew_type = upload_info.get("crew_type", "GUESTS")  # v13.1.0: CREW ou GUESTS
 
     # Chemin du dossier assemblé
     assembled_dir = os.path.join(UPLOADS_DIR, upload_id, "assembled")
@@ -926,8 +1003,8 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
 
     # Trouver le prochain index disponible pour éviter les conflits
     # Format: {NomCarte}_{IDX}_{CAM}_{CADREUR}_{DATE}
-    # v12.2: Ajout niveau GUESTS pour les uploads PWA (invités)
-    dest_base_real = os.path.join(NAS_ROOT_MOUNT_POINT, project_name, "RUSHES", shoot_date, "GUESTS", cadreur)
+    # v13.1.0: crew_type dynamique (CREW ou GUESTS selon le cadreur)
+    dest_base_real = os.path.join(NAS_ROOT_MOUNT_POINT, project_name, "RUSHES", shoot_date, crew_type, cadreur)
     os.makedirs(dest_base_real, exist_ok=True)
 
     # Chercher le prochain index libre (même logique que l'agent Python)
@@ -942,8 +1019,8 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
             raise ValueError(f"Trop de dossiers existants pour {clean_source_name}")
 
     # v12.1: Utilise paths.build_final_path() pour chemins uniformes (plus de /nas/)
-    # v12.2: crew_type="GUESTS" pour les uploads PWA (invités)
-    final_path_ui = paths.build_final_path(project_name, shoot_date, cadreur, folder_name, crew_type="GUESTS")
+    # v13.1.0: crew_type dynamique (CREW ou GUESTS selon le cadreur)
+    final_path_ui = paths.build_final_path(project_name, shoot_date, cadreur, folder_name, crew_type=crew_type)
 
     # Déplacer les fichiers assemblés vers la destination finale
     # On doit gérer 2 cas:
