@@ -4,6 +4,7 @@ O-GMIT Brique 1 - Notification Webhook vers Brique 2 (Prep)
 Notifie Brique 2 quand un job passe en VERIFIED_OK pour déclencher
 le pipeline de préparation des rushes.
 
+v1.1 - 2025-12-20 - URL chargée depuis network.yaml
 v1.0 - 2025-12-08
 
 DESIGN:
@@ -15,16 +16,59 @@ DESIGN:
 import os
 import logging
 import httpx
+import yaml
 from typing import Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# Configuration depuis variables d'environnement
-# Par défaut, utilise le nom du container Docker dans le même réseau
-PREP_WEBHOOK_URL = os.environ.get(
-    "PREP_WEBHOOK_URL",
-    "http://ogmit-prep:9002/api/webhook/backup-complete"
-)
+# Chemin vers network.yaml (source de vérité pour noms containers et ports)
+CONFIG_DIR = os.environ.get("CONFIG_FILE_PATH", "/app/config/settings.yaml").replace("/settings.yaml", "")
+if CONFIG_DIR.endswith("settings.yaml"):
+    CONFIG_DIR = os.path.dirname(CONFIG_DIR)
+NETWORK_FILE = os.path.join(CONFIG_DIR, "network.yaml")
+
+
+def _build_prep_webhook_url() -> str:
+    """
+    Construit l'URL du webhook Prep depuis network.yaml.
+    Fallback: valeurs par défaut si network.yaml non disponible.
+    """
+    # Fallback par défaut
+    default_container = "ogmit-prep-api"
+    default_port = 9002
+
+    try:
+        if os.path.exists(NETWORK_FILE):
+            with open(NETWORK_FILE, 'r') as f:
+                network_config = yaml.safe_load(f) or {}
+
+            # Récupérer le nom du container Prep API
+            containers = network_config.get('containers', {})
+            prep_containers = containers.get('prep', {})
+            if isinstance(prep_containers, dict):
+                container_name = prep_containers.get('api', default_container)
+            else:
+                # Si prep est une string directe (ancien format)
+                container_name = prep_containers or default_container
+
+            # Récupérer le port Prep API
+            ports = network_config.get('ports', {})
+            prep_ports = ports.get('prep', {})
+            port = prep_ports.get('api', default_port) if isinstance(prep_ports, dict) else default_port
+
+            url = f"http://{container_name}:{port}/api/webhook/backup-complete"
+            logger.debug(f"URL webhook Prep chargée depuis network.yaml: {url}")
+            return url
+    except Exception as e:
+        logger.warning(f"Impossible de charger network.yaml pour webhook Prep: {e}")
+
+    # Fallback
+    return f"http://{default_container}:{default_port}/api/webhook/backup-complete"
+
+
+# Configuration depuis variables d'environnement OU network.yaml
+# Priorité: ENV > network.yaml > fallback
+PREP_WEBHOOK_URL = os.environ.get("PREP_WEBHOOK_URL") or _build_prep_webhook_url()
 PREP_WEBHOOK_TIMEOUT = int(os.environ.get("PREP_WEBHOOK_TIMEOUT", "5"))
 
 

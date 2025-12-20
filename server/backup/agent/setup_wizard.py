@@ -8,18 +8,20 @@ import requests
 import json
 
 # --- CHARGEMENT CONFIGURATION ---
+CONFIG_FILE = "installer_config.json"
 # v12.0.0: La configuration réseau est centralisée dans installer_config.json
 # Ce fichier est la SOURCE DE VÉRITÉ pour l'agent lors de l'installation.
 # NOTE MIGRATION: Mettre à jour installer_config.json lors d'un changement de NAS
-CONFIG_FILE = "installer_config.json"
 DEFAULTS = {
-    # Fallbacks si installer_config.json n'existe pas (ne devrait pas arriver)
-    "nas_local_name": "nas-wwp.local",
-    "nas_local_ip": "192.168.1.200",
-    "nas_vpn_name": "nas-wwp",
-    "nas_vpn_ip": "100.64.0.1",
+    # Fallbacks volontairement inutilisables pour forcer
+    # la configuration correcte via installer_config.json
+    "nas_local_name": "localhost",
+    "nas_local_ip": "localhost",
+    "nas_vpn_name": "localhost",
+    "nas_vpn_ip": "localhost",
     "api_port": "9001",
-    "smb_path": "/Volumes/O-GMIT_Data"
+    # Chemin SMB placeholder - DOIT être configuré dans installer_config.json
+    "smb_path": "/Volumes/CONFIGURE_VOLUME_NAS"
 }
 
 

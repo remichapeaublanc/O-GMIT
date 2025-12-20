@@ -116,7 +116,7 @@ def load_cors_origins():
 
         # 2. URLs locales générées depuis network.yaml (v12.6)
         network = network_config.get('network', {})
-        nas_ip = network.get('nas_ip', '192.168.1.200')
+        nas_ip = network.get('nas_ip', '192.168.1.1')
         nas_hostname = network.get('nas_hostname', '')
 
         # Ports des interfaces depuis network.yaml (v12.6: plus de hardcoding)

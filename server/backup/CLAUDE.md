@@ -1,8 +1,8 @@
 # B1 BACKUP - Contexte Claude Code
 
-**Version brique:** v1.7.0
-**Version globale:** v12.7.0
-**Statut:** PRODUCTION (Corrections audit 2025-12-20)
+**Version brique:** v1.8.0
+**Version globale:** v12.9.0
+**Statut:** PRODUCTION (Audit hardcoded values 2025-12-20)
 **Date:** 2025-12-20
 
 ---
@@ -428,6 +428,44 @@ ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose u
 
 ---
 
+## CONFIGURATION (v1.8.0)
+
+### Principes anti-hardcoding
+
+**Aucune valeur hardcodée qui peut changer entre environnements.**
+
+| Type | Source | Fallback autorisé |
+|------|--------|-------------------|
+| IP du NAS | `network.yaml` / `.env` | `192.168.1.1` (universel) |
+| Ports | `network.yaml` | Oui (convention O-GMIT) |
+| Noms containers | `network.yaml` | Oui (ogmit-*) |
+| Chemins NAS | `.env` (obligatoire) | **NON** - Doit être explicite |
+| Domaines publics | `nginx.conf` (variables) | N/A |
+
+### Variables nginx.conf (CSP)
+
+```nginx
+# Configuration CSP centralisée
+set $csp_local_ip "192.168.1.200";
+set $csp_public_domain "example.com";
+```
+
+### Variables .env obligatoires (serveur)
+
+```env
+NAS_DATA_VOLUME=/volume1/O-GMIT_Data
+NAS_LOCAL_IP=192.168.1.200
+```
+
+### Variables .env obligatoires (agent)
+
+```env
+API_BASE_URL=http://VOTRE_IP_NAS:9001
+NAS_LOCAL_MOUNT=/Volumes/VOTRE_VOLUME_NAS
+```
+
+---
+
 ## FICHIERS CRITIQUES
 
 | Fichier | Importance | Description |
@@ -461,6 +499,7 @@ ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose u
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2025-12-20 | v1.8.0 | **AUDIT HARDCODED** - Suppression valeurs hardcodées: CSP migré nginx.conf, IP fallback universel, chemins NAS obligatoires via .env |
 | 2025-12-20 | v1.7.0 | **CORRECTIONS AUDIT** - 3 critiques + 2 majeures fixes (fuite mem, deadlock, path traversal, permissions admin) |
 | 2025-12-20 | v1.6.1 | **AUDIT COMPLET** - Score 7.25/10, 4 corrections critiques identifiees |
 | 2025-12-20 | v1.6.0 | P4 Securite complet (8/8), P5/P6 analyse EPCT, BLOC-01 SSE admin |

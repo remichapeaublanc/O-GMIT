@@ -47,7 +47,7 @@ services:
       - ./shared/config:/app/shared/config:ro
     environment:
       - TZ=Europe/Paris
-      - NAS_HOST=${NAS_LOCAL_IP:-192.168.1.200}
+      - NAS_HOST=${NAS_LOCAL_IP:-192.168.1.1}
       # URLs des briques pour health checks
       - BACKUP_API_URL=http://ogmit-backup-api:9001
       - BACKUP_DASH_URL=http://ogmit-backup-dash:80
@@ -92,7 +92,7 @@ services:
       # Tokens d'authentification
       - ./backup/api/tokens.yaml:/app/tokens.yaml:ro
       # Volume de données NAS (chemin configurable via .env)
-      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+      - ${NAS_DATA_VOLUME}:/app/mnt_data:rw
       # Stats système (lecture seule)
       - /proc:/host/proc:ro
     environment:
@@ -187,7 +187,7 @@ services:
       # Tokens d'authentification (partagé avec B1 - même source de vérité)
       - ./backup/api/tokens.yaml:/app/tokens.yaml:ro
       # Volume de données NAS (rushes + proxies)
-      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+      - ${NAS_DATA_VOLUME}:/app/mnt_data:rw
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - DATA_DIR=/app/data
@@ -244,7 +244,7 @@ services:
         bind:
           create_host_path: true
       # Volume de données NAS (rushes pour lecture metadata)
-      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:ro
+      - ${NAS_DATA_VOLUME}:/app/mnt_data:ro
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - PREP_API_URL=http://ogmit-prep-api:9002
@@ -288,7 +288,7 @@ services:
         target: /app/config
         bind:
           create_host_path: true
-      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+      - ${NAS_DATA_VOLUME}:/app/mnt_data:rw
     environment:
       - WORKER_ID=1
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
@@ -315,7 +315,7 @@ services:
         target: /app/config
         bind:
           create_host_path: true
-      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+      - ${NAS_DATA_VOLUME}:/app/mnt_data:rw
     environment:
       - WORKER_ID=2
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
@@ -342,7 +342,7 @@ services:
         target: /app/config
         bind:
           create_host_path: true
-      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+      - ${NAS_DATA_VOLUME}:/app/mnt_data:rw
     environment:
       - WORKER_ID=3
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
@@ -376,7 +376,7 @@ services:
         bind:
           create_host_path: true
       # Volume de données NAS (chemin configurable via .env)
-      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+      - ${NAS_DATA_VOLUME}:/app/mnt_data:rw
       # Code source (hot-reload en dev)
       - ./notes/api/src:/app
       # Tokens d'authentification (partagé avec B1 - même source de vérité)
@@ -400,6 +400,10 @@ services:
   # ============================================================
   # BRIQUE 3: NOTES - PWA (Nginx)
   # Interface mobile offline-first pour notes terrain
+  #
+  # HTTPS Configuration (pour éviter problèmes iOS PWA):
+  # - Traefik labels prêts pour reverse proxy HTTPS
+  # - URL recommandée: https://notes.ogmit.local
   # ============================================================
   notes-pwa:
     image: nginx:alpine
@@ -410,6 +414,31 @@ services:
     volumes:
       - ./notes/pwa:/usr/share/nginx/html:ro
       - ./notes/pwa/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    environment:
+      - TZ=Europe/Paris
+    labels:
+      # Traefik labels (activés quand Traefik est configuré)
+      - "traefik.enable=true"
+      - "traefik.http.routers.notes-pwa.rule=Host(`notes.ogmit.local`)"
+      - "traefik.http.routers.notes-pwa.entrypoints=websecure"
+      - "traefik.http.routers.notes-pwa.tls=true"
+      - "traefik.http.services.notes-pwa.loadbalancer.server.port=80"
+    depends_on:
+      - notes-api
+    networks:
+      - ogmit-network
+
+  # ============================================================
+  # BRIQUE 3: NOTES - Dashboard (React)
+  # Interface admin pour gestion des notes et liaison aux tâches
+  # ============================================================
+  notes-dash:
+    build:
+      context: ./notes/dash
+    container_name: ogmit-notes-dash
+    restart: unless-stopped
+    ports:
+      - "${NOTES_DASH_PORT:-8503}:80"
     environment:
       - TZ=Europe/Paris
     depends_on:
@@ -436,7 +465,7 @@ services:
         bind:
           create_host_path: true
       # Volume de données NAS (chemin configurable via .env)
-      - ${NAS_DATA_VOLUME:-/volume1/O-GMIT_Data}:/app/mnt_data:rw
+      - ${NAS_DATA_VOLUME}:/app/mnt_data:rw
       # Code source (hot-reload en dev)
       - ./edit/api/src:/app
     environment:

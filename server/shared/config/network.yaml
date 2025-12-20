@@ -40,11 +40,13 @@ ports:
 
   notes:
     api: 9003
+    dash: 8503
     pwa: 8030
 
   edit:
     api: 9004
     dash: 8504
+    pwa: 8040
 
 # ============================================================
 # URLs PUBLIQUES (Reverse Proxy / Domaines)
@@ -76,9 +78,17 @@ containers:
     api: "ogmit-backup-api"
     dash: "ogmit-backup-dash"
     pwa: "ogmit-backup-pwa"
-  prep: "ogmit-prep"
-  notes: "ogmit-notes"
-  edit: "ogmit-edit"
+  prep:
+    api: "ogmit-prep-api"
+    dash: "ogmit-prep-dash"
+    worker: "ogmit-prep-worker"
+  notes:
+    api: "ogmit-notes-api"
+    pwa: "ogmit-notes-pwa"
+    dash: "ogmit-notes-dash"
+  edit:
+    api: "ogmit-edit-api"
+    dash: "ogmit-edit-dash"
 
 # ============================================================
 # SYNOLOGY DSM

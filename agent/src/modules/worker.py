@@ -32,7 +32,16 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-NAS_LOCAL_MOUNT = os.environ.get("NAS_LOCAL_MOUNT", "/Volumes/O-GMIT_Data")
+# NAS_LOCAL_MOUNT est OBLIGATOIRE - pas de fallback
+# Doit être configuré dans .env (ex: /Volumes/O-GMIT_Data)
+NAS_LOCAL_MOUNT = os.environ.get("NAS_LOCAL_MOUNT")
+if not NAS_LOCAL_MOUNT:
+    raise EnvironmentError(
+        "❌ NAS_LOCAL_MOUNT non configuré dans .env\n"
+        "   Cette variable est OBLIGATOIRE pour l'agent.\n"
+        "   Exemple: NAS_LOCAL_MOUNT=/Volumes/O-GMIT_Data\n"
+        "   Consultez .env.template pour plus d'informations."
+    )
 RSYNC_BIN = shutil.which("rsync") or "/usr/bin/rsync"
 
 # --- CONSTANTES ---

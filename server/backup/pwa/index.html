@@ -8,19 +8,8 @@
     <meta name="theme-color" content="#1a1a2e">
 
     <!-- SEC CRIT-05: Content Security Policy -->
-    <!-- v12.8.0: Migration onclick vers addEventListener - unsafe-inline retiré de script-src -->
-    <!-- Note: wasm-unsafe-eval requis pour xxhash WebAssembly -->
-    <!-- Note: connect-src inclut les domaines locaux ET externes (api-ingest.example.com) -->
-    <meta http-equiv="Content-Security-Policy"
-          content="default-src 'self';
-                   script-src 'self' 'wasm-unsafe-eval';
-                   style-src 'self' 'unsafe-inline';
-                   img-src 'self' data: blob:;
-                   connect-src 'self' http://192.168.1.200:* ws://192.168.1.200:* wss://192.168.1.200:* https://api-ingest.example.com https://*.example.com wss://*.example.com;
-                   font-src 'self';
-                   frame-ancestors 'none';
-                   base-uri 'self';
-                   form-action 'self';">
+    <!-- v12.9.0: CSP migré vers nginx.conf pour configuration centralisée -->
+    <!-- Modifier les variables $csp_local_ip et $csp_public_domain dans nginx.conf -->
 
     <!-- PWA Manifest -->
     <link rel="manifest" href="manifest.json">
