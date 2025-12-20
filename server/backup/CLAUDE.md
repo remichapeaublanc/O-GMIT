@@ -1,8 +1,8 @@
 # B1 BACKUP - Contexte Claude Code
 
-**Version brique:** v1.8.0
-**Version globale:** v12.9.0
-**Statut:** PRODUCTION (Audit hardcoded values 2025-12-20)
+**Version brique:** v1.9.0
+**Version globale:** v13.2.1
+**Statut:** PRODUCTION (Audit complet 2025-12-20 - Score 7.8/10)
 **Date:** 2025-12-20
 
 ---
@@ -495,10 +495,43 @@ NAS_LOCAL_MOUNT=/Volumes/VOTRE_VOLUME_NAS
 
 ---
 
+## AUDIT COMPLET v1.9.0 (2025-12-20)
+
+### Resume
+
+| Composant | Score | Lignes | Critiques | Majeurs |
+|-----------|-------|--------|-----------|---------|
+| API FastAPI | 7.5/10 | 15,653 | 5 | 9 |
+| Dashboard React | 7.5/10 | 4,500+ | 3 | 6 |
+| PWA JavaScript | 8.5/10 | 5,926 | 5 | 8 |
+| **GLOBAL** | **7.8/10** | **26,000+** | **13** | **23** |
+
+### Problemes Critiques Identifies
+
+| # | Composant | Description |
+|---|-----------|-------------|
+| 1 | API | Cache tokens non thread-safe (auth.py) |
+| 2 | API | Race condition update_job_status (state.py) |
+| 3 | API | Path traversal incomplete (upload.py) |
+| 4 | Dashboard | Non-null assertions sans guards (JobCard.tsx) |
+| 5 | Dashboard | Dependances circulaires useEffect (CreateJobForm.tsx) |
+| 6 | PWA | References DOM obsoletes v13.0 (device.js) |
+| 7 | PWA | enableWakeLock() non await (upload.js) |
+| 8 | PWA | Hash petits fichiers inconsistant (hash.js) |
+| 9 | PWA | btoa ne supporte pas UTF-8 (upload.js) |
+| 10 | PWA | saveUploadState() non await (multiple) |
+
+### Rapport Complet
+
+Voir: `docs/audits/2025-12-20_Audit-Complet-B1-v1.9.0.md`
+
+---
+
 ## HISTORIQUE BRIQUE
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2025-12-20 | v1.9.0 | **AUDIT COMPLET v13.2.1** - Score 7.8/10, 13 critiques + 23 majeurs identifies. PWA: fix manifest.json start_url, auto-hide status messages. Dashboard: affichage "Agent web" |
 | 2025-12-20 | v1.8.0 | **AUDIT HARDCODED** - Suppression valeurs hardcodées: CSP migré nginx.conf, IP fallback universel, chemins NAS obligatoires via .env |
 | 2025-12-20 | v1.7.0 | **CORRECTIONS AUDIT** - 3 critiques + 2 majeures fixes (fuite mem, deadlock, path traversal, permissions admin) |
 | 2025-12-20 | v1.6.1 | **AUDIT COMPLET** - Score 7.25/10, 4 corrections critiques identifiees |
