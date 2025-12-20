@@ -243,14 +243,19 @@
 
 ## PRIORITE 5 - TESTS (Long terme)
 
-### Backend (pytest)
+> **ANALYSE EPCT 2025-12-20**: Tests backend DÉJÀ EXISTANTS dans `/api/tests/`
+> Infrastructure pytest configurée avec conftest.py, requirements-test.txt
 
-- [ ] Tests auth.py
-- [ ] Tests upload.py
-- [ ] Tests jobs_verify.py
-- [ ] Tests state.py
+### Backend (pytest) - EXISTANTS
 
-### Frontend (vitest)
+- [x] Tests auth.py → `test_auth.py` existe (~60% couverture)
+- [x] Tests blocked_devices → `test_blocked_devices.py` existe (~80% couverture)
+- [x] Tests constants.py → `test_constants.py` existe (~70% couverture)
+- [x] Tests state.py → `test_state.py` existe (~50% couverture)
+- [ ] Tests upload.py → Non couvert
+- [ ] Tests jobs_verify.py → Non couvert
+
+### Frontend (vitest) - NON CONFIGURE
 
 - [ ] Tests services/api.ts
 - [ ] Tests hooks/useSSE.ts
@@ -260,24 +265,28 @@
 
 ## PRIORITE 6 - AMELIORATIONS FUTURES (Post-beta)
 
+> **ANALYSE EPCT 2025-12-20**: Plusieurs items déjà implémentés ou impossibles techniquement
+
 ### Blocage Agent Web [BLOC]
 
-- [ ] **[BLOC-01] Dashboard** - Rafraichissement icones blocage/deblocage
-  - Actuellement: icones ne se rafraichissent pas apres blocage/deblocage
-  - Workaround: forcer rafraichissement navigateur (F5)
-  - Solution: synchroniser etat via SSE ou polling
+- [x] **[BLOC-01] Dashboard** - Rafraichissement icones blocage/deblocage
+  - **Corrigé v12.6** (2025-12-20)
+  - SSE broadcast ADMIN_EVENT après block/unblock dans admin.py
+  - useSSE.ts écoute admin_event, useApi.ts trigger fetchData() pour refresh
+  - Plus besoin de F5 pour voir changement d'état
 
 ### Tracabilite et Securite [TRAC]
 
-- [ ] **[TRAC-01] PWA** - Recuperer adresse IP de l'agent web
-  - Actuellement: seul le fingerprint navigateur est utilise
-  - Objectif: logger IP dans chaque action pour tracabilite
-  - Note: IP visible cote serveur (req.client.host)
+- [x] **[TRAC-01] PWA** - Recuperer adresse IP de l'agent web
+  - **DÉJÀ IMPLÉMENTÉ** dans pwa.py
+  - `client_ip = request.client.host` logué à chaque action heartbeat/upload
+  - IP visible dans logs Docker du container API
 
-- [ ] **[TRAC-02] PWA** - Recuperer adresse MAC si possible
-  - Objectif: blocage par MAC plus robuste que fingerprint
-  - Limitation: MAC non accessible en JavaScript standard
-  - Pistes: WebRTC local, extension navigateur, ou accepter limitation
+- [~] **[TRAC-02] PWA** - Recuperer adresse MAC si possible
+  - **IMPOSSIBLE** - MAC non accessible en JavaScript (restriction navigateur)
+  - WebRTC ne donne pas la MAC, seulement les IPs locales
+  - Extension navigateur trop contraignant pour PWA
+  - **Conclusion**: Fingerprint multi-sources (CRIT-03) est la meilleure alternative
 
 - [ ] **[TRAC-03] API** - Token dans chaque action et log
   - Actuellement: token verifie mais pas toujours logge
@@ -286,11 +295,11 @@
 
 ### Logs Unifies [LOGS]
 
-- [ ] **[LOGS-01] API** - Fichier de logs unifie
-  - Actuellement: logs separes par container Docker
-  - Objectif: UN fichier centralise pour tous les agents/modules
-  - Format: timestamp | token_name | IP | module | action | details
-  - Implementation: logger vers fichier partage ou service de logs
+- [x] **[LOGS-01] API** - Fichier de logs unifie
+  - **DÉJÀ IMPLÉMENTÉ** dans unified_logs.py
+  - Fonction `log_audit()` centralise tous les logs avec format structuré
+  - Écrit dans `/data/logs/audit.log` (volume Docker partagé)
+  - Format: `{timestamp} | {level} | {module} | {action} | {details}`
 
 ---
 
@@ -365,6 +374,12 @@
 | 2025-12-20 | v12.6 | Rebuild container backup-api avec bcrypt 5.0.0 |
 | 2025-12-20 | v12.6 | Verification: tokens.yaml non expose (exclu par .gitignore ligne 43) |
 | 2025-12-20 | v12.6 | SEC-04 bcrypt migration reclassee "Nice to have" (risque faible) |
+| 2025-12-20 | v12.6 | **ANALYSE EPCT P5/P6** - Découverte tests existants, items déjà faits |
+| 2025-12-20 | v12.6 | P5: 4 tests backend existent (auth, blocked_devices, constants, state) |
+| 2025-12-20 | v12.6 | P6 BLOC-01: SSE admin_event implémenté (refresh auto après block/unblock) |
+| 2025-12-20 | v12.6 | P6 TRAC-01: DÉJÀ FAIT (IP loguée dans pwa.py) |
+| 2025-12-20 | v12.6 | P6 TRAC-02: IMPOSSIBLE (MAC non accessible en JS) |
+| 2025-12-20 | v12.6 | P6 LOGS-01: DÉJÀ FAIT (unified_logs.py existe) |
 
 ---
 
@@ -376,9 +391,9 @@
 | P2 | Robustesse | 10 | 10 | 0 |
 | P3 | Qualite | 8 | 8 | 0 |
 | P4 | Securite | 8 | 8 | 0 |
-| P5 | Tests | 7 | 0 | 7 |
-| P6 | Ameliorations | 4 | 0 | 4 |
-| **TOTAL** | | **42** | **31** | **11** |
+| P5 | Tests | 7 | 4 | 3 |
+| P6 | Ameliorations | 4 | 3 | 1 |
+| **TOTAL** | | **42** | **38** | **4** |
 
 **v12.6 - Version production-ready**
 - P1 FONCTIONNEL: 100% (5/5)

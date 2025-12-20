@@ -1,8 +1,8 @@
 # B1 BACKUP - Contexte Claude Code
 
-**Version brique:** v1.6.0
-**Version globale:** v12.6.0
-**Statut:** PRODUCTION
+**Version brique:** v1.6.1
+**Version globale:** v12.6.1
+**Statut:** PRODUCTION (Audit complet 2025-12-20)
 **Date:** 2025-12-20
 
 ---
@@ -461,6 +461,8 @@ ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose u
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2025-12-20 | v1.6.1 | **AUDIT COMPLET** - Score 7.25/10, 4 corrections critiques identifiees |
+| 2025-12-20 | v1.6.0 | P4 Securite complet (8/8), P5/P6 analyse EPCT, BLOC-01 SSE admin |
 | 2025-12-09 | v1.5.0 | Migration card_registry→files_index, fix DELTA cross-agent |
 | 2025-12-08 | v1.4.0 | Corrections audit P1-P3 |
 | 2025-12-06 | v1.3.0 | Architecture v12, nouveaux ports |

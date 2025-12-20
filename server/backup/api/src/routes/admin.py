@@ -11,6 +11,15 @@ from typing import Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks
 
 from auth import verify_token, reload_tokens, check_permission
+
+# BLOC-01: Import SSE pour broadcast après block/unblock
+try:
+    from sse_manager import get_sse_manager, EventType
+    SSE_AVAILABLE = True
+except ImportError:
+    SSE_AVAILABLE = False
+    get_sse_manager = None
+
 from state import (
     trigger_manual_backup,
     archive_old_jobs,
@@ -397,6 +406,17 @@ def admin_block_device(
             blocked_by=token_info.get("name", "Inconnu")
         )
 
+        # BLOC-01: Notifier le Dashboard via SSE pour refresh des icônes
+        if SSE_AVAILABLE and get_sse_manager:
+            try:
+                manager = get_sse_manager()
+                manager.broadcast_sync(
+                    EventType.ADMIN_EVENT,
+                    {"action": "device_blocked", "device_id": req.device_id}
+                )
+            except Exception as e:
+                logger.debug(f"SSE broadcast error (non-bloquant): {e}")
+
         return {
             "status": "blocked",
             "device_id": req.device_id,
@@ -436,6 +456,17 @@ def admin_unblock_device(
 
         if not success:
             raise HTTPException(status_code=404, detail="Device non trouvé dans la liste des bloqués")
+
+        # BLOC-01: Notifier le Dashboard via SSE pour refresh des icônes
+        if SSE_AVAILABLE and get_sse_manager:
+            try:
+                manager = get_sse_manager()
+                manager.broadcast_sync(
+                    EventType.ADMIN_EVENT,
+                    {"action": "device_unblocked", "device_id": device_id}
+                )
+            except Exception as e:
+                logger.debug(f"SSE broadcast error (non-bloquant): {e}")
 
         return {
             "status": "unblocked",

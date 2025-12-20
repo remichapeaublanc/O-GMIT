@@ -204,6 +204,13 @@ export function useApi(): UseApiReturn {
     }
   }, [fetchData]);
 
+  // BLOC-01: Handler pour les événements admin (block/unblock device)
+  const handleAdminEvent = useCallback((data: Record<string, unknown>) => {
+    console.log('[SSE] Admin event:', data);
+    // Refresh les données pour mettre à jour les icônes de devices bloqués
+    fetchData();
+  }, [fetchData]);
+
   // v11.3: Connexion SSE
   const { connected, reconnectCount, eventsReceived } = useSSE({
     enabled: pollingEnabled,
@@ -213,6 +220,7 @@ export function useApi(): UseApiReturn {
     onJobDeleted: handleJobDeleted,
     onStateSync: handleStateSync,
     onConnectionChange: handleConnectionChange,
+    onAdminEvent: handleAdminEvent,  // BLOC-01
   });
 
   // Mettre à jour les stats SSE

@@ -50,6 +50,9 @@ class EventType(str, Enum):
     STATE_SYNC = "state_sync"  # Synchronisation complète de l'état
     PING = "ping"  # Keep-alive
 
+    # Admin (BLOC-01: refresh Dashboard après block/unblock)
+    ADMIN_EVENT = "admin_event"
+
 
 @dataclass
 class SSEClient:

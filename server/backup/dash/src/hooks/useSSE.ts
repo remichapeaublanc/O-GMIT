@@ -23,7 +23,8 @@ export type SSEEventType =
   | 'agent_connected'
   | 'agent_disconnected'
   | 'state_sync'
-  | 'ping';
+  | 'ping'
+  | 'admin_event';  // BLOC-01: refresh après block/unblock
 
 export interface SSEEvent {
   type: SSEEventType;
@@ -47,6 +48,7 @@ interface UseSSEOptions {
   onAgentDisconnected?: (agentId: string) => void;
   onStateSync?: (state: Record<string, unknown>) => void;
   onConnectionChange?: (connected: boolean) => void;
+  onAdminEvent?: (data: Record<string, unknown>) => void;  // BLOC-01: refresh après block/unblock
   enabled?: boolean;
 }
 
@@ -63,6 +65,7 @@ export function useSSE(options: UseSSEOptions = {}) {
     onAgentDisconnected,
     onStateSync,
     onConnectionChange,
+    onAdminEvent,
     enabled = true,
   } = options;
 
@@ -88,6 +91,7 @@ export function useSSE(options: UseSSEOptions = {}) {
     onAgentDisconnected,
     onStateSync,
     onConnectionChange,
+    onAdminEvent,
   });
 
   useEffect(() => {
@@ -100,6 +104,7 @@ export function useSSE(options: UseSSEOptions = {}) {
       onAgentDisconnected,
       onStateSync,
       onConnectionChange,
+      onAdminEvent,
     };
   });
 
@@ -230,6 +235,10 @@ export function useSSE(options: UseSSEOptions = {}) {
           case 'ping':
             // Ignorer les pings (juste pour garder la connexion active)
             break;
+          case 'admin_event':
+            // BLOC-01: Refresh après block/unblock device
+            callbacksRef.current.onAdminEvent?.(data);
+            break;
           default:
             console.debug('[SSE] Événement non géré:', eventType, data);
         }
@@ -247,6 +256,7 @@ export function useSSE(options: UseSSEOptions = {}) {
     eventSource.addEventListener('agent_disconnected', handleEvent);
     eventSource.addEventListener('state_sync', handleEvent);
     eventSource.addEventListener('ping', handleEvent);
+    eventSource.addEventListener('admin_event', handleEvent);  // BLOC-01
 
   }, [enabled]);
 
