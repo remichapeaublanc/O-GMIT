@@ -5,3 +5,4 @@ xxhash
 pyyaml
 psutil
 httpx
+bcrypt

@@ -7,6 +7,19 @@
     <meta name="description" content="Upload de rushes video vers O-GMIT - Multi-OS, Zero Installation">
     <meta name="theme-color" content="#1a1a2e">
 
+    <!-- SEC CRIT-05: Content Security Policy -->
+    <!-- Note: 'unsafe-inline' requis pour onclick= inline, à migrer vers addEventListener dans v13 -->
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'self';
+                   script-src 'self' 'unsafe-inline';
+                   style-src 'self' 'unsafe-inline';
+                   img-src 'self' data: blob:;
+                   connect-src 'self' http://192.168.1.200:* ws://192.168.1.200:* wss://192.168.1.200:*;
+                   font-src 'self';
+                   frame-ancestors 'none';
+                   base-uri 'self';
+                   form-action 'self';">
+
     <!-- PWA Manifest -->
     <link rel="manifest" href="manifest.json">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📤</text></svg>">
@@ -52,6 +65,11 @@
                             🚪
                         </button>
                     </div>
+                    <!-- SEC D-02/CRIT-01: Option Se souvenir pour persistance du token -->
+                    <label class="checkbox-label" style="margin-top: 8px; display: flex; align-items: center; gap: 6px; font-size: 0.9em; color: var(--text-muted);">
+                        <input type="checkbox" id="rememberMe" style="width: auto; margin: 0;">
+                        Se souvenir de moi sur cet appareil
+                    </label>
                 </div>
 
                 <!-- Projet masqué (géré par config admin) -->

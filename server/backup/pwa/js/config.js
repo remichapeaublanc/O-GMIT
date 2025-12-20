@@ -147,7 +147,104 @@ async function ensureXXHashReady() {
 
 // ============================================================
 // GESTION TOKEN - Nettoyage et sauvegarde
+// SEC D-02/CRIT-01: sessionStorage par défaut, localStorage si "Se souvenir"
 // ============================================================
+
+const TOKEN_KEY = 'ogmit_api_token';
+const REMEMBER_KEY = 'ogmit_remember_me';
+
+/**
+ * Vérifie si l'option "Se souvenir de moi" est activée.
+ * La préférence est stockée dans localStorage (persistante).
+ */
+function isRememberMeEnabled() {
+    try {
+        return localStorage.getItem(REMEMBER_KEY) === 'true';
+    } catch (e) {
+        return false;
+    }
+}
+
+/**
+ * Active ou désactive l'option "Se souvenir de moi".
+ */
+function setRememberMe(enabled) {
+    try {
+        if (enabled) {
+            localStorage.setItem(REMEMBER_KEY, 'true');
+        } else {
+            localStorage.removeItem(REMEMBER_KEY);
+            // Si on désactive, migrer le token vers sessionStorage
+            const token = localStorage.getItem(TOKEN_KEY);
+            if (token) {
+                localStorage.removeItem(TOKEN_KEY);
+                sessionStorage.setItem(TOKEN_KEY, token);
+            }
+        }
+    } catch (e) {
+        console.warn('[SEC] Erreur setRememberMe:', e);
+    }
+}
+
+/**
+ * Retourne le stockage approprié selon la préférence utilisateur.
+ */
+function getTokenStorage() {
+    return isRememberMeEnabled() ? localStorage : sessionStorage;
+}
+
+/**
+ * Sauvegarde le token API dans le stockage approprié.
+ */
+function saveApiToken(token) {
+    if (!token) return;
+
+    const storage = getTokenStorage();
+    try {
+        storage.setItem(TOKEN_KEY, token);
+        console.log(`[SEC] Token sauvegardé dans ${isRememberMeEnabled() ? 'localStorage' : 'sessionStorage'}`);
+    } catch (e) {
+        console.warn('[SEC] Erreur sauvegarde token:', e);
+    }
+}
+
+/**
+ * Charge le token API depuis le stockage.
+ * Cherche d'abord dans le stockage préféré, puis dans l'autre.
+ */
+function loadApiToken() {
+    try {
+        // Chercher dans le stockage préféré
+        let token = getTokenStorage().getItem(TOKEN_KEY);
+        if (token) return token;
+
+        // Fallback: chercher dans l'autre stockage (migration)
+        const otherStorage = isRememberMeEnabled() ? sessionStorage : localStorage;
+        token = otherStorage.getItem(TOKEN_KEY);
+        if (token) {
+            // Migrer vers le stockage préféré
+            saveApiToken(token);
+            otherStorage.removeItem(TOKEN_KEY);
+            console.log('[SEC] Token migré vers le stockage préféré');
+        }
+        return token;
+    } catch (e) {
+        console.warn('[SEC] Erreur chargement token:', e);
+        return null;
+    }
+}
+
+/**
+ * Efface le token API de tous les stockages.
+ */
+function clearApiToken() {
+    try {
+        localStorage.removeItem(TOKEN_KEY);
+        sessionStorage.removeItem(TOKEN_KEY);
+    } catch (e) {
+        console.warn('[SEC] Erreur suppression token:', e);
+    }
+}
 
 function cleanAndSaveToken() {
     const tokenInput = document.getElementById('apiToken');
@@ -164,15 +261,14 @@ function cleanAndSaveToken() {
 
     // Sauvegarder si valide
     if (token && token.startsWith('beta_')) {
-        localStorage.setItem('ogmit_api_token', token);
-        console.log('Token sauvegardé');
+        saveApiToken(token);
     }
 
     return token;
 }
 
 function clearSavedToken() {
-    localStorage.removeItem('ogmit_api_token');
+    clearApiToken();
     document.getElementById('apiToken').value = '';
     showStatus('Token oublié', 'warning');
 }
@@ -838,6 +934,12 @@ Object.assign(window.OGMIT, {
     // Functions
     initXXHash,
     ensureXXHashReady,
+    // SEC D-02/CRIT-01: Fonctions de gestion token sécurisée
+    isRememberMeEnabled,
+    setRememberMe,
+    saveApiToken,
+    loadApiToken,
+    clearApiToken,
     cleanAndSaveToken,
     clearSavedToken,
     autoDetectServer,

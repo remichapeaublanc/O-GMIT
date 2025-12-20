@@ -132,12 +132,20 @@ function initializeDate() {
 // ============================================================
 
 async function restoreSavedToken() {
-    const savedToken = localStorage.getItem('ogmit_api_token');
+    // SEC D-02/CRIT-01: Utiliser loadApiToken() qui gère localStorage/sessionStorage
+    const savedToken = OGMIT.loadApiToken();
     if (savedToken) {
         const tokenInput = document.getElementById('apiToken');
         if (tokenInput) {
             tokenInput.value = savedToken;
-            console.log('✓ Token restauré depuis localStorage');
+            const storageType = OGMIT.isRememberMeEnabled() ? 'localStorage' : 'sessionStorage';
+            console.log(`✓ Token restauré depuis ${storageType}`);
+
+            // Restaurer l'état de la checkbox "Se souvenir"
+            const rememberCheckbox = document.getElementById('rememberMe');
+            if (rememberCheckbox) {
+                rememberCheckbox.checked = OGMIT.isRememberMeEnabled();
+            }
 
             // v11.5.3: Valider le token automatiquement pour récupérer projectName
             try {
@@ -147,7 +155,7 @@ async function restoreSavedToken() {
                     console.log('✓ Token validé automatiquement, projectName:', OGMIT.config.projectName);
                 } else {
                     console.warn('Token sauvegardé invalide');
-                    localStorage.removeItem('ogmit_api_token');
+                    OGMIT.clearApiToken();
                 }
             } catch (err) {
                 console.warn('Erreur validation token sauvegardé:', err.message);
@@ -249,7 +257,8 @@ async function handleTokenChange() {
         try {
             const valid = await OGMIT.validateToken(token);
             if (valid) {
-                localStorage.setItem('ogmit_api_token', token);
+                // SEC D-02/CRIT-01: Sauvegarder selon préférence utilisateur
+                OGMIT.saveApiToken(token);
                 OGMIT.config.apiToken = token;
                 console.log('✓ Token validé et sauvegardé');
             }
@@ -342,8 +351,12 @@ window.validateConfig = function(mode) {
     OGMIT.config.camera = camera;
     OGMIT.config.shootDate = shootDate.value;
 
-    // Sauvegarder le token
-    localStorage.setItem('ogmit_api_token', token);
+    // SEC D-02/CRIT-01: Mettre à jour préférence "Se souvenir" et sauvegarder
+    const rememberCheckbox = document.getElementById('rememberMe');
+    if (rememberCheckbox) {
+        OGMIT.setRememberMe(rememberCheckbox.checked);
+    }
+    OGMIT.saveApiToken(token);
 
     // Mettre à jour le résumé
     const summary = document.getElementById('configSummary');
@@ -402,7 +415,8 @@ window.triggerFileInput = function() {
 
 // Token
 window.clearSavedToken = function() {
-    localStorage.removeItem('ogmit_api_token');
+    // SEC D-02/CRIT-01: Effacer de tous les stockages
+    OGMIT.clearApiToken();
     const tokenInput = document.getElementById('apiToken');
     if (tokenInput) {
         tokenInput.value = '';

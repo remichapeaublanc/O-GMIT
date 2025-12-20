@@ -1,9 +1,9 @@
 # B1 BACKUP - Contexte Claude Code
 
-**Version brique:** v1.5.0
-**Version globale:** v12.5.0
+**Version brique:** v1.6.0
+**Version globale:** v12.6.0
 **Statut:** PRODUCTION
-**Date:** 2025-12-09
+**Date:** 2025-12-20
 
 ---
 

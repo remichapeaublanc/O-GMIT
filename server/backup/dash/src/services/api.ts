@@ -7,27 +7,95 @@ const API_BASE = '/api';
 // Token stocké (sera géré par auth plus tard)
 let apiToken: string | null = null;
 
+// SEC D-02/CRIT-01: Clés de stockage
+const TOKEN_KEY = 'ogmit_token';
+const REMEMBER_KEY = 'ogmit_remember_me';
+
 // v11.0.10: ID de session unique pour tracker les connexions dashboard
 // Fallback pour navigateurs sans crypto.randomUUID()
 const dashboardSessionId = typeof crypto !== 'undefined' && crypto.randomUUID
   ? crypto.randomUUID()
   : `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 
-export const setApiToken = (token: string) => {
+// SEC D-02/CRIT-01: Vérifie si "Se souvenir" est activé
+export const isRememberMeEnabled = (): boolean => {
+  try {
+    return localStorage.getItem(REMEMBER_KEY) === 'true';
+  } catch {
+    return false;
+  }
+};
+
+// SEC D-02/CRIT-01: Active/désactive "Se souvenir"
+export const setRememberMe = (enabled: boolean): void => {
+  try {
+    if (enabled) {
+      localStorage.setItem(REMEMBER_KEY, 'true');
+    } else {
+      localStorage.removeItem(REMEMBER_KEY);
+      // Migrer le token vers sessionStorage si présent dans localStorage
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (token) {
+        localStorage.removeItem(TOKEN_KEY);
+        sessionStorage.setItem(TOKEN_KEY, token);
+      }
+    }
+  } catch (e) {
+    console.warn('[SEC] Erreur setRememberMe:', e);
+  }
+};
+
+// SEC D-02/CRIT-01: Retourne le bon storage selon préférence
+const getTokenStorage = (): Storage => {
+  return isRememberMeEnabled() ? localStorage : sessionStorage;
+};
+
+export const setApiToken = (token: string, rememberMe?: boolean): void => {
   apiToken = token;
-  localStorage.setItem('ogmit_token', token);
+  // SEC D-02/CRIT-01: Mettre à jour préférence si spécifiée
+  if (rememberMe !== undefined) {
+    setRememberMe(rememberMe);
+  }
+  try {
+    getTokenStorage().setItem(TOKEN_KEY, token);
+    console.log(`[SEC] Token sauvegardé dans ${isRememberMeEnabled() ? 'localStorage' : 'sessionStorage'}`);
+  } catch (e) {
+    console.warn('[SEC] Erreur sauvegarde token:', e);
+  }
 };
 
 export const getApiToken = (): string | null => {
   if (!apiToken) {
-    apiToken = localStorage.getItem('ogmit_token');
+    // SEC D-02/CRIT-01: Chercher dans le bon storage, puis fallback
+    try {
+      apiToken = getTokenStorage().getItem(TOKEN_KEY);
+      if (!apiToken) {
+        // Fallback: chercher dans l'autre storage (migration)
+        const otherStorage = isRememberMeEnabled() ? sessionStorage : localStorage;
+        apiToken = otherStorage.getItem(TOKEN_KEY);
+        if (apiToken) {
+          // Migrer vers le storage préféré
+          getTokenStorage().setItem(TOKEN_KEY, apiToken);
+          otherStorage.removeItem(TOKEN_KEY);
+          console.log('[SEC] Token migré vers le storage préféré');
+        }
+      }
+    } catch (e) {
+      console.warn('[SEC] Erreur lecture token:', e);
+    }
   }
   return apiToken;
 };
 
-export const clearApiToken = () => {
+export const clearApiToken = (): void => {
   apiToken = null;
-  localStorage.removeItem('ogmit_token');
+  // SEC D-02/CRIT-01: Effacer de tous les storages
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(TOKEN_KEY);
+  } catch (e) {
+    console.warn('[SEC] Erreur suppression token:', e);
+  }
 };
 
 // Headers avec authentification
@@ -57,9 +125,14 @@ export class NetworkError extends Error {
   }
 }
 
-// v11.1.3: Vérifier si le token existe dans localStorage
+// v11.1.3: Vérifier si le token existe (SEC D-02/CRIT-01: dans les deux storages)
 export const hasToken = (): boolean => {
-  return !!localStorage.getItem('ogmit_token');
+  try {
+    return !!(getTokenStorage().getItem(TOKEN_KEY) ||
+              (isRememberMeEnabled() ? sessionStorage : localStorage).getItem(TOKEN_KEY));
+  } catch {
+    return false;
+  }
 };
 
 // Fetch wrapper avec gestion d'erreurs
@@ -111,6 +184,55 @@ export const fetchState = (): Promise<ApiState> =>
 
 // v11.0.10: Exposer l'ID de session pour affichage (masqué partiellement)
 export const getSessionId = (): string => dashboardSessionId.slice(0, 8);
+
+// ============================================================
+// SEC D-01: Token SSE éphémère
+// ============================================================
+interface SSETokenResponse {
+  sse_token: string;
+  expires_in: number;
+  valid_until: number;
+}
+
+let cachedSSEToken: { token: string; expiresAt: number } | null = null;
+
+/**
+ * SEC D-01: Obtient un token SSE éphémère pour la connexion EventSource.
+ * Le token est valide 5 minutes et évite d'exposer le vrai token dans l'URL.
+ * Met en cache le token et le renouvelle 30s avant expiration.
+ */
+export const getSSEToken = async (): Promise<string | null> => {
+  // Vérifier le cache (avec marge de 30s)
+  const now = Date.now() / 1000;
+  if (cachedSSEToken && cachedSSEToken.expiresAt > now + 30) {
+    return cachedSSEToken.token;
+  }
+
+  try {
+    const response = await apiFetch<SSETokenResponse>('/sse/token', {
+      method: 'POST',
+    });
+
+    cachedSSEToken = {
+      token: response.sse_token,
+      expiresAt: response.valid_until,
+    };
+
+    console.log('[SSE] Token éphémère obtenu, valide', response.expires_in, 's');
+    return response.sse_token;
+  } catch (err) {
+    console.error('[SSE] Erreur obtention token éphémère:', err);
+    cachedSSEToken = null;
+    return null;
+  }
+};
+
+/**
+ * Invalide le token SSE en cache (à appeler lors de la déconnexion).
+ */
+export const clearSSEToken = (): void => {
+  cachedSSEToken = null;
+};
 
 // Stats système (stockage NAS)
 export const fetchSystemStats = (): Promise<SystemStats> =>

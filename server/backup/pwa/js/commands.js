@@ -331,6 +331,7 @@ async function syncStatusToServer(status, includeMetrics = false, retryCount = 0
  * v11.5.3: SECURITY-01 - Heartbeat vérifie device bloqué
  * Envoie un heartbeat au serveur pour signaler la présence de l'agent web.
  * Si le serveur répond que le device est bloqué, arrête immédiatement l'upload.
+ * SEC CRIT-06: Device fingerprint dans le body (pas le header) pour sécurité
  */
 async function sendPwaHeartbeat() {
     const { config, PWA_SESSION_ID, deviceInfo, uploadState } = OGMIT;
@@ -346,9 +347,15 @@ async function sendPwaHeartbeat() {
             'X-PWA-Session': PWA_SESSION_ID
         };
 
-        // v11.5.3: Ajouter le fingerprint si disponible
+        // SEC CRIT-06: Device fingerprint dans le body (plus sécurisé que header)
+        const body = {
+            session_id: PWA_SESSION_ID
+        };
         if (deviceInfo && deviceInfo.device_id) {
-            headers['X-Device-Fingerprint'] = deviceInfo.device_id;
+            body.device_fingerprint = deviceInfo.device_id;
+        }
+        if (deviceInfo && deviceInfo.local_ip) {
+            body.local_ip = deviceInfo.local_ip;
         }
 
         // v11.5.3: Toujours utiliser URL relative pour éviter CORS
@@ -357,7 +364,8 @@ async function sendPwaHeartbeat() {
 
         const response = await fetch(heartbeatUrl, {
             method: 'POST',
-            headers: headers
+            headers: headers,
+            body: JSON.stringify(body)
         });
 
         if (!response.ok) {

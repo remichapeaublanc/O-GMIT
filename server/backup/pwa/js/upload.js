@@ -54,11 +54,12 @@ async function processSelectedFiles(files) {
     const clearBtn = document.getElementById('clearListBtn');
 
     if (fileList) {
+        // SEC CRIT-04: Échapper les noms de fichiers pour éviter XSS
         fileList.innerHTML = validFiles.map(f => {
             const fileName = f.webkitRelativePath || f.name;
             const size = formatBytes(f.size);
             return `<div class="file-item">
-                <span class="file-name">${fileName}</span>
+                <span class="file-name">${escapeHtml(fileName)}</span>
                 <span class="file-size">${size}</span>
             </div>`;
         }).join('');

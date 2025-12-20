@@ -5,22 +5,98 @@ Endpoints Server-Sent Events pour communication temps réel.
 Endpoints:
 - GET /api/stream : Stream SSE principal (tous les événements)
 - GET /api/stream/stats : Statistiques des connexions SSE
+- POST /api/sse/token : Génère un token SSE éphémère (SEC D-01)
 """
 
 import asyncio
 import logging
 import uuid
-from typing import Optional, Set
+import time
+from typing import Optional, Set, Dict
 
-from fastapi import APIRouter, Request, Query, Header, HTTPException
+from fastapi import APIRouter, Request, Query, Header, HTTPException, Depends
 from fastapi.responses import StreamingResponse
 
-from auth import get_token_info
+from auth import get_token_info, verify_token
 from sse_manager import get_sse_manager, EventType
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["SSE"])
+
+
+# ============================================================
+# SEC D-01: Tokens SSE éphémères
+# ============================================================
+# Structure: {sse_token: {"real_token": xxx, "expires_at": timestamp, "token_info": {...}}}
+_sse_tokens: Dict[str, Dict] = {}
+SSE_TOKEN_VALIDITY_SECONDS = 300  # 5 minutes
+
+
+def _cleanup_expired_sse_tokens():
+    """Nettoie les tokens SSE expirés."""
+    now = time.time()
+    expired = [k for k, v in _sse_tokens.items() if v["expires_at"] < now]
+    for k in expired:
+        del _sse_tokens[k]
+    if expired:
+        logger.debug(f"[SSE] Nettoyé {len(expired)} token(s) SSE expiré(s)")
+
+
+def _get_token_info_from_sse_token(sse_token: str) -> Optional[Dict]:
+    """
+    Vérifie un token SSE éphémère et retourne les infos du vrai token.
+    Retourne None si token invalide ou expiré.
+    """
+    _cleanup_expired_sse_tokens()
+
+    if sse_token not in _sse_tokens:
+        return None
+
+    token_data = _sse_tokens[sse_token]
+    if token_data["expires_at"] < time.time():
+        del _sse_tokens[sse_token]
+        return None
+
+    return token_data["token_info"]
+
+
+@router.post("/sse/token")
+async def create_sse_token(
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    SEC D-01: Génère un token SSE éphémère.
+
+    Ce token temporaire (valide 5 minutes) peut être utilisé pour la connexion SSE
+    à la place du vrai token, évitant ainsi d'exposer le token principal dans l'URL.
+
+    Usage:
+    1. Appeler POST /api/sse/token avec le vrai token dans X-API-Token
+    2. Utiliser le sse_token retourné dans GET /api/stream?sse_token=xxx
+
+    Returns:
+        {
+            "sse_token": "xxx",
+            "expires_in": 300,
+            "valid_until": 1234567890
+        }
+    """
+    sse_token = f"sse_{uuid.uuid4().hex}"
+    expires_at = time.time() + SSE_TOKEN_VALIDITY_SECONDS
+
+    _sse_tokens[sse_token] = {
+        "token_info": token_info,
+        "expires_at": expires_at
+    }
+
+    logger.info(f"[SSE] Token éphémère généré pour {token_info.get('name')} (valide {SSE_TOKEN_VALIDITY_SECONDS}s)")
+
+    return {
+        "sse_token": sse_token,
+        "expires_in": SSE_TOKEN_VALIDITY_SECONDS,
+        "valid_until": int(expires_at)
+    }
 
 
 @router.get("/stream")
@@ -29,7 +105,8 @@ async def sse_stream(
     client_type: str = Query(default="dashboard", description="Type de client: dashboard, agent, pwa"),
     agent_id: Optional[str] = Query(default=None, description="ID de l'agent (requis si client_type=agent)"),
     filters: Optional[str] = Query(default=None, description="Types d'événements à recevoir (comma-separated)"),
-    token: Optional[str] = Query(default=None, description="Token d'authentification (pour EventSource)"),
+    token: Optional[str] = Query(default=None, description="Token d'authentification (legacy, éviter en prod)"),
+    sse_token: Optional[str] = Query(default=None, description="Token SSE éphémère (préféré - SEC D-01)"),
     x_api_token: str = Header(None, alias="X-API-Token"),
     x_dashboard_session: Optional[str] = Header(None, alias="X-Dashboard-Session"),
     x_pwa_session: Optional[str] = Header(None, alias="X-PWA-Session"),
@@ -40,15 +117,17 @@ async def sse_stream(
     Ce endpoint maintient une connexion persistante et envoie les événements
     au fur et à mesure qu'ils se produisent.
 
-    Authentification (l'un des deux):
-    - Header X-API-Token: Token d'authentification
-    - Query param token: Token d'auth (pour EventSource qui ne supporte pas les headers)
+    Authentification (par ordre de priorité - SEC D-01):
+    1. Query param sse_token: Token SSE éphémère (RECOMMANDÉ - obtenu via POST /api/sse/token)
+    2. Header X-API-Token: Token d'authentification réel
+    3. Query param token: Token d'auth (LEGACY - éviter, token visible dans URL/logs)
 
     Query params:
     - client_type: "dashboard", "agent", ou "pwa"
     - agent_id: ID de l'agent (obligatoire si client_type=agent)
     - filters: Types d'événements à recevoir (ex: "job_updated,command")
-    - token: Token d'auth (alternative au header pour EventSource)
+    - sse_token: Token SSE éphémère (préféré)
+    - token: Token d'auth legacy (éviter)
 
     Événements:
     - job_created: Nouveau job créé
@@ -61,9 +140,25 @@ async def sse_stream(
     - state_sync: Synchronisation complète de l'état
     - ping: Keep-alive (toutes les 30s)
     """
-    # Authentification - accepter header OU query param
-    auth_token = x_api_token or token
-    token_info = get_token_info(auth_token)
+    # SEC D-01: Authentification par ordre de priorité
+    token_info = None
+
+    # 1. Token SSE éphémère (préféré)
+    if sse_token:
+        token_info = _get_token_info_from_sse_token(sse_token)
+        if token_info:
+            logger.debug(f"[SSE] Auth via token éphémère pour {token_info.get('name')}")
+
+    # 2. Header X-API-Token
+    if not token_info and x_api_token:
+        token_info = get_token_info(x_api_token)
+
+    # 3. Query param token (legacy - log un warning)
+    if not token_info and token:
+        token_info = get_token_info(token)
+        if token_info:
+            logger.warning(f"[SSE] Auth via token URL (legacy) pour {token_info.get('name')} - préférer sse_token")
+
     if not token_info:
         raise HTTPException(status_code=401, detail="Token invalide")
 

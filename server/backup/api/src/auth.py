@@ -1,6 +1,7 @@
 """
 Module d'authentification API par tokens
 O-GMIT v10.3 - Multi-level Access (guest/team/admin)
+SEC-04: Support tokens hashés bcrypt
 """
 import os
 import yaml
@@ -8,13 +9,22 @@ import logging
 from typing import Optional, Dict, List
 from fastapi import Header, HTTPException, status
 
+# SEC-04: Import bcrypt pour tokens hashés
+try:
+    import bcrypt
+    BCRYPT_AVAILABLE = True
+except ImportError:
+    BCRYPT_AVAILABLE = False
+    logging.warning("⚠️ bcrypt non installé - seuls les tokens en clair seront supportés")
+
 logger = logging.getLogger(__name__)
 
 # Chemin du fichier tokens (monté dans le conteneur Docker à /app/tokens.yaml)
 TOKENS_FILE = os.path.join(os.path.dirname(__file__), "tokens.yaml")
 
 # Cache en mémoire (rechargé au démarrage)
-_tokens_cache: Dict[str, Dict] = {}
+_tokens_cache: Dict[str, Dict] = {}  # Token clair -> metadata (legacy)
+_hashed_tokens_cache: List[Dict] = []  # Liste des tokens hashés (SEC-04)
 _roles_cache: Dict[str, Dict] = {}
 _settings_cache: Dict[str, any] = {}
 
@@ -46,8 +56,12 @@ def load_tokens() -> Dict[str, Dict]:
     """
     Charge les tokens, rôles et settings depuis tokens.yaml
     Retourne un dictionnaire {token: metadata}
+
+    SEC-04: Supporte deux formats de tokens:
+    - Legacy: { token: "beta_xxx_..." } -> comparaison directe
+    - Hashé: { token_hash: "$2b$..." } -> comparaison bcrypt
     """
-    global _tokens_cache, _roles_cache, _settings_cache
+    global _tokens_cache, _hashed_tokens_cache, _roles_cache, _settings_cache
 
     try:
         if not os.path.exists(TOKENS_FILE):
@@ -77,11 +91,11 @@ def load_tokens() -> Dict[str, Dict]:
             return {}
 
         tokens_dict = {}
-        for token_entry in data['tokens']:
-            token_value = token_entry.get('token')
-            if not token_value:
-                continue
+        hashed_tokens = []
+        count_plain = 0
+        count_hashed = 0
 
+        for token_entry in data['tokens']:
             is_active = token_entry.get('active', True)
             is_guest = token_entry.get('role') == 'guest'
 
@@ -90,17 +104,48 @@ def load_tokens() -> Dict[str, Dict]:
                 logger.debug(f"   - {token_entry.get('name')} (guest) - DÉSACTIVÉ (guest_enabled=false)")
                 continue
 
-            if is_active:
+            if not is_active:
+                continue
+
+            # SEC-04: Détecter le format du token
+            token_value = token_entry.get('token')
+            token_hash = token_entry.get('token_hash')
+
+            if token_hash:
+                # Format hashé (SEC-04)
+                if not BCRYPT_AVAILABLE:
+                    logger.warning(f"⚠️ Token hashé ignoré (bcrypt non installé): {token_entry.get('name')}")
+                    continue
+                hashed_tokens.append({
+                    'hash': token_hash.encode('utf-8'),
+                    'metadata': token_entry
+                })
+                count_hashed += 1
+            elif token_value:
+                # Format legacy (token en clair)
                 tokens_dict[token_value] = token_entry
+                count_plain += 1
 
         _tokens_cache = tokens_dict
-        logger.info(f"✅ {len(tokens_dict)} token(s) actif(s) chargé(s)")
+        _hashed_tokens_cache = hashed_tokens
+
+        total = count_plain + count_hashed
+        logger.info(f"✅ {total} token(s) actif(s) chargé(s) ({count_plain} clair, {count_hashed} hashé)")
+
+        if count_plain > 0 and count_hashed == 0:
+            logger.warning("⚠️ SEC-04: Tous les tokens sont en clair. Migrez vers token_hash pour plus de sécurité.")
 
         # Log des tokens chargés (sans afficher les tokens complets pour sécurité)
         for token, meta in tokens_dict.items():
             role = meta.get('role', 'unknown')
             name = meta.get('name', 'Unknown')
-            logger.info(f"   - {name} ({role})")
+            logger.info(f"   - {name} ({role}) [clair]")
+
+        for entry in hashed_tokens:
+            meta = entry['metadata']
+            role = meta.get('role', 'unknown')
+            name = meta.get('name', 'Unknown')
+            logger.info(f"   - {name} ({role}) [hashé]")
 
         return tokens_dict
 
@@ -150,8 +195,28 @@ def get_token_info(token: str) -> Optional[Dict]:
     """
     Récupère les métadonnées d'un token
     Retourne None si token invalide
+
+    SEC-04: Vérifie d'abord les tokens en clair (legacy), puis les tokens hashés.
     """
-    return _tokens_cache.get(token)
+    if not token:
+        return None
+
+    # 1. Vérifier dans le cache des tokens en clair (O(1))
+    if token in _tokens_cache:
+        return _tokens_cache[token]
+
+    # 2. SEC-04: Vérifier dans les tokens hashés (O(n) avec bcrypt)
+    if BCRYPT_AVAILABLE and _hashed_tokens_cache:
+        token_bytes = token.encode('utf-8')
+        for entry in _hashed_tokens_cache:
+            try:
+                if bcrypt.checkpw(token_bytes, entry['hash']):
+                    return entry['metadata']
+            except Exception as e:
+                logger.debug(f"Erreur bcrypt.checkpw: {e}")
+                continue
+
+    return None
 
 
 def verify_token(x_api_token: Optional[str] = Header(None, alias="X-API-Token")) -> Dict:
@@ -173,7 +238,7 @@ def verify_token(x_api_token: Optional[str] = Header(None, alias="X-API-Token"))
     # SEC-04: Refuser de fonctionner sans tokens configures (securite)
     # En production, tokens.yaml doit TOUJOURS contenir au moins un token valide.
     # Le mode "sans auth" etait dangereux car donnait acces admin a tous.
-    if not _tokens_cache:
+    if not _tokens_cache and not _hashed_tokens_cache:
         logger.error("❌ SECURITE: Aucun token configure dans tokens.yaml!")
         logger.error("❌ L'API refuse de fonctionner sans authentification.")
         raise HTTPException(
@@ -221,7 +286,7 @@ def verify_token_optional(x_api_token: Optional[str] = Header(None, alias="X-API
 
     Retourne None si pas de token ou token invalide
     """
-    if not x_api_token or not _tokens_cache:
+    if not x_api_token or (not _tokens_cache and not _hashed_tokens_cache):
         return None
 
     token_info = get_token_info(x_api_token)
@@ -274,6 +339,46 @@ def check_permission(token_info: Dict, permission: str) -> bool:
     return permissions.get(permission, False)
 
 
+# ============================================================
+# SEC-04: Fonctions utilitaires pour la migration bcrypt
+# ============================================================
+
+def hash_token(token: str) -> str:
+    """
+    SEC-04: Génère un hash bcrypt pour un token.
+    Utilisé pour migrer les tokens en clair vers le format hashé.
+
+    Usage (en Python):
+        from auth import hash_token
+        print(hash_token("beta_admin_xxx..."))
+        # -> "$2b$12$..."
+    """
+    if not BCRYPT_AVAILABLE:
+        raise RuntimeError("bcrypt n'est pas installé. Installez-le avec: pip install bcrypt")
+
+    salt = bcrypt.gensalt(rounds=12)  # 12 rounds = bon compromis sécurité/performance
+    hashed = bcrypt.hashpw(token.encode('utf-8'), salt)
+    return hashed.decode('utf-8')
+
+
+def generate_new_token(prefix: str = "beta") -> str:
+    """
+    SEC-04: Génère un nouveau token aléatoire sécurisé.
+
+    Format: {prefix}_{random_16chars}_{random_8chars}
+    Exemple: beta_a7f3b2c1d9e8f4g5_h6i7j8k9
+
+    Usage:
+        new_token = generate_new_token("beta")
+        new_hash = hash_token(new_token)
+        # Stocker new_hash dans tokens.yaml, donner new_token à l'utilisateur
+    """
+    import secrets
+    part1 = secrets.token_hex(8)  # 16 chars
+    part2 = secrets.token_hex(4)  # 8 chars
+    return f"{prefix}_{part1}_{part2}"
+
+
 # Charger les tokens au démarrage du module
-logger.info("🔐 Initialisation du système d'authentification v10.3...")
+logger.info("🔐 Initialisation du système d'authentification v10.3 (SEC-04: bcrypt)...")
 load_tokens()

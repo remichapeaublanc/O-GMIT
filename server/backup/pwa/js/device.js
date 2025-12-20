@@ -46,6 +46,10 @@ function getOrCreateSessionId() {
     return sessionId;
 }
 
+/**
+ * SEC CRIT-03: Génération de fingerprint robuste
+ * Combine plusieurs sources pour créer une empreinte unique et stable.
+ */
 async function generateDeviceFingerprint() {
     // Vérifier si on a déjà un fingerprint en cache
     const cached = localStorage.getItem('ogmit_device_fingerprint');
@@ -53,27 +57,53 @@ async function generateDeviceFingerprint() {
         return cached;
     }
 
+    // SEC CRIT-03: Collecter les composants de fingerprint
     const components = [
+        // Navigateur
         navigator.userAgent,
         navigator.language,
         (navigator.languages || []).join(','),
+        navigator.platform,
+        navigator.vendor || '',
+
+        // Écran
         screen.width + 'x' + screen.height + 'x' + screen.colorDepth,
+        screen.availWidth + 'x' + screen.availHeight,
+        window.devicePixelRatio || 1,
+
+        // Système
         Intl.DateTimeFormat().resolvedOptions().timeZone,
+        new Date().getTimezoneOffset(),
         navigator.hardwareConcurrency || 0,
         navigator.maxTouchPoints || 0,
         navigator.deviceMemory || 'unknown',
-        getWebGLInfo()
+
+        // WebGL (rendu GPU)
+        getWebGLInfo(),
+
+        // Canvas fingerprint (unique par navigateur/GPU)
+        getCanvasFingerprint(),
+
+        // Audio fingerprint (unique par stack audio)
+        await getAudioFingerprint(),
+
+        // Fonctionnalités supportées
+        getFeatureFingerprint()
     ];
 
-    // Hash simple des composants
-    const fingerprint = 'fp_' + hashString(components.join('|'));
+    // Hash robuste des composants
+    const fingerprint = 'fp_' + hashStringRobust(components.join('|'));
 
     // Sauvegarder pour consistance
     localStorage.setItem('ogmit_device_fingerprint', fingerprint);
 
+    console.log('[SEC] Fingerprint généré avec', components.length, 'composants');
     return fingerprint;
 }
 
+/**
+ * SEC CRIT-03: WebGL fingerprint (GPU info)
+ */
 function getWebGLInfo() {
     try {
         const canvas = document.createElement('canvas');
@@ -81,24 +111,140 @@ function getWebGLInfo() {
         if (!gl) return 'no-webgl';
 
         const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
-        if (!debugInfo) return 'webgl-no-debug';
+        const vendor = debugInfo ? gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
+        const renderer = debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
 
-        const vendor = gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL);
-        const renderer = gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL);
-        return vendor + '|' + renderer;
+        // Ajouter les extensions supportées
+        const extensions = gl.getSupportedExtensions() || [];
+        const extHash = extensions.length + ':' + extensions.slice(0, 5).join(',');
+
+        return vendor + '|' + renderer + '|' + extHash;
     } catch (e) {
         return 'webgl-error';
     }
 }
 
-function hashString(str) {
-    // Hash simple (djb2)
-    let hash = 5381;
-    for (let i = 0; i < str.length; i++) {
-        hash = ((hash << 5) + hash) + str.charCodeAt(i);
-        hash = hash & hash;
+/**
+ * SEC CRIT-03: Canvas fingerprint
+ * Le rendu canvas est unique par navigateur/GPU.
+ */
+function getCanvasFingerprint() {
+    try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 200;
+        canvas.height = 50;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return 'no-canvas';
+
+        // Texte avec différentes polices et effets
+        ctx.textBaseline = 'top';
+        ctx.font = '14px Arial';
+        ctx.fillStyle = '#f60';
+        ctx.fillRect(10, 1, 62, 20);
+
+        ctx.fillStyle = '#069';
+        ctx.font = '11px Times New Roman';
+        ctx.fillText('O-GMIT PWA', 2, 15);
+
+        ctx.fillStyle = 'rgba(102, 204, 0, 0.7)';
+        ctx.font = '18px Arial';
+        ctx.fillText('🔒', 4, 30);
+
+        // Courbe pour tester le rendu
+        ctx.beginPath();
+        ctx.arc(50, 25, 10, 0, Math.PI * 2);
+        ctx.stroke();
+
+        return hashStringRobust(canvas.toDataURL());
+    } catch (e) {
+        return 'canvas-error';
     }
-    return Math.abs(hash).toString(36).substr(0, 10);
+}
+
+/**
+ * SEC CRIT-03: Audio fingerprint
+ * L'AudioContext génère une empreinte unique par stack audio.
+ */
+async function getAudioFingerprint() {
+    try {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return 'no-audio';
+
+        const context = new AudioContext();
+        const oscillator = context.createOscillator();
+        const analyser = context.createAnalyser();
+        const gain = context.createGain();
+        const compressor = context.createDynamicsCompressor();
+
+        // Configuration
+        oscillator.type = 'triangle';
+        oscillator.frequency.value = 1000;
+        gain.gain.value = 0;  // Muet
+        analyser.fftSize = 2048;
+
+        // Chaîne audio
+        oscillator.connect(compressor);
+        compressor.connect(analyser);
+        analyser.connect(gain);
+        gain.connect(context.destination);
+
+        oscillator.start(0);
+
+        // Attendre un peu pour que l'audio soit traité
+        await new Promise(r => setTimeout(r, 50));
+
+        const dataArray = new Float32Array(analyser.frequencyBinCount);
+        analyser.getFloatFrequencyData(dataArray);
+
+        oscillator.stop();
+        context.close();
+
+        // Utiliser quelques valeurs du spectre
+        const sample = Array.from(dataArray.slice(10, 30)).map(v => v.toFixed(2)).join(',');
+        return 'audio:' + hashStringRobust(sample);
+    } catch (e) {
+        return 'audio-error';
+    }
+}
+
+/**
+ * SEC CRIT-03: Fonctionnalités du navigateur
+ */
+function getFeatureFingerprint() {
+    const features = [
+        'localStorage' in window,
+        'sessionStorage' in window,
+        'indexedDB' in window,
+        'WebSocket' in window,
+        'Worker' in window,
+        'ServiceWorker' in navigator,
+        'Notification' in window,
+        'geolocation' in navigator,
+        'cookieEnabled' in navigator && navigator.cookieEnabled,
+        'doNotTrack' in navigator,
+        'plugins' in navigator ? navigator.plugins.length : 0,
+        'mimeTypes' in navigator ? navigator.mimeTypes.length : 0
+    ];
+    return features.map(f => f ? '1' : '0').join('');
+}
+
+/**
+ * SEC CRIT-03: Hash robuste (FNV-1a 32-bit)
+ * Plus uniforme que djb2.
+ */
+function hashStringRobust(str) {
+    let hash = 2166136261;  // FNV offset basis
+    for (let i = 0; i < str.length; i++) {
+        hash ^= str.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);  // FNV prime
+    }
+    // Convertir en base36 pour compacité
+    return (hash >>> 0).toString(36).padStart(7, '0');
+}
+
+// Legacy: garder l'ancien hashString pour compatibilité
+function hashString(str) {
+    return hashStringRobust(str).substr(0, 10);
 }
 
 // ============================================================

@@ -8,9 +8,11 @@
  * - Latence ~50ms au lieu de 2000ms
  * - Moins de requêtes HTTP (économie de bande passante)
  * - Mises à jour instantanées des progressions et statuts
+ *
+ * SEC D-01: Utilise un token SSE éphémère au lieu du vrai token dans l'URL
  */
 import { useEffect, useRef, useCallback, useState } from 'react';
-import { getApiToken } from '../services/api';
+import { getApiToken, getSSEToken } from '../services/api';
 
 // Types d'événements SSE
 export type SSEEventType =
@@ -101,7 +103,7 @@ export function useSSE(options: UseSSEOptions = {}) {
     };
   });
 
-  const connect = useCallback(() => {
+  const connect = useCallback(async () => {
     if (!mountedRef.current || !enabled) return;
 
     const token = getApiToken();
@@ -115,11 +117,24 @@ export function useSSE(options: UseSSEOptions = {}) {
       eventSourceRef.current.close();
     }
 
-    // Construire l'URL avec le token comme query param (SSE ne supporte pas les headers)
-    // Note: En production, utiliser un cookie ou autre mécanisme sécurisé
-    const url = `/api/stream?client_type=dashboard&token=${encodeURIComponent(token)}`;
+    // SEC D-01: Obtenir un token SSE éphémère (évite d'exposer le vrai token dans l'URL)
+    let sseToken: string | null = null;
+    try {
+      sseToken = await getSSEToken();
+    } catch (err) {
+      console.warn('[SSE] Erreur obtention token éphémère, fallback sur token réel');
+    }
 
-    console.log('[SSE] Connexion à', url.replace(token, '***'));
+    // Construire l'URL avec le token SSE éphémère (préféré) ou le token réel (fallback)
+    let url: string;
+    if (sseToken) {
+      url = `/api/stream?client_type=dashboard&sse_token=${encodeURIComponent(sseToken)}`;
+      console.log('[SSE] Connexion avec token éphémère');
+    } else {
+      // Fallback: utiliser le vrai token (legacy, moins sécurisé)
+      url = `/api/stream?client_type=dashboard&token=${encodeURIComponent(token)}`;
+      console.warn('[SSE] Connexion avec token réel (legacy)');
+    }
 
     const eventSource = new EventSource(url);
     eventSourceRef.current = eventSource;

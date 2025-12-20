@@ -206,8 +206,9 @@ function showCorruptedSection(errorMessage, corruptedFiles = null) {
     // Afficher les détails si disponibles
     const detailsEl = document.getElementById('corruptedDetails');
     if (corruptedFiles && corruptedFiles.length > 0) {
+        // SEC CRIT-04: Échapper les chemins/erreurs pour éviter XSS via noms de fichiers malicieux
         detailsEl.innerHTML = corruptedFiles.map(f =>
-            `❌ ${f.path || f} (${f.error || 'erreur'})`
+            `❌ ${escapeHtml(f.path || String(f))} (${escapeHtml(f.error || 'erreur')})`
         ).join('<br>');
         detailsEl.style.display = 'block';
 

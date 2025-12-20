@@ -584,12 +584,27 @@ def receive_chunk(
         if computed_hash != chunk_hash:
             raise ValueError(f"Hash chunk invalide: attendu {chunk_hash}, reçu {computed_hash}")
 
-    # Sanitizer le chemin du fichier (sécurité contre path traversal)
-    # SEC-01: Protection renforcée contre les attaques path traversal (../../)
-    safe_file_path = os.path.normpath(file_path).lstrip("/")
-    # Vérifier qu'après normalisation, le chemin ne remonte pas
-    if safe_file_path.startswith("..") or "/../" in safe_file_path:
-        raise ValueError(f"Path traversal détecté dans file_path: {file_path}")
+    # =========================================================================
+    # SEC-01: Protection renforcée contre les attaques path traversal
+    # =========================================================================
+    # Étape 1: Décoder les URL encodées (%2e%2e → ..)
+    import urllib.parse
+    decoded_path = urllib.parse.unquote(file_path)
+
+    # Étape 2: Normaliser le chemin
+    safe_file_path = os.path.normpath(decoded_path).lstrip("/")
+
+    # Étape 3: Vérifier chaque composant du chemin pour ".."
+    path_components = safe_file_path.split(os.sep)
+    if ".." in path_components or safe_file_path.startswith(".."):
+        logger.warning(f"🚨 SEC-01: Path traversal détecté: {file_path}")
+        raise ValueError(f"Path traversal détecté dans file_path")
+
+    # Étape 4: Vérifier caractères dangereux
+    dangerous_chars = ['\x00', '\n', '\r']  # Null byte, newlines
+    if any(c in decoded_path for c in dangerous_chars):
+        logger.warning(f"🚨 SEC-01: Caractères dangereux dans path: {repr(file_path)}")
+        raise ValueError("Caractères invalides dans le chemin du fichier")
 
     # =========================================================================
     # ÉCRITURE DIRECTE dans le fichier final (optimisation v10.8)
@@ -600,6 +615,14 @@ def receive_chunk(
 
     assembled_dir = os.path.join(upload_dir, "assembled")
     target_file = os.path.join(assembled_dir, safe_file_path)
+
+    # SEC-01 Étape 5: Vérifier que le chemin résolu reste dans assembled_dir
+    resolved_target = os.path.abspath(target_file)
+    resolved_base = os.path.abspath(assembled_dir)
+    if not resolved_target.startswith(resolved_base + os.sep) and resolved_target != resolved_base:
+        logger.warning(f"🚨 SEC-01: Path escape detected: {file_path} -> {resolved_target}")
+        raise ValueError("Le chemin du fichier tente de sortir du dossier autorisé")
+
     os.makedirs(os.path.dirname(target_file), exist_ok=True)
 
     # DATA-01: Calculer la position d'ecriture de maniere robuste

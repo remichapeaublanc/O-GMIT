@@ -1,6 +1,7 @@
 // Formulaire de connexion - v11.1.3: ajout message session expirée et navigation privée
+// SEC D-02/CRIT-01: ajout option "Se souvenir de moi"
 import { useState } from 'react';
-import { verifyToken, setApiToken } from '../services/api';
+import { verifyToken, setApiToken, isRememberMeEnabled } from '../services/api';
 import { Lock, Loader2, AlertTriangle } from 'lucide-react';
 
 interface LoginFormProps {
@@ -13,6 +14,8 @@ export function LoginForm({ onLogin, sessionExpiredMessage }: LoginFormProps) {
   const [token, setToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // SEC D-02/CRIT-01: État pour "Se souvenir de moi" (initialisé selon préférence existante)
+  const [rememberMe, setRememberMe] = useState(isRememberMeEnabled());
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,7 +30,8 @@ export function LoginForm({ onLogin, sessionExpiredMessage }: LoginFormProps) {
     try {
       const result = await verifyToken(token.trim());
       if (result.valid) {
-        setApiToken(token.trim());
+        // SEC D-02/CRIT-01: Passer la préférence "Se souvenir"
+        setApiToken(token.trim(), rememberMe);
         onLogin(result.name, result.role);
       } else {
         setError('Token invalide');
@@ -87,6 +91,18 @@ export function LoginForm({ onLogin, sessionExpiredMessage }: LoginFormProps) {
               {error}
             </div>
           )}
+
+          {/* SEC D-02/CRIT-01: Option "Se souvenir de moi" */}
+          <label className="flex items-center gap-2 mb-4 cursor-pointer text-sm text-ogmit-text-muted hover:text-ogmit-text transition-colors">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
+              className="w-4 h-4 rounded border-ogmit-border bg-ogmit-bg text-ogmit-accent
+                       focus:ring-ogmit-accent focus:ring-offset-0"
+            />
+            Se souvenir de moi sur cet appareil
+          </label>
 
           <button
             type="submit"
