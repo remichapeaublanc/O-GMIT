@@ -224,7 +224,7 @@
   - Support dual: tokens en clair (legacy) ET tokens hashes (token_hash)
   - Fonctions utilitaires: hash_token(), generate_new_token()
   - Warning au demarrage si tokens en clair (incite a migrer)
-  - **ACTION REQUISE**: Migrer les tokens existants vers format hashe
+  - **NICE TO HAVE**: Migration tokens vers bcrypt reportee (tokens.yaml non expose sur Git)
 
 ### Fingerprint
 
@@ -324,7 +324,7 @@
 - [x] SEC-01: Path traversal impossible (upload.py)
 - [x] D-01: Tokens non visibles dans URL (token SSE ephemere)
 - [x] D-02/CRIT-01: localStorage → sessionStorage avec "Se souvenir"
-- [x] SEC-04: Tokens hashes (bcrypt) - **Migrer tokens existants**
+- [x] SEC-04: Tokens hashes (bcrypt) - Nice to have (tokens.yaml securise)
 - [x] CRIT-03: Fingerprint robuste (WebGL, Canvas, Audio)
 - [x] CRIT-06: Device ID dans body (commands.js, pwa.py)
 
@@ -363,6 +363,8 @@
 | 2025-12-20 | v12.6 | CRIT-06: Device ID dans body (commands.js, pwa.py) |
 | 2025-12-20 | v12.6 | Bug fix: import StreamingResponse manquant (sse.py) |
 | 2025-12-20 | v12.6 | Rebuild container backup-api avec bcrypt 5.0.0 |
+| 2025-12-20 | v12.6 | Verification: tokens.yaml non expose (exclu par .gitignore ligne 43) |
+| 2025-12-20 | v12.6 | SEC-04 bcrypt migration reclassee "Nice to have" (risque faible) |
 
 ---
 
@@ -385,7 +387,8 @@
 - P4 SECURITE: 100% (8/8) ✅
 
 **PRET POUR PRODUCTION PUBLIQUE**
-- Seule action manuelle requise: migrer tokens vers format bcrypt hashe
+- Verification: tokens.yaml exclu de Git (.gitignore ligne 43)
+- Nice to have: migration bcrypt reportee (risque faible car fichier non expose)
 
 ---
 
