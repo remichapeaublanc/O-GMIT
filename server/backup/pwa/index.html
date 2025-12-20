@@ -8,10 +8,10 @@
     <meta name="theme-color" content="#1a1a2e">
 
     <!-- SEC CRIT-05: Content Security Policy -->
-    <!-- Note: 'unsafe-inline' requis pour onclick= inline, à migrer vers addEventListener dans v13 -->
+    <!-- v12.8.0: Migration onclick vers addEventListener - unsafe-inline retiré de script-src -->
     <meta http-equiv="Content-Security-Policy"
           content="default-src 'self';
-                   script-src 'self' 'unsafe-inline';
+                   script-src 'self';
                    style-src 'self' 'unsafe-inline';
                    img-src 'self' data: blob:;
                    connect-src 'self' http://192.168.1.200:* ws://192.168.1.200:* wss://192.168.1.200:*;
@@ -61,7 +61,7 @@
                     <label for="apiToken">🔑 Token API</label>
                     <div style="display: flex; gap: 8px;">
                         <input type="password" id="apiToken" placeholder="beta_xxx_xxxxxxxxxxxx" style="flex: 1;">
-                        <button type="button" class="btn btn-secondary btn-small" onclick="clearSavedToken()" title="Oublier le token sauvegardé">
+                        <button type="button" id="btnClearToken" class="btn btn-secondary btn-small" title="Oublier le token sauvegardé">
                             🚪
                         </button>
                     </div>
@@ -78,14 +78,14 @@
                 <div class="form-row">
                     <div class="form-group select-with-custom">
                         <label for="cadreur">👤 Cadreur</label>
-                        <select id="cadreur" onchange="handleCadreurChange()">
+                        <select id="cadreur">
                             <option value="">-- Chargement... --</option>
                         </select>
                         <input type="text" id="cadreurCustom" class="custom-input" placeholder="Nom du cadreur (MAJUSCULES)">
                     </div>
                     <div class="form-group select-with-custom">
                         <label for="camera">📷 Caméra</label>
-                        <select id="camera" onchange="handleCameraChange()">
+                        <select id="camera">
                             <option value="">-- Chargement... --</option>
                         </select>
                         <input type="text" id="cameraCustom" class="custom-input" placeholder="Nom de la caméra (MAJUSCULES)">
@@ -94,17 +94,17 @@
 
                 <div class="form-group">
                     <label for="shootDate">📅 Date de tournage</label>
-                    <input type="date" id="shootDate" onchange="validateDate()">
+                    <input type="date" id="shootDate">
                     <div id="dateHint" class="date-hint"></div>
                 </div>
 
                 <!-- Choix du mode d'import -->
                 <div class="import-mode-choice">
-                    <button class="btn btn-mode" onclick="validateConfig('folder')">
+                    <button id="btnModeFolder" class="btn btn-mode">
                         <span class="mode-icon">📁</span>
                         <span class="mode-title">Carte complète</span>
                     </button>
-                    <button class="btn btn-mode" onclick="validateConfig('files')">
+                    <button id="btnModeFiles" class="btn btn-mode">
                         <span class="mode-icon">📄</span>
                         <span class="mode-title">Fichiers</span>
                     </button>
@@ -123,7 +123,7 @@
 
                 <div class="summary" id="configSummary"></div>
 
-                <div class="drop-zone" id="dropZone" onclick="triggerFileInput()">
+                <div class="drop-zone" id="dropZone">
                     <div class="drop-zone-icon" id="dropZoneIcon">📁</div>
                     <div class="drop-zone-text" id="dropZoneText">Glissez votre dossier ici</div>
                     <div class="drop-zone-hint" id="dropZoneHint">ou cliquez pour selectionner</div>
@@ -138,13 +138,13 @@
                 <div id="fileSummary" style="margin-top: 16px; color: var(--text-muted);"></div>
 
                 <div class="actions">
-                    <button class="btn btn-secondary" onclick="goToConfig()">
+                    <button id="btnBack" class="btn btn-secondary">
                         Retour
                     </button>
-                    <button class="btn btn-secondary" id="clearListBtn" onclick="clearFileList()" style="display: none;">
+                    <button class="btn btn-secondary" id="clearListBtn" style="display: none;">
                         Vider la liste
                     </button>
-                    <button class="btn btn-primary" id="startUploadBtn" onclick="startUpload()" disabled>
+                    <button class="btn btn-primary" id="startUploadBtn" disabled>
                         🚀 Démarrer l'upload
                     </button>
                 </div>
@@ -181,10 +181,10 @@
                 </div>
 
                 <div class="actions">
-                    <button class="btn btn-secondary" id="pauseBtn" onclick="togglePause()">
+                    <button class="btn btn-secondary" id="pauseBtn">
                         Pause
                     </button>
-                    <button class="btn btn-secondary" onclick="cancelUpload()">
+                    <button id="cancelBtn" class="btn btn-secondary">
                         Annuler
                     </button>
                 </div>
@@ -201,7 +201,7 @@
                     🔒 Tous les fichiers ont été vérifiés et certifiés sans corruption
                 </p>
                 <div class="actions" style="justify-content: center;">
-                    <button class="btn btn-primary" onclick="resetUploader()">
+                    <button id="btnNewUpload" class="btn btn-primary">
                         Nouvel upload
                     </button>
                 </div>
@@ -224,11 +224,11 @@
                     La carte source doit etre inseree pour reparer les fichiers.
                 </p>
                 <div class="actions" style="justify-content: center; gap: 12px;">
-                    <button class="btn btn-secondary" onclick="resetUploader()">
+                    <button id="btnAbandon" class="btn btn-secondary">
                         Abandonner
                     </button>
                     <!-- v11.1.2: Bouton Réparer = repair ciblé des fichiers corrompus uniquement -->
-                    <button class="btn btn-primary" id="repairBtn" onclick="repairCorruptedFiles()">
+                    <button class="btn btn-primary" id="repairBtn">
                         Reparer
                     </button>
                 </div>

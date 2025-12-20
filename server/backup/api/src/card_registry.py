@@ -460,7 +460,9 @@ def _parse_timestamp(iso_string: str) -> float:
     try:
         dt = datetime.fromisoformat(iso_string.replace('Z', '+00:00'))
         return dt.timestamp()
-    except:
+    except Exception as e:
+        # v12.8.0: Logger l'erreur de parsing
+        logger.debug(f"Erreur parsing timestamp '{iso_string}': {e}")
         return 0
 
 

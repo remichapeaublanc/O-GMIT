@@ -350,7 +350,9 @@ def _is_upload_job_active(upload_id: str) -> bool:
                     # Actif = en cours de transfert
                     return status in ["RUNNING", "PAUSED", "PENDING"]
         return False
-    except Exception:
+    except Exception as e:
+        # v12.8.0: Logger l'erreur au lieu de la masquer
+        logger.warning(f"⚠️ Erreur vérification job actif pour upload {upload_id}: {e}")
         return True  # En cas d'erreur, on garde le dossier par précaution
 
 
@@ -363,8 +365,9 @@ def _get_folder_size(folder_path: str) -> int:
                 filepath = os.path.join(dirpath, filename)
                 if os.path.isfile(filepath):
                     total_size += os.path.getsize(filepath)
-    except Exception:
-        pass
+    except Exception as e:
+        # v12.8.0: Logger l'erreur au lieu de la masquer
+        logger.debug(f"Erreur calcul taille dossier {folder_path}: {e}")
     return total_size
 
 

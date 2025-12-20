@@ -657,8 +657,10 @@ def receive_chunk(
                     if bytes_written != chunk_size:
                         logger.error(f"❌ DATA-01: Ecriture incomplete: {bytes_written}/{chunk_size} bytes pour {file_path}")
                         raise IOError(f"Ecriture incomplete: {bytes_written}/{chunk_size} bytes")
-            except:
+            except Exception as e:
+                # v12.8.0: Logger l'erreur avant re-raise
                 # fd est fermé par fdopen, pas besoin de os.close(fd) ici
+                logger.debug(f"Erreur dans bloc fdopen pour {file_path}: {e}")
                 raise
 
     except Exception as e:

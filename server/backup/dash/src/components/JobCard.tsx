@@ -133,6 +133,16 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
     }
   };
 
+  // v12.8.0: Confirmation avant annulation d'un job
+  const handleCancelWithConfirm = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const jobInfo = `${job.cadreur} - ${job.camera}`;
+    const progress = job.progress ? ` (${job.progress}%)` : '';
+    if (confirm(`Annuler ce transfert ?\n\n${jobInfo}${progress}\n\nCette action est irréversible.`)) {
+      handleAction(() => cancelJob(job.id), 'cancel', 'Annulation envoyée');
+    }
+  };
+
   // Gestion archive/delete avec confirmation si nécessaire
   const handleArchive = () => {
     const isErrorJob = ERROR_STATUSES.has(job.status);
@@ -352,11 +362,9 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
                 >
                   <Pause className="w-4 h-4" />
                 </button>
+                {/* v12.8.0: Bouton annuler avec confirmation */}
                 <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleAction(() => cancelJob(job.id), 'cancel', 'Annulation envoyée');
-                  }}
+                  onClick={handleCancelWithConfirm}
                   disabled={loading === 'cancel'}
                   className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
                   title="Annuler"
@@ -379,11 +387,9 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
                 >
                   <Play className="w-4 h-4" />
                 </button>
+                {/* v12.8.0: Bouton annuler avec confirmation */}
                 <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleAction(() => cancelJob(job.id), 'cancel', 'Annulation envoyée');
-                  }}
+                  onClick={handleCancelWithConfirm}
                   disabled={loading === 'cancel'}
                   className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
                   title="Annuler"
@@ -394,11 +400,9 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
             )}
 
             {isDisconnected && (
+              // v12.8.0: Bouton annuler avec confirmation
               <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleAction(() => cancelJob(job.id), 'cancel', 'Annulation envoyée');
-                }}
+                onClick={handleCancelWithConfirm}
                 disabled={loading === 'cancel'}
                 className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
                 title="Annuler"
@@ -408,11 +412,9 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
             )}
 
             {job.status === 'PENDING' && (
+              // v12.8.0: Bouton annuler avec confirmation
               <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleAction(() => cancelJob(job.id), 'cancel', 'Annulation envoyée');
-                }}
+                onClick={handleCancelWithConfirm}
                 disabled={loading === 'cancel'}
                 className="p-1.5 rounded-lg hover:bg-red-500/20 text-red-400 transition-colors disabled:opacity-50"
                 title="Annuler"

@@ -48,6 +48,10 @@ MAX_RETRIES = 3
 RETRY_DELAY_BASE = 5  # secondes
 RETRY_BACKOFF = 2     # multiplicateur
 
+# --- TIMEOUT RSYNC (v12.8.0) ---
+# Timeout d'inactivité : si rsync ne produit aucune sortie pendant ce délai, on le considère bloqué
+RSYNC_INACTIVITY_TIMEOUT = 300  # 5 minutes (suffisant pour les gros fichiers sur réseau lent)
+
 # --- ALGORITHME ETA (v10.17.11) ---
 # Refonte basée sur tests du 2025-12-01 (Sessions 1-3)
 SMOOTHING_ALPHA = 0.15          # Réactivité 3x (était 0.05)
@@ -447,11 +451,17 @@ class AsyncRsyncWorker:
         except Exception:
             return match.group(0)  # Fallback: retourner tel quel
 
-    async def _read_stream_until_cr(self, stream):
+    async def _read_stream_until_cr(self, stream, inactivity_timeout: float = None):
+        """
+        v12.8.0: Ajout timeout d'inactivité pour détecter rsync bloqué.
+        Si aucune donnée n'est reçue pendant inactivity_timeout secondes, lève asyncio.TimeoutError.
+        """
         buffer = bytearray()
+        timeout = inactivity_timeout or RSYNC_INACTIVITY_TIMEOUT
         while True:
             try:
-                chunk = await stream.read(1)
+                # v12.8.0: Timeout sur chaque lecture - détecte rsync bloqué
+                chunk = await asyncio.wait_for(stream.read(1), timeout=timeout)
                 if not chunk:
                     if buffer: yield buffer.decode('utf-8', errors='replace')
                     break
@@ -461,6 +471,10 @@ class AsyncRsyncWorker:
                         buffer.clear()
                 else:
                     buffer.extend(chunk)
+            except asyncio.TimeoutError:
+                # v12.8.0: Aucune donnée reçue pendant timeout secondes - rsync probablement bloqué
+                logger.error(f"⚠️ Timeout rsync: aucune donnée reçue depuis {timeout}s")
+                raise
             except (asyncio.CancelledError, asyncio.IncompleteReadError, UnicodeDecodeError) as e:
                 # STAB-02: Gerer proprement les erreurs de lecture stream
                 logger.debug(f"Fin lecture stream rsync: {type(e).__name__}")
@@ -1070,6 +1084,7 @@ class AsyncRsyncWorker:
         """
         v10.15: Exécute rsync et retourne (return_code, stderr).
         v10.18: Ajuste la progression en mode RESUME pour tenir compte des fichiers déjà copiés.
+        v12.8.0: Ajout timeout d'inactivité pour éviter les workers zombies.
         """
         self.proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True
@@ -1077,38 +1092,48 @@ class AsyncRsyncWorker:
         self.pgid = os.getpgid(self.proc.pid)
         last_update = 0
 
-        async for line in self._read_stream_until_cr(self.proc.stdout):
-            if not line:
-                continue
+        try:
+            async for line in self._read_stream_until_cr(self.proc.stdout):
+                if not line:
+                    continue
 
-            transferred_bytes, progress, speed = self._parse_rsync_line(line)
+                transferred_bytes, progress, speed = self._parse_rsync_line(line)
 
-            if transferred_bytes is not None:
-                now = asyncio.get_running_loop().time()
-                if not self.is_paused and ((now - last_update > 1.0) or (progress == 100)):
-                    # v10.18: Ajuster la progression en mode RESUME
-                    # La progression rsync est relative aux fichiers restants à copier
-                    # On doit la recalculer par rapport au total incluant ce qui est déjà copié
-                    if self.bytes_already_copied > 0 and self.total_source_size > 0:
-                        # Calculer les bytes restants à transférer
-                        bytes_remaining = self.total_source_size - self.bytes_already_copied
-                        # transferred_bytes est relatif aux fichiers restants
-                        # Calculer la progression globale
-                        total_done = self.bytes_already_copied + transferred_bytes
-                        adjusted_progress = int((total_done / self.total_source_size) * 100)
-                        adjusted_progress = min(100, max(0, adjusted_progress))
+                if transferred_bytes is not None:
+                    now = asyncio.get_running_loop().time()
+                    if not self.is_paused and ((now - last_update > 1.0) or (progress == 100)):
+                        # v10.18: Ajuster la progression en mode RESUME
+                        # La progression rsync est relative aux fichiers restants à copier
+                        # On doit la recalculer par rapport au total incluant ce qui est déjà copié
+                        if self.bytes_already_copied > 0 and self.total_source_size > 0:
+                            # Calculer les bytes restants à transférer
+                            bytes_remaining = self.total_source_size - self.bytes_already_copied
+                            # transferred_bytes est relatif aux fichiers restants
+                            # Calculer la progression globale
+                            total_done = self.bytes_already_copied + transferred_bytes
+                            adjusted_progress = int((total_done / self.total_source_size) * 100)
+                            adjusted_progress = min(100, max(0, adjusted_progress))
 
-                        # ETA doit aussi être ajusté - on utilise les bytes restants
-                        eta_str = self.eta_estimator.update(transferred_bytes, bytes_remaining)
-                    else:
-                        adjusted_progress = progress
-                        eta_str = self.eta_estimator.update(transferred_bytes, self.total_source_size)
+                            # ETA doit aussi être ajusté - on utilise les bytes restants
+                            eta_str = self.eta_estimator.update(transferred_bytes, bytes_remaining)
+                        else:
+                            adjusted_progress = progress
+                            eta_str = self.eta_estimator.update(transferred_bytes, self.total_source_size)
 
-                    await self._report_status("RUNNING",
-                                              progress=adjusted_progress,
-                                              speed=speed,
-                                              eta=eta_str)
-                    last_update = now
+                        await self._report_status("RUNNING",
+                                                  progress=adjusted_progress,
+                                                  speed=speed,
+                                                  eta=eta_str)
+                        last_update = now
+
+        except asyncio.TimeoutError:
+            # v12.8.0: rsync bloqué - tuer le process group et signaler l'erreur
+            logger.error(f"⚠️ rsync timeout après {RSYNC_INACTIVITY_TIMEOUT}s d'inactivité - kill process group {self.pgid}")
+            try:
+                os.killpg(self.pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError) as e:
+                logger.debug(f"Erreur killpg: {e}")
+            return (-1, f"rsync timeout: aucune donnée reçue depuis {RSYNC_INACTIVITY_TIMEOUT} secondes")
 
         return_code = await self.proc.wait()
         stderr_bytes = await self.proc.stderr.read()

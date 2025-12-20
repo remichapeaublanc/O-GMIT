@@ -10,7 +10,7 @@
  * - Expose les fonctions globales pour les onclick HTML
  */
 
-const PWA_VERSION = '12.6.0';  // v12.6: Chargement constantes centralisées
+const PWA_VERSION = '12.8.0';  // v12.8.0: Migration onclick vers addEventListener (CSP strict)
 
 // ============================================================
 // INITIALISATION AU CHARGEMENT
@@ -166,34 +166,112 @@ async function restoreSavedToken() {
 
 // ============================================================
 // SETUP EVENT LISTENERS
+// v12.8.0: Migration complète des handlers inline vers addEventListener
+// Permet de retirer 'unsafe-inline' du CSP script-src
 // ============================================================
 
 function setupEventListeners() {
-    // Folder input change
+    // --- Inputs fichiers ---
     const folderInput = document.getElementById('folderInput');
     if (folderInput) {
         folderInput.addEventListener('change', handleFolderSelect);
     }
 
-    // Files input change
     const filesInput = document.getElementById('filesInput');
     if (filesInput) {
         filesInput.addEventListener('change', handleFilesSelect);
     }
 
-    // Drop zone
+    // --- Drop zone ---
     const dropZone = document.getElementById('dropZone');
     if (dropZone) {
         dropZone.addEventListener('dragover', handleDragOver);
         dropZone.addEventListener('dragleave', handleDragLeave);
         dropZone.addEventListener('drop', handleDrop);
+        dropZone.addEventListener('click', triggerFileInput);  // v12.8.0
     }
 
-    // Token input - valider au changement
+    // --- Token ---
     const tokenInput = document.getElementById('apiToken');
     if (tokenInput) {
         tokenInput.addEventListener('change', handleTokenChange);
         tokenInput.addEventListener('blur', handleTokenChange);
+    }
+
+    const btnClearToken = document.getElementById('btnClearToken');
+    if (btnClearToken) {
+        btnClearToken.addEventListener('click', clearSavedToken);  // v12.8.0
+    }
+
+    // --- Selects configuration ---
+    const cadreurSelect = document.getElementById('cadreur');
+    if (cadreurSelect) {
+        cadreurSelect.addEventListener('change', handleCadreurChange);  // v12.8.0
+    }
+
+    const cameraSelect = document.getElementById('camera');
+    if (cameraSelect) {
+        cameraSelect.addEventListener('change', handleCameraChange);  // v12.8.0
+    }
+
+    const shootDateInput = document.getElementById('shootDate');
+    if (shootDateInput) {
+        shootDateInput.addEventListener('change', validateDate);  // v12.8.0
+    }
+
+    // --- Boutons mode import ---
+    const btnModeFolder = document.getElementById('btnModeFolder');
+    if (btnModeFolder) {
+        btnModeFolder.addEventListener('click', () => validateConfig('folder'));  // v12.8.0
+    }
+
+    const btnModeFiles = document.getElementById('btnModeFiles');
+    if (btnModeFiles) {
+        btnModeFiles.addEventListener('click', () => validateConfig('files'));  // v12.8.0
+    }
+
+    // --- Navigation upload section ---
+    const btnBack = document.getElementById('btnBack');
+    if (btnBack) {
+        btnBack.addEventListener('click', goToConfig);  // v12.8.0
+    }
+
+    const clearListBtn = document.getElementById('clearListBtn');
+    if (clearListBtn) {
+        clearListBtn.addEventListener('click', clearFileList);  // v12.8.0
+    }
+
+    const startUploadBtn = document.getElementById('startUploadBtn');
+    if (startUploadBtn) {
+        startUploadBtn.addEventListener('click', startUpload);  // v12.8.0
+    }
+
+    // --- Progress section ---
+    const pauseBtn = document.getElementById('pauseBtn');
+    if (pauseBtn) {
+        pauseBtn.addEventListener('click', togglePause);  // v12.8.0
+    }
+
+    const cancelBtn = document.getElementById('cancelBtn');
+    if (cancelBtn) {
+        cancelBtn.addEventListener('click', cancelUpload);  // v12.8.0
+    }
+
+    // --- Complete section ---
+    const btnNewUpload = document.getElementById('btnNewUpload');
+    if (btnNewUpload) {
+        btnNewUpload.addEventListener('click', resetUploader);  // v12.8.0
+    }
+
+    // --- Corrupted section ---
+    const btnAbandon = document.getElementById('btnAbandon');
+    if (btnAbandon) {
+        btnAbandon.addEventListener('click', resetUploader);  // v12.8.0
+    }
+
+    const repairBtn = document.getElementById('repairBtn');
+    if (repairBtn) {
+        repairBtn.addEventListener('click', repairCorruptedFiles);  // v12.8.0
     }
 }
 

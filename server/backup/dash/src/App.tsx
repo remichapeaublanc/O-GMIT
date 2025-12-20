@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useApi } from './hooks/useApi';
 import { getApiToken, clearApiToken, getBlockedDevices } from './services/api';
 import { isRunningStatus } from './types/api';
-import type { Job, AvailableCard } from './types/api';
+import type { Job, AvailableCard, BlockedDevice } from './types/api';
 import { ToastProvider } from './contexts/ToastContext';
 import { LoginForm } from './components/LoginForm';
 import { Sidebar } from './components/Sidebar';
@@ -43,7 +43,8 @@ function Dashboard({ userName, userRole, onLogout }: {
   const loadBlockedDevices = async () => {
     try {
       const response = await getBlockedDevices();
-      const ids = new Set(response.blocked_devices.map((d: any) => d.device_id));
+      // v12.8.0: Typage strict BlockedDevice au lieu de any
+      const ids = new Set(response.blocked_devices.map((d: BlockedDevice) => d.device_id));
       setBlockedDeviceIds(ids);
     } catch (error) {
       console.error('Erreur chargement devices bloqués:', error);
