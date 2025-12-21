@@ -279,7 +279,7 @@ function updateWakeLockToggleUI() {
     }
 
     if (label) {
-        label.textContent = isWakeLockEnabled ? 'Veille bloquée' : 'Veille autorisée';
+        label.textContent = isWakeLockEnabled ? t('wakelock.enabled') : t('wakelock.disabled');
     }
 
     if (indicator) {

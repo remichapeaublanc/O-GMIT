@@ -122,7 +122,7 @@ async function initXXHash() {
     }
 
     if (typeof window.xxhash === 'undefined') {
-        throw new Error('Librairie xxhash non chargee. Rechargez la page.');
+        throw new Error(t('error.xxhashNotLoaded'));
     }
 
     // xxhash-wasm renvoie directement l'instance
@@ -131,7 +131,7 @@ async function initXXHash() {
     console.log('[DEBUG config.js] Après appel window.xxhash(), xxhashInstance:', xxhashInstance);
 
     if (!xxhashInstance || typeof xxhashInstance.create64 !== 'function') {
-        throw new Error('xxhash initialise mais create64 non disponible');
+        throw new Error(t('error.xxhashCreate64'));
     }
 
     // Exposer aussi directement dans OGMIT pour éviter les problèmes de getter
@@ -163,15 +163,11 @@ const TOKEN_KEY = 'ogmit_api_token';
 const REMEMBER_KEY = 'ogmit_remember_me';
 
 /**
- * Vérifie si l'option "Se souvenir de moi" est activée.
- * La préférence est stockée dans localStorage (persistante).
+ * v13.3.2: Retourne toujours true - sauvegarde automatique activée par défaut.
+ * La checkbox "Se souvenir de moi" a été supprimée de l'interface.
  */
 function isRememberMeEnabled() {
-    try {
-        return localStorage.getItem(REMEMBER_KEY) === 'true';
-    } catch (e) {
-        return false;
-    }
+    return true;
 }
 
 /**
@@ -282,7 +278,7 @@ function clearSavedToken() {
     if (tokenInput) {
         tokenInput.value = '';
     }
-    showStatus('Token oublié', 'warning');
+    showStatus(t('status.tokenForgotten'), 'warning');
 }
 
 // ============================================================
@@ -444,7 +440,7 @@ function buildCadreurId(nom, numero) {
     const cleanNumero = String(numero).replace(/\D/g, '');
 
     if (!cleanNom) {
-        return { cadreurId: '', isOfficial: false, error: 'Nom invalide' };
+        return { cadreurId: '', isOfficial: false, error: t('error.invalidName') };
     }
 
     // Exception: Numéro 00 = staff officiel
@@ -458,7 +454,7 @@ function buildCadreurId(nom, numero) {
             return {
                 cadreurId: '',
                 isOfficial: false,
-                error: `Le numéro 00 est réservé au staff. "${cleanNom}" n'est pas dans la liste des cadreurs officiels.`
+                error: t('error.reservedNumber', {name: cleanNom})
             };
         }
     }
@@ -661,8 +657,8 @@ async function loadConfigLists() {
         }
 
         // Peupler les selects avec groupes séparés
-        populateSelectWithGroups('cadreur', configLists.operators, configLists.custom_operators, '-- Sélectionner --', 'Équipe', 'Invités');
-        populateSelectWithGroups('camera', configLists.cameras, configLists.custom_cameras, '-- Sélectionner --', 'Caméras', 'Autres');
+        populateSelectWithGroups('cadreur', configLists.operators, configLists.custom_operators, t('form.camera.select'), 'Équipe', 'Invités');
+        populateSelectWithGroups('camera', configLists.cameras, configLists.custom_cameras, t('form.camera.select'), 'Caméras', 'Autres');
 
         // Restaurer les dernières valeurs sauvegardées
         const lastCadreur = localStorage.getItem('ogmit_last_cadreur');
@@ -704,8 +700,8 @@ async function loadConfigLists() {
     } catch (e) {
         console.warn('Erreur chargement listes config:', e);
         // Fallback: permettre saisie libre
-        populateSelectWithGroups('cadreur', [], [], '-- Sélectionner --', 'Équipe', 'Invités');
-        populateSelectWithGroups('camera', [], [], '-- Sélectionner --', 'Caméras', 'Autres');
+        populateSelectWithGroups('cadreur', [], [], t('form.camera.select'), 'Équipe', 'Invités');
+        populateSelectWithGroups('camera', [], [], t('form.camera.select'), 'Caméras', 'Autres');
         // Appliquer les contraintes par défaut
         initDateConstraints();
     }
@@ -759,7 +755,7 @@ function populateSelectWithGroups(selectId, officialList, customList, defaultTex
     // Ajouter option "Autre..."
     var otherOpt = document.createElement('option');
     otherOpt.value = '__OTHER__';
-    otherOpt.textContent = '+ Autre...';
+    otherOpt.textContent = t('form.camera.other');
     select.appendChild(otherOpt);
 }
 
@@ -782,7 +778,7 @@ function populateSelect(selectId, options, defaultText) {
     // Ajouter option "Autre..."
     const otherOpt = document.createElement('option');
     otherOpt.value = '__OTHER__';
-    otherOpt.textContent = '➕ Autre...';
+    otherOpt.textContent = t('form.camera.other');
     select.appendChild(otherOpt);
 }
 
@@ -830,13 +826,13 @@ async function validateToken() {
     const token = cleanAndSaveToken();
 
     if (!token) {
-        showStatus('Veuillez entrer un token', 'error');
+        showStatus(t('error.enterToken'), 'error');
         return false;
     }
 
     // Auto-détecter le serveur si pas configuré
     if (!config.serverUrl) {
-        showStatus('Recherche du serveur...', 'warning');
+        showStatus(t('status.searchingServer'), 'warning');
         const detectedUrl = await autoDetectServer();
         if (detectedUrl) {
             config.serverUrl = detectedUrl;
@@ -844,7 +840,7 @@ async function validateToken() {
             // Effacer le message de recherche
             hideStatus();
         } else {
-            showStatus('Serveur non trouvé. Vérifiez votre connexion.', 'error');
+            showStatus(t('error.serverNotFound'), 'error');
             return false;
         }
     }
@@ -861,9 +857,9 @@ async function validateToken() {
 
         if (!response.ok) {
             if (response.status === 401) {
-                showStatus('Token invalide ou expiré', 'error');
+                showStatus(t('error.invalidToken'), 'error');
             } else {
-                showStatus(`Erreur serveur: ${response.status}`, 'error');
+                showStatus(t('error.serverStatus', {status: response.status}), 'error');
             }
             return false;
         }
@@ -903,12 +899,12 @@ async function validateToken() {
 
     } catch (e) {
         console.error('Erreur validation token:', e);
-        showStatus('Erreur de connexion au serveur', 'error');
+        showStatus(t('error.connectionFailed'), 'error');
 
         // Afficher l'erreur de manière persistante
         const infoEl = document.getElementById('autoDetectInfo');
         if (infoEl) {
-            infoEl.textContent = `❌ Connexion impossible à ${config.serverUrl || 'serveur'}`;
+            infoEl.textContent = t('ui.connectionError', {server: config.serverUrl || 'serveur'});
             infoEl.style.display = 'block';
             infoEl.style.color = 'var(--error)';
         }
@@ -990,7 +986,7 @@ function validateDate() {
 
     // Vérification : pas dans le futur
     if (diffDays < 0) {
-        dateHint.textContent = '⛔ Date dans le futur (non autorisé)';
+        dateHint.textContent = t('error.futureDateNotAllowed');
         dateHint.style.color = 'var(--error)';
         // Remettre à aujourd'hui
         dateInput.value = formatDateLocal(today);
@@ -1000,7 +996,7 @@ function validateDate() {
 
     // Vérification : pas trop dans le passé
     if (diffDays > dateConfig.max_days_past) {
-        dateHint.textContent = `⛔ Plus de ${dateConfig.max_days_past} jours (non autorisé)`;
+        dateHint.textContent = t('error.tooOldDate', {days: dateConfig.max_days_past});
         dateHint.style.color = 'var(--error)';
         // Remettre à la date min autorisée
         const minDate = new Date(today);

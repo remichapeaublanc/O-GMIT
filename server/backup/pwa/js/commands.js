@@ -96,9 +96,9 @@ async function handleServerCommand(command) {
             if (!uploadState.isPaused) {
                 uploadState.isPaused = true;
                 uploadState.pausedByAdmin = true;
-                document.getElementById('pauseBtn').textContent = 'Reprendre';
+                document.getElementById('pauseBtn').textContent = t('btn.resume');
                 document.getElementById('pauseBtn').disabled = true;
-                showPersistentAdminMessage('Transfert mis en pause par un administrateur. Veuillez patienter.');
+                showPersistentAdminMessage(t('error.pausedByAdmin'));
                 try {
                     await syncStatusToServer('PAUSED');
                 } catch (e) {
@@ -124,10 +124,10 @@ async function handleServerCommand(command) {
             if (uploadState.isPaused) {
                 uploadState.isPaused = false;
                 uploadState.pausedByAdmin = false;
-                document.getElementById('pauseBtn').textContent = 'Pause';
+                document.getElementById('pauseBtn').textContent = t('btn.pause');
                 document.getElementById('pauseBtn').disabled = false;
                 hidePersistentAdminMessage();
-                showStatus('✅ Reprise autorisée par l\'administrateur', 'success');
+                showStatus(t('status.adminResume'), 'success');
                 try {
                     await syncStatusToServer('RUNNING');
                 } catch (e) {
@@ -198,7 +198,7 @@ async function handleServerCommand(command) {
             }
 
             // Afficher message + retour config
-            showStatus('⚠️ Transfert annulé par un administrateur', 'warning');
+            showStatus(t('status.adminCancelled'), 'warning');
             setTimeout(() => {
                 showSection('uploadSection');
             }, 2000);
@@ -222,7 +222,7 @@ async function handleServerCommand(command) {
             uploadState.isUploading = false;
             hideBlockedUI();
             hidePersistentAdminMessage();
-            showStatus('✅ Vous avez été débloqué par l\'administrateur', 'success');
+            showStatus(t('status.unblocked'), 'success');
             break;
     }
 
@@ -399,12 +399,12 @@ async function sendPwaHeartbeat() {
             // Arrêter le polling de déblocage si actif
             stopUnblockPolling();
 
-            OGMIT.showStatus('✅ Vous avez été débloqué ! Vous pouvez reprendre votre transfert.', 'success');
+            OGMIT.showStatus(t('status.unblockedResume'), 'success');
             return;
         }
 
         if (data.blocked === true) {
-            const reason = data.block_reason || 'Bloqué par un administrateur';
+            const reason = data.block_reason || t('error.blockedByAdmin');
 
             console.error(`🚫 [SECURITY] Device bloqué détecté via heartbeat: ${reason}`);
 
@@ -432,17 +432,12 @@ async function sendPwaHeartbeat() {
 
                 // Afficher erreur utilisateur
                 OGMIT.showStatus(
-                    `🚫 Upload arrêté - ${reason}`,
+                    t('status.uploadStopped', {reason: reason}),
                     'error'
                 );
 
                 // Afficher message bloquant
-                alert(
-                    `UPLOAD ARRÊTÉ\n\n` +
-                    `Votre appareil a été bloqué par un administrateur.\n\n` +
-                    `Raison: ${reason}\n\n` +
-                    `Vous ne pouvez plus uploader de fichiers tant que vous êtes bloqué.`
-                );
+                alert(t('alert.blocked', {reason: reason}));
 
                 // Marquer UI comme bloquée
                 document.body.classList.add('device-blocked');
@@ -523,7 +518,7 @@ function startUnblockPolling() {
             startPwaHeartbeat();
 
             // Message de confirmation
-            showStatus('✅ Vous avez été débloqué ! Vous pouvez reprendre votre transfert.', 'success');
+            showStatus(t('status.unblockedResume'), 'success');
         }
     }, 3000);  // Vérifier toutes les 3s pour réactivité
 }
@@ -593,13 +588,13 @@ async function repairCorruptedFiles() {
     console.log('🔧 [REPAIR] Démarrage repair ciblé...');
 
     if (!uploadState.uploadId) {
-        showStatus('Erreur: pas d\'upload en cours', 'error');
+        showStatus(t('error.noUploadInProgress'), 'error');
         return;
     }
 
     try {
         // Étape 1: Récupérer la liste des fichiers corrompus
-        showStatus('Récupération des fichiers corrompus...', 'warning');
+        showStatus(t('status.fetchingCorrupted'), 'warning');
 
         const corruptedResponse = await fetch(
             `${config.serverUrl}/api/uploads/${uploadState.uploadId}/corrupted-files`,
@@ -614,13 +609,13 @@ async function repairCorruptedFiles() {
         console.log('🔧 [REPAIR] Données corrompus:', corruptedData);
 
         if (corruptedData.status === 'not_repairable') {
-            showStatus(`Repair impossible: ${corruptedData.message}`, 'error');
+            showStatus(t('error.repairImpossible', {message: corruptedData.message}), 'error');
             return;
         }
 
         const corruptedFiles = corruptedData.corrupted_files || [];
         if (corruptedFiles.length === 0) {
-            showStatus('Aucun fichier corrompu à réparer', 'warning');
+            showStatus(t('status.noCorruptedFiles'), 'warning');
             return;
         }
 
@@ -637,18 +632,18 @@ async function repairCorruptedFiles() {
             });
 
             if (filesToRepair.length === 0) {
-                showStatus('Les fichiers source ne sont plus disponibles. Veuillez re-sélectionner la carte.', 'error');
+                showStatus(t('error.sourceFilesUnavailable'), 'error');
                 document.getElementById('repairInfo').style.display = 'block';
                 return;
             }
         } else {
-            showStatus('Veuillez re-sélectionner la carte source pour réparer les fichiers.', 'error');
+            showStatus(t('error.reselectCard'), 'error');
             document.getElementById('repairInfo').style.display = 'block';
             return;
         }
 
         // Étape 3: Préparer le manifest des fichiers à réparer
-        showStatus(`Préparation de ${filesToRepair.length} fichiers à réparer...`, 'warning');
+        showStatus(t('status.preparingRepair', {count: filesToRepair.length}), 'warning');
 
         await initXXHash();
         const repairManifest = [];
@@ -664,7 +659,7 @@ async function repairCorruptedFiles() {
         }
 
         // Étape 4: Initialiser le repair côté serveur
-        showStatus('Initialisation du repair...', 'warning');
+        showStatus(t('status.initRepair'), 'warning');
 
         const repairResponse = await fetch(
             `${config.serverUrl}/api/uploads/${uploadState.uploadId}/repair`,
@@ -687,7 +682,7 @@ async function repairCorruptedFiles() {
 
         // Étape 5: Upload des fichiers corrompus
         showSection('progressSection');
-        showStatus(`Réparation de ${filesToRepair.length} fichiers...`, 'warning');
+        showStatus(t('status.repairing', {count: filesToRepair.length}), 'warning');
 
         uploadState.isUploading = true;
         uploadState.isPaused = false;
@@ -732,7 +727,7 @@ async function repairCorruptedFiles() {
         uploadState.isUploading = false;
         uploadState.isRepairing = false;
 
-        showStatus(`Erreur repair: ${error.message}`, 'error');
+        showStatus(t('error.repair', {error: error.message}), 'error');
         showCorruptedSection(error.message, uploadState.corruptedFiles);
     }
 }

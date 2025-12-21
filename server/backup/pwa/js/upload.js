@@ -25,7 +25,7 @@ async function processSelectedFiles(files) {
     const { uploadState, shouldIgnoreFile, formatBytes, showStatus } = OGMIT;
 
     if (!files || files.length === 0) {
-        showStatus('Aucun fichier sélectionné', 'warning');
+        showStatus(t('error.noFilesSelected'), 'warning');
         return;
     }
 
@@ -39,7 +39,7 @@ async function processSelectedFiles(files) {
     }
 
     if (validFiles.length === 0) {
-        showStatus('Aucun fichier valide trouvé (fichiers système filtrés)', 'warning');
+        showStatus(t('error.noValidFilesFiltered'), 'warning');
         return;
     }
 
@@ -66,7 +66,7 @@ async function processSelectedFiles(files) {
     }
 
     if (fileSummary) {
-        fileSummary.textContent = `${validFiles.length} fichiers - ${formatBytes(uploadState.totalBytes)}`;
+        fileSummary.textContent = t('files.summary', {count: validFiles.length, size: formatBytes(uploadState.totalBytes)});
     }
 
     if (startBtn) {
@@ -77,7 +77,7 @@ async function processSelectedFiles(files) {
         clearBtn.style.display = 'block';
     }
 
-    showStatus(`${validFiles.length} fichiers sélectionnés`, 'success');
+    showStatus(t('status.filesSelected', {count: validFiles.length}), 'success');
 }
 
 // ============================================================
@@ -100,7 +100,7 @@ async function startUpload() {
 
     // Vérifier qu'on n'est pas déjà en cours
     if (uploadState.isUploading) {
-        showStatus('Un upload est déjà en cours', 'warning');
+        showStatus(t('error.uploadInProgress'), 'warning');
         return;
     }
 
@@ -127,8 +127,8 @@ async function startUpload() {
         // ============================================================
         // ÉTAPE 1: Hash RAPIDE pour détection doublons
         // ============================================================
-        showStatus('Analyse rapide de la carte...', 'warning');
-        document.getElementById('currentFileName').textContent = 'Calcul des signatures rapides...';
+        showStatus(t('status.analyzing'), 'warning');
+        document.getElementById('currentFileName').textContent = t('status.computingHash');
 
         let quickManifest = await computeQuickManifest();
         const cardSignature = await computeCardSignature(quickManifest);
@@ -144,8 +144,8 @@ async function startUpload() {
         // ============================================================
         // ÉTAPE 2: Identification carte
         // ============================================================
-        showStatus('Identification carte...', 'warning');
-        document.getElementById('currentFileName').textContent = 'Analyse en cours...';
+        showStatus(t('status.identifying'), 'warning');
+        document.getElementById('currentFileName').textContent = t('status.analyzeProgress');
 
         const identifyResponse = await fetch(`${config.serverUrl}/api/cards/identify`, {
             method: 'POST',
@@ -176,7 +176,7 @@ async function startUpload() {
             if (userChoice === 'CANCEL') {
                 resetUploadState();
                 showSection('configSection');
-                showStatus('Upload annulé', 'warning');
+                showStatus(t('status.cancelled'), 'warning');
                 return;
             }
 
@@ -190,7 +190,7 @@ async function startUpload() {
                 uploadState.totalBytes = uploadState.files.reduce((sum, f) => sum + f.size, 0);
                 quickManifest = quickManifest.filter(qm => newFilePaths.has(qm.path));
                 console.log(`Mode DELTA: ${uploadState.files.length} nouveaux fichiers`);
-                showStatus(`${uploadState.files.length} nouveaux fichiers à uploader`, 'warning');
+                showStatus(t('status.deltaFiles', {count: uploadState.files.length}), 'warning');
             }
 
             // v11.5.3: Mode FORCE = nouvelle copie complète
@@ -205,12 +205,12 @@ async function startUpload() {
                 uploadState.uploadedBytes = 0;
                 uploadState.skippedBytes = 0;
                 // Les fichiers et manifest restent intacts (on veut tout recopier)
-                showStatus('Nouvelle copie complète...', 'warning');
+                showStatus(t('status.newCopy'), 'warning');
             }
 
             if (userChoice === 'RESUME') {
                 console.log(`[PWA] Mode RESUME: reprise upload ${uploadState.uploadId}`);
-                showStatus('Reprise du transfert précédent...', 'warning');
+                showStatus(t('status.resuming'), 'warning');
             }
 
             // v11.5.3: Sauvegarder l'état après le choix utilisateur
@@ -233,7 +233,7 @@ async function startUpload() {
         console.log('[DEBUG startUpload] isResuming:', uploadState.isResuming, 'uploadId:', uploadState.uploadId);
         if (uploadState.isResuming && uploadState.uploadId) {
             console.log(`[PWA] 🔄 Mode REPRISE détecté: upload ${uploadState.uploadId}, job ${uploadState.jobId}`);
-            showStatus('Reprise du transfert...', 'warning');
+            showStatus(t('status.resuming'), 'warning');
 
             const resumeResponse = await fetch(`${config.serverUrl}/api/uploads/${uploadState.uploadId}/resume`, {
                 method: 'POST',
@@ -248,7 +248,7 @@ async function startUpload() {
                 const errorData = await resumeResponse.json().catch(() => ({}));
                 const errorMsg = errorData.detail || `Erreur ${resumeResponse.status}`;
                 console.error(`❌ Reprise échouée: ${errorMsg}`);
-                showStatus(`Impossible de reprendre le transfert: ${errorMsg}`, 'error');
+                showStatus(t('error.resumeFailed', {error: errorMsg}), 'error');
                 throw new Error(`Reprise échouée: ${errorMsg}`);
             }
 
@@ -265,7 +265,7 @@ async function startUpload() {
                 // v11.5.2: Erreur claire si le serveur refuse la reprise
                 console.error(`❌ Upload non resumable: ${initData.status}`);
                 const reason = initData.message || initData.status;
-                showStatus(`Impossible de reprendre: ${reason}`, 'error');
+                showStatus(t('error.resumeFailed', {error: reason}), 'error');
                 throw new Error(`Upload non resumable: ${reason}`);
             }
         }
@@ -274,7 +274,7 @@ async function startUpload() {
         if (!uploadState.isResuming || !uploadState.uploadId) {
             // Vérifier blocage device
             if (OGMIT.isDeviceBlocked) {
-                throw new Error('Vous êtes temporairement bloqué par un administrateur');
+                throw new Error(t('error.blocked'));
             }
 
             const initResponse = await fetch(`${config.serverUrl}/api/uploads/init`, {
@@ -301,7 +301,7 @@ async function startUpload() {
 
             if (!initResponse.ok) {
                 const error = await initResponse.json();
-                throw new Error(error.detail || 'Erreur initialisation');
+                throw new Error(error.detail || t('error.initFailed'));
             }
 
             initData = await initResponse.json();
@@ -421,20 +421,20 @@ async function startUpload() {
 
         // Proposer de reprendre
         const errorMsg = error.message.includes('fetch')
-            ? 'Connexion perdue. Cliquez sur Reprendre quand le réseau est rétabli.'
+            ? t('error.connectionLost')
             : error.message;
 
-        showStatus(`Erreur: ${errorMsg}`, 'error');
+        showStatus(t('error.withPrefix', {message: errorMsg}), 'error');
 
         // Conserver la barre de progression
         const currentProgress = (uploadState.uploadedBytes / uploadState.totalBytes) * 100;
         document.getElementById('progressBar').style.width = `${currentProgress}%`;
-        document.getElementById('progressBar').textContent = `ERREUR - ${Math.round(currentProgress)}%`;
+        document.getElementById('progressBar').textContent = t('ui.errorProgress', {percent: Math.round(currentProgress)});
         document.getElementById('progressBar').style.backgroundColor = '#dc3545';
 
         // Boutons de reprise
         const pauseBtn = document.getElementById('pauseBtn');
-        pauseBtn.textContent = '▶️ Reprendre';
+        pauseBtn.textContent = t('btn.resume');
         pauseBtn.onclick = () => retryUpload();
         pauseBtn.disabled = false;
     }
@@ -473,7 +473,7 @@ async function uploadFile(file, manifestItem) {
     const fileSizeGB = file.size / (1024 * 1024 * 1024);
     if (fileSizeGB > 1) {
         document.getElementById('currentFileName').textContent =
-            `Vérification: ${filePath} (${fileSizeGB.toFixed(1)} GB)...`;
+            t('status.verifyingFile', {file: filePath, size: fileSizeGB.toFixed(1)});
     }
 
     const completeResponse = await fetchWithRetry(
@@ -570,11 +570,11 @@ async function uploadChunkWithRetry(chunk, filePath, chunkIndex, totalChunks) {
             if (error.name === 'AbortError') {
                 // Vérifier si c'est un abort dû au blocage
                 if (OGMIT.isDeviceBlocked) {
-                    throw new Error('Upload interrompu - device bloqué');
+                    throw new Error(t('error.uploadInterrupted'));
                 }
-                errorMsg = `Timeout (${CHUNK_TIMEOUT_MS / 1000}s) - connexion trop lente`;
+                errorMsg = t('error.timeout', {seconds: CHUNK_TIMEOUT_MS / 1000});
             } else if (error.message.includes('fetch')) {
-                errorMsg = 'Connexion perdue - vérifiez votre réseau';
+                errorMsg = t('error.connectionCheck');
             }
 
             console.warn(`Chunk ${chunkIndex}/${totalChunks} tentative ${attempt + 1}/${OGMIT.RETRY_ATTEMPTS} échouée:`, errorMsg);
@@ -582,13 +582,13 @@ async function uploadChunkWithRetry(chunk, filePath, chunkIndex, totalChunks) {
             if (attempt < OGMIT.RETRY_ATTEMPTS - 1) {
                 const delay = Math.min(OGMIT.RETRY_DELAY_BASE * Math.pow(2, attempt), OGMIT.RETRY_DELAY_MAX);
                 console.log(`Nouvelle tentative dans ${delay / 1000}s...`);
-                showStatus(`Reconnexion... (${attempt + 1}/${OGMIT.RETRY_ATTEMPTS})`, 'warning');
+                showStatus(t('status.reconnecting', {attempt: attempt + 1, max: OGMIT.RETRY_ATTEMPTS}), 'warning');
                 document.getElementById('currentFileName').textContent =
-                    `Reconnexion en cours... Prochaine tentative dans ${delay / 1000}s`;
+                    t('status.reconnectDelay', {seconds: delay / 1000});
                 await new Promise(resolve => setTimeout(resolve, delay));
                 document.getElementById('currentFileName').textContent = filePath;
             } else {
-                throw new Error(`Échec upload chunk ${chunkIndex}: ${errorMsg}`);
+                throw new Error(t('error.chunkFailed', {index: chunkIndex, error: errorMsg}));
             }
         }
     }
@@ -607,13 +607,13 @@ async function completeUpload(filesManifest) {
     // État transitoire
     uploadState.status = 'TRANSFER_COMPLETE';
     document.getElementById('progressBar').style.width = '100%';
-    document.getElementById('progressBar').textContent = 'Transfert terminé';
-    document.getElementById('currentFileName').textContent = 'Vérification en cours...';
-    showStatus('Vérification des fichiers...', 'warning');
+    document.getElementById('progressBar').textContent = t('status.transferComplete');
+    document.getElementById('currentFileName').textContent = t('status.verifyingProgress');
+    showStatus(t('status.verifyingFiles'), 'warning');
 
     uploadState.status = 'VERIFYING_SERVER';
     document.getElementById('progressBar').classList.add('verifying');
-    document.getElementById('progressBar').textContent = 'Vérification...';
+    document.getElementById('progressBar').textContent = t('status.verifying');
 
     const response = await fetchWithRetry(
         `${config.serverUrl}/api/uploads/${uploadState.uploadId}/complete`,
@@ -630,7 +630,7 @@ async function completeUpload(filesManifest) {
     document.getElementById('progressBar').classList.remove('verifying');
 
     if (!response.ok) {
-        throw new Error('Erreur finalisation');
+        throw new Error(t('error.finalizeFailed'));
     }
 
     const data = await response.json();
@@ -638,11 +638,11 @@ async function completeUpload(filesManifest) {
 
     if (data.status === 'incomplete') {
         uploadState.status = 'CORRUPTED';
-        throw new Error(`Fichiers incomplets: ${data.completed}/${data.total}`);
+        throw new Error(t('error.filesIncomplete', {completed: data.completed, total: data.total}));
     }
     if (data.status === 'error') {
         uploadState.status = 'CORRUPTED';
-        throw new Error(data.error || 'Erreur serveur lors de la finalisation');
+        throw new Error(data.error || t('error.serverError'));
     }
 
     uploadState.status = 'VERIFIED_OK';
@@ -707,21 +707,19 @@ async function completeUpload(filesManifest) {
     showSection('completeSection');
     hideStatus(); // v13.1.1: Cacher le message "Vérification des fichiers..."
     document.getElementById('completeSummary').textContent =
-        `${finalStats.filesCount} fichiers (${formatBytes(finalStats.totalBytes)}) transférés vers le serveur.`;
+        t('complete.summary', {count: finalStats.filesCount, size: formatBytes(finalStats.totalBytes)});
 
     // Notification navigateur
     if ('Notification' in window && Notification.permission === 'granted') {
         try {
+            const notifTitle = t('notification.complete');
+            const notifBody = t('notification.verified', {count: finalStats.filesCount});
             if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
                 navigator.serviceWorker.ready.then(registration => {
-                    registration.showNotification('O-GMIT - Transfert terminé ✅', {
-                        body: `${finalStats.filesCount} fichiers vérifiés sans corruption`
-                    });
+                    registration.showNotification(notifTitle, { body: notifBody });
                 });
             } else {
-                new Notification('O-GMIT - Transfert terminé ✅', {
-                    body: `${finalStats.filesCount} fichiers vérifiés sans corruption`
-                });
+                new Notification(notifTitle, { body: notifBody });
             }
         } catch (e) {
             console.log('Notification non disponible:', e.message);
@@ -740,7 +738,7 @@ async function retryUpload() {
     // v11.5.3: Si pas d'uploadId valide, recommencer un nouvel upload complet
     if (!uploadState.uploadId) {
         console.log('[PWA] ⚠️ Pas d\'uploadId - redémarrage complet de l\'upload');
-        showStatus('Redémarrage du transfert...', 'warning');
+        showStatus(t('status.restarting'), 'warning');
 
         // Reset l'état pour un nouvel upload
         uploadState.currentFileIndex = 0;
@@ -760,13 +758,13 @@ async function retryUpload() {
 
     // Reset l'affichage
     document.getElementById('progressBar').style.backgroundColor = '';
-    document.getElementById('pauseBtn').textContent = 'Pause';
+    document.getElementById('pauseBtn').textContent = t('btn.pause');
     document.getElementById('pauseBtn').onclick = togglePause;
 
     startCommandPolling();
 
     try {
-        showStatus('Reprise en cours...', 'warning');
+        showStatus(t('status.resumeProgress'), 'warning');
 
         let quickManifest = uploadState.quickManifest;
         if (!quickManifest) {
@@ -815,17 +813,17 @@ async function retryUpload() {
         uploadState.isUploading = false;
 
         const errorMsg = error.message.includes('fetch')
-            ? 'Connexion perdue. Cliquez sur Reprendre quand le réseau est rétabli.'
+            ? t('error.connectionLost')
             : error.message;
 
-        showStatus(`Erreur: ${errorMsg}`, 'error');
+        showStatus(t('error.withPrefix', {message: errorMsg}), 'error');
 
         const currentProgress = (uploadState.uploadedBytes / uploadState.totalBytes) * 100;
         document.getElementById('progressBar').style.width = `${currentProgress}%`;
-        document.getElementById('progressBar').textContent = `ERREUR - ${Math.round(currentProgress)}%`;
+        document.getElementById('progressBar').textContent = t('ui.errorProgress', {percent: Math.round(currentProgress)});
         document.getElementById('progressBar').style.backgroundColor = '#dc3545';
 
-        document.getElementById('pauseBtn').textContent = '▶️ Reprendre';
+        document.getElementById('pauseBtn').textContent = t('btn.resume');
         document.getElementById('pauseBtn').onclick = () => retryUpload();
     }
 }
@@ -849,7 +847,7 @@ function togglePause() {
 
     // Vérifier si pause admin
     if (uploadState.pausedByAdmin && uploadState.isPaused) {
-        showPersistentAdminMessage('Transfert mis en pause par un administrateur. Veuillez patienter.');
+        showPersistentAdminMessage(t('error.pausedByAdmin'));
         return;
     }
 
@@ -859,7 +857,7 @@ function togglePause() {
 
     console.log('[PWA] Nouvel état isPaused:', newPauseState);
 
-    document.getElementById('pauseBtn').textContent = newPauseState ? 'Reprendre' : 'Pause';
+    document.getElementById('pauseBtn').textContent = newPauseState ? t('btn.resume') : t('btn.pause');
 
     // Synchroniser avec le serveur si on a un uploadId
     if (uploadState.uploadId) {
@@ -874,7 +872,7 @@ function togglePause() {
 async function cancelUpload() {
     const { uploadState, showSection, showStatus, stopCommandPolling, syncStatusToServer } = OGMIT;
 
-    if (confirm('Voulez-vous vraiment annuler le transfert ?')) {
+    if (confirm(t('confirm.cancel'))) {
         uploadState.isCancelled = true;
         uploadState.isUploading = false;
 
@@ -896,7 +894,7 @@ async function cancelUpload() {
         stopCommandPolling();
 
         showSection('uploadSection');
-        showStatus('Upload annulé - vous pourrez reprendre plus tard', 'warning');
+        showStatus(t('status.cancelledWithResume'), 'warning');
     }
 }
 
@@ -968,25 +966,25 @@ function resetUploader() {
     }
 
     showSection('uploadSection');
-    showStatus('Prêt pour un nouvel upload', 'info');
+    showStatus(t('status.ready'), 'info');
 }
 
 function abandonUpload() {
     const { uploadState, showSection, showStatus, saveUploadState } = OGMIT;
 
-    if (confirm('Voulez-vous vraiment abandonner ce transfert ?\n\nVous pourrez le reprendre plus tard.')) {
+    if (confirm(t('confirm.abandon'))) {
         saveUploadState();
         uploadState.isUploading = false;
         uploadState.isPaused = false;
         uploadState.isCancelled = true;
 
         showSection('uploadSection');
-        showStatus('Transfert abandonné - Vous pouvez le reprendre plus tard', 'warning');
+        showStatus(t('status.abandoned'), 'warning');
 
         document.getElementById('progressBar').style.backgroundColor = '';
         document.getElementById('progressBar').style.width = '0%';
         document.getElementById('progressBar').textContent = '';
-        document.getElementById('pauseBtn').textContent = 'Pause';
+        document.getElementById('pauseBtn').textContent = t('btn.pause');
         document.getElementById('pauseBtn').onclick = togglePause;
     }
 }

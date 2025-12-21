@@ -308,8 +308,12 @@ function checkForDuplicates(filesManifest) {
         return {
             type: 'exact',
             match: exactMatch,
-            message: `Ces fichiers ont déjà été uploadés le ${new Date(exactMatch.timestamp).toLocaleDateString('fr-FR')} ` +
-                     `(${exactMatch.project}, ${exactMatch.cadreur}, ${exactMatch.shootDate})`
+            message: t('duplicate.exact', {
+                date: new Date(exactMatch.timestamp).toLocaleDateString(),
+                project: exactMatch.project,
+                cadreur: exactMatch.cadreur,
+                shootDate: exactMatch.shootDate
+            })
         };
     }
 
@@ -323,7 +327,7 @@ function checkForDuplicates(filesManifest) {
                 duplicateFiles.push({
                     path: filesManifest.find(f => f.xxhash64 === file.hash)?.path || file.path,
                     originalPath: file.path,
-                    uploadDate: new Date(upload.timestamp).toLocaleDateString('fr-FR'),
+                    uploadDate: new Date(upload.timestamp).toLocaleDateString(),
                     project: upload.project
                 });
             }
@@ -344,7 +348,7 @@ function checkForDuplicates(filesManifest) {
         return {
             type: 'partial',
             files: uniqueDuplicates,
-            message: `${uniqueDuplicates.length} fichier(s) sur ${filesManifest.length} semblent avoir déjà été uploadés`
+            message: t('duplicate.partial', {count: uniqueDuplicates.length, total: filesManifest.length})
         };
     }
 
@@ -356,22 +360,17 @@ async function confirmDuplicateUpload(duplicateInfo) {
         let message = '';
 
         if (duplicateInfo.type === 'exact') {
-            message = `ATTENTION: Upload potentiellement en double!\n\n` +
-                      `${duplicateInfo.message}\n\n` +
-                      `Voulez-vous quand même uploader ces fichiers?`;
+            message = t('alert.duplicateExact', {info: duplicateInfo.message});
         } else {
-            message = `ATTENTION: Fichiers potentiellement déjà uploadés!\n\n` +
-                      `${duplicateInfo.message}:\n`;
-
+            let fileList = '';
             const filesToShow = duplicateInfo.files.slice(0, 5);
             for (const file of filesToShow) {
-                message += `  - ${file.path} (uploadé le ${file.uploadDate})\n`;
+                fileList += `  - ${file.path} (${t('duplicate.uploadedOn', {date: file.uploadDate})})\n`;
             }
             if (duplicateInfo.files.length > 5) {
-                message += `  ... et ${duplicateInfo.files.length - 5} autre(s)\n`;
+                fileList += `  ${t('duplicate.andMore', {count: duplicateInfo.files.length - 5})}\n`;
             }
-
-            message += `\nVoulez-vous quand même uploader ces fichiers?`;
+            message = t('alert.duplicatePartial', {info: duplicateInfo.message, files: fileList});
         }
 
         resolve(confirm(message));
@@ -460,7 +459,7 @@ function saveUploadState() {
             const warning = document.createElement('div');
             warning.className = 'storage-warning';
             warning.style.cssText = 'background: #ff9800; color: white; padding: 8px; margin: 8px 0; border-radius: 4px; font-size: 0.9em;';
-            warning.textContent = '⚠️ Stockage persistant indisponible. Votre progression sera perdue si vous fermez l\'onglet.';
+            warning.textContent = t('warning.storageUnavailable');
             statusDiv.appendChild(warning);
         }
         return;
@@ -483,9 +482,8 @@ function saveUploadState() {
             critical.className = 'storage-critical';
             critical.style.cssText = 'background: #d32f2f; color: white; padding: 12px; margin: 8px 0; border-radius: 4px;';
             critical.innerHTML = `
-                <strong>⚠️ ATTENTION</strong><br>
-                Impossible de sauvegarder votre progression.<br>
-                Ne fermez/rechargez PAS cette page, vous perdriez tout.
+                <strong>⚠️ ${t('warning.attention')}</strong><br>
+                ${t('warning.storageCritical')}
             `;
             statusDiv.appendChild(critical);
         }
@@ -643,13 +641,12 @@ async function checkForResumableUpload() {
         const completedCount = status.completed_count ?? status.completed_files?.length ?? 0;
         const totalFiles = status.total_files || savedState.totalFiles;
 
-        const doResume = confirm(
-            `Un upload interrompu a été détecté:\n\n` +
-            `Dossier: ${folderName}\n` +
-            `Fichiers: ${completedCount}/${totalFiles} complétés\n` +
-            `Progrès: ${progressPercent}%\n\n` +
-            `Voulez-vous reprendre cet upload?`
-        );
+        const doResume = confirm(t('confirm.resumeUpload', {
+            folder: folderName,
+            completed: completedCount,
+            total: totalFiles,
+            progress: progressPercent
+        }));
 
         if (doResume) {
             // Restaurer la config
@@ -678,7 +675,7 @@ async function checkForResumableUpload() {
             OGMIT.uploadState.currentFileIndex = savedState.currentFileIndex || 0;
             OGMIT.uploadState.completedFiles = status.completed_files || [];
 
-            OGMIT.showStatus(`Reprise en attente (${progressPercent}%) - Sélectionnez le dossier "${folderName}"`, 'warning');
+            OGMIT.showStatus(t('status.resumeWaiting', {progress: progressPercent, folder: folderName}), 'warning');
             return true;
         } else {
             clearUploadState();

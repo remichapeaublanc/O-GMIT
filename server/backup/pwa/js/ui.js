@@ -104,11 +104,11 @@ function escapeHtml(text) {
 // LOADING OVERLAY
 // ============================================================
 
-function showLoading(message = 'Chargement...') {
+function showLoading(message = null) {
     const overlay = document.getElementById('loadingOverlay');
     if (overlay) {
         const textEl = overlay.querySelector('.loading-content > div:last-child');
-        if (textEl) textEl.textContent = message;
+        if (textEl) textEl.textContent = message || t('loading.default');
         overlay.classList.remove('hidden');
     }
 }
@@ -191,9 +191,9 @@ function hideDecisionModal() {
 function showAlert(message, icon = '⚠️') {
     return showDecisionModal({
         icon: icon,
-        title: 'Attention',
+        title: t('modal.attention'),
         message: message,
-        buttons: [{ label: 'OK', value: 'ok', primary: true }]
+        buttons: [{ label: t('btn.ok'), value: 'ok', primary: true }]
     });
 }
 
@@ -210,7 +210,7 @@ function showCorruptedSection(errorMessage, corruptedFiles = null) {
     showSection('corruptedSection');
 
     document.getElementById('corruptedMessage').textContent =
-        errorMessage || 'Certains fichiers n\'ont pas été transférés correctement.';
+        errorMessage || t('corrupted.default');
 
     // Afficher les détails si disponibles
     const detailsEl = document.getElementById('corruptedDetails');
@@ -379,7 +379,7 @@ function handleSelectedFiles(files) {
     });
 
     if (validFiles.length === 0) {
-        showStatus('Aucun fichier valide trouvé', 'error');
+        showStatus(t('error.noValidFiles'), 'error');
         return;
     }
 
@@ -412,11 +412,11 @@ function updateFileList(files) {
     }).join('');
 
     if (hasMore) {
-        fileListEl.innerHTML += `<div class="file-item more">... et ${files.length - 20} autres fichiers</div>`;
+        fileListEl.innerHTML += `<div class="file-item more">${t('files.andMore', {count: files.length - 20})}</div>`;
     }
 
     // Résumé
-    fileSummaryEl.textContent = `${files.length} fichiers • ${formatBytes(OGMIT.uploadState.totalBytes)}`;
+    fileSummaryEl.textContent = t('files.summary', {count: files.length, size: formatBytes(OGMIT.uploadState.totalBytes)});
 }
 
 function clearFileList() {
@@ -517,7 +517,7 @@ function showBlockedUI() {
         document.body.prepend(blockedBanner);
         document.body.style.paddingTop = '50px';
     }
-    blockedBanner.textContent = '⚠️ Vous avez été temporairement bloqué. Veuillez contacter un administrateur.';
+    blockedBanner.textContent = t('error.blocked');
     blockedBanner.style.display = 'block';
 }
 

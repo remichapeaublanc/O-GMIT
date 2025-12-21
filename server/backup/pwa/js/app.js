@@ -10,7 +10,7 @@
  * - Expose les fonctions globales pour les onclick HTML
  */
 
-const PWA_VERSION = '13.2.0';  // v13.2.0: Wake Lock (empêche mise en veille mobile)
+const PWA_VERSION = '13.4.0';  // v13.4.0: Internationalisation FR/EN
 
 // ============================================================
 // INITIALISATION AU CHARGEMENT
@@ -25,7 +25,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         console.log('✓ xxhash initialisé');
     } catch (err) {
         console.error('✗ Erreur initialisation xxhash:', err);
-        showStatus(`Erreur: ${err.message}. Rechargez la page.`, 'error');
+        showStatus(t('status.error.reload', {message: err.message}), 'error');
         return;
     }
 
@@ -75,13 +75,20 @@ document.addEventListener('DOMContentLoaded', async function() {
         console.log('✓ Wake Lock initialisé');
     }
 
-    // 7. Cacher l'overlay de chargement
+    // 7. v13.4.0: Mettre a jour le DOM avec les traductions
+    if (window.I18N) {
+        I18N.updateDOM();
+        I18N.updateLangSelector();
+        console.log('✓ Traductions appliquees (' + I18N.currentLang + ')');
+    }
+
+    // 8. Cacher l'overlay de chargement
     const overlay = document.getElementById('loadingOverlay');
     if (overlay) {
         overlay.classList.add('hidden');
     }
 
-    console.log(`O-GMIT Web Upload v${PWA_VERSION} prêt`);
+    console.log(`O-GMIT Web Upload v${PWA_VERSION} pret`);
 });
 
 // ============================================================
@@ -142,20 +149,9 @@ async function initializeGuestMode() {
     OGMIT.preloadGuestToken();
     console.log('✓ Token invité préchargé');
 
-    // Restaurer les données sauvegardées si "Se souvenir de moi" est activé
-    const rememberCheckbox = document.getElementById('rememberMe');
-    if (rememberCheckbox) {
-        // La checkbox est cochée par défaut dans le HTML
-        // On vérifie si l'utilisateur l'avait décochée précédemment
-        const wasRememberEnabled = OGMIT.isRememberMeEnabled();
-        if (!wasRememberEnabled) {
-            rememberCheckbox.checked = false;
-        }
-    }
-
-    // Restaurer les données invité (nom, numéro, caméra)
-    if (OGMIT.isRememberMeEnabled()) {
-        const guestData = OGMIT.loadGuestData();
+    // v13.3.2: Restauration automatique des données (plus de checkbox)
+    const guestData = OGMIT.loadGuestData();
+    if (guestData) {
 
         const nomInput = document.getElementById('cadreurNom');
         if (nomInput && guestData.nom) {
@@ -180,7 +176,7 @@ async function initializeGuestMode() {
             console.log('✓ Token invité validé, projectName:', OGMIT.config.projectName);
         } else {
             console.warn('⚠ Token invité non activé sur le serveur');
-            showStatus('Mode invité non activé. Contactez l\'administrateur.', 'warning');
+            showStatus(t('status.error.guestDisabled'), 'warning');
         }
     } catch (err) {
         console.warn('Erreur validation token invité:', err.message);
@@ -251,12 +247,29 @@ function setupEventListeners() {
     // --- Boutons mode import ---
     const btnModeFolder = document.getElementById('btnModeFolder');
     if (btnModeFolder) {
-        btnModeFolder.addEventListener('click', () => validateConfig('folder'));  // v12.8.0
+        // v13.3.4: Vérifier Firefox Mobile avant sélection dossier
+        btnModeFolder.addEventListener('click', () => handleFolderModeClick());
     }
 
     const btnModeFiles = document.getElementById('btnModeFiles');
     if (btnModeFiles) {
         btnModeFiles.addEventListener('click', () => validateConfig('files'));  // v12.8.0
+    }
+
+    // --- v13.3.4: Modal Firefox Warning ---
+    const firefoxContinueBtn = document.getElementById('firefoxContinueBtn');
+    if (firefoxContinueBtn) {
+        firefoxContinueBtn.addEventListener('click', () => {
+            hideFirefoxWarning();
+            validateConfig('folder');
+        });
+    }
+
+    const firefoxCancelBtn = document.getElementById('firefoxCancelBtn');
+    if (firefoxCancelBtn) {
+        firefoxCancelBtn.addEventListener('click', () => {
+            hideFirefoxWarning();
+        });
     }
 
     // --- Navigation upload section ---
@@ -307,6 +320,54 @@ function setupEventListeners() {
     const wakeLockToggle = document.getElementById('wakeLockToggle');
     if (wakeLockToggle) {
         wakeLockToggle.addEventListener('change', handleWakeLockToggle);
+    }
+}
+
+// ============================================================
+// v13.3.4: DÉTECTION FIREFOX MOBILE
+// ============================================================
+
+/**
+ * Détecte si le navigateur est Firefox sur Android.
+ * Firefox Mobile a des problèmes avec webkitdirectory sur les gros dossiers.
+ */
+function isFirefoxMobile() {
+    const ua = navigator.userAgent.toLowerCase();
+    const isFirefox = ua.includes('firefox') || ua.includes('fxios');
+    const isAndroid = ua.includes('android');
+    const isMobile = ua.includes('mobile') || ua.includes('tablet');
+    return isFirefox && (isAndroid || isMobile);
+}
+
+/**
+ * Gère le clic sur "Carte complète".
+ * Affiche un avertissement si Firefox Mobile détecté.
+ */
+function handleFolderModeClick() {
+    if (isFirefoxMobile()) {
+        showFirefoxWarning();
+    } else {
+        validateConfig('folder');
+    }
+}
+
+/**
+ * Affiche la modale d'avertissement Firefox.
+ */
+function showFirefoxWarning() {
+    const modal = document.getElementById('firefoxWarningModal');
+    if (modal) {
+        modal.style.display = 'flex';
+    }
+}
+
+/**
+ * Cache la modale d'avertissement Firefox.
+ */
+function hideFirefoxWarning() {
+    const modal = document.getElementById('firefoxWarningModal');
+    if (modal) {
+        modal.style.display = 'none';
     }
 }
 
@@ -385,13 +446,11 @@ function handleCadreurNomInput(event) {
 }
 
 /**
- * Sauvegarde le nom au blur si "Se souvenir de moi" est coché.
+ * v13.3.2: Sauvegarde automatique du nom au blur.
  */
 function handleCadreurNomBlur(event) {
     const nom = event.target.value;
-    const rememberCheckbox = document.getElementById('rememberMe');
-
-    if (rememberCheckbox && rememberCheckbox.checked && nom) {
+    if (nom) {
         const guestData = OGMIT.loadGuestData();
         OGMIT.saveGuestData(nom, guestData.numero, guestData.camera);
     }
@@ -429,13 +488,11 @@ function handleNumeroCourseInput(event) {
 }
 
 /**
- * Sauvegarde le numéro au blur si "Se souvenir de moi" est coché.
+ * v13.3.2: Sauvegarde automatique du numéro au blur.
  */
 function handleNumeroCourseBlur(event) {
     const numero = event.target.value;
-    const rememberCheckbox = document.getElementById('rememberMe');
-
-    if (rememberCheckbox && rememberCheckbox.checked && numero) {
+    if (numero) {
         const guestData = OGMIT.loadGuestData();
         OGMIT.saveGuestData(guestData.nom, numero, guestData.camera);
     }
@@ -489,25 +546,25 @@ window.validateConfig = function(mode) {
     const cameraCustom = document.getElementById('cameraCustom');
     const shootDate = document.getElementById('shootDate');
 
-    // Token invité préchargé (invisible)
+    // Token invite precharge (invisible)
     const token = tokenInput ? tokenInput.value.trim() : OGMIT.GUEST_TOKEN;
     if (!token) {
-        showStatus('Erreur: token invité non configuré', 'error');
+        showStatus(t('status.error.guestToken'), 'error');
         return;
     }
 
-    // v13.0: Récupérer et valider le nom du cadreur
+    // v13.0: Recuperer et valider le nom du cadreur
     const nom = cadreurNomInput ? cadreurNomInput.value.trim() : '';
     if (!nom) {
-        showStatus('Veuillez entrer votre nom', 'error');
+        showStatus(t('status.error.enterName'), 'error');
         if (cadreurNomInput) cadreurNomInput.focus();
         return;
     }
 
-    // v13.0: Récupérer et valider le numéro de course
+    // v13.0: Recuperer et valider le numero de course
     const numero = numeroCourseInput ? numeroCourseInput.value.trim() : '';
     if (!numero) {
-        showStatus('Veuillez entrer votre numéro de course', 'error');
+        showStatus(t('status.error.enterNumber'), 'error');
         if (numeroCourseInput) numeroCourseInput.focus();
         return;
     }
@@ -523,7 +580,7 @@ window.validateConfig = function(mode) {
     const isOfficial = result.isOfficial;
 
     if (!cadreur) {
-        showStatus('Nom ou numéro invalide', 'error');
+        showStatus(t('status.error.invalidName'), 'error');
         return;
     }
 
@@ -545,7 +602,7 @@ window.validateConfig = function(mode) {
     }
 
     if (!camera) {
-        showStatus('Veuillez sélectionner une caméra', 'error');
+        showStatus(t('status.error.selectCamera'), 'error');
         return;
     }
 
@@ -556,7 +613,7 @@ window.validateConfig = function(mode) {
 
     // Valider la date
     if (!shootDate || !shootDate.value) {
-        showStatus('Veuillez sélectionner une date de tournage', 'error');
+        showStatus(t('status.error.selectDate'), 'error');
         return;
     }
 
@@ -565,15 +622,15 @@ window.validateConfig = function(mode) {
     const projectName = projectNameInput ? projectNameInput.value.trim() : '';
 
     if (!projectName) {
-        console.warn('[PWA] ⚠️ projectName vide - token peut-être pas encore validé');
-        // Tenter de valider le token maintenant pour récupérer le projectName
-        showStatus('Validation en cours...', 'warning');
+        console.warn('[PWA] ⚠️ projectName vide - token peut-etre pas encore valide');
+        // Tenter de valider le token maintenant pour recuperer le projectName
+        showStatus(t('status.warning.validating'), 'warning');
         OGMIT.validateToken(token).then(valid => {
             if (valid) {
-                // Relancer validateConfig après validation
+                // Relancer validateConfig apres validation
                 validateConfig(mode);
             } else {
-                showStatus('Mode invité non activé. Contactez l\'administrateur.', 'error');
+                showStatus(t('status.error.guestDisabled'), 'error');
             }
         });
         return;
@@ -587,24 +644,17 @@ window.validateConfig = function(mode) {
     OGMIT.config.camera = camera;
     OGMIT.config.shootDate = shootDate.value;
 
-    // v13.0: Sauvegarder les données si "Se souvenir de moi" est coché
-    const rememberCheckbox = document.getElementById('rememberMe');
-    if (rememberCheckbox) {
-        OGMIT.setRememberMe(rememberCheckbox.checked);
-        if (rememberCheckbox.checked) {
-            OGMIT.saveGuestData(nom, numero, camera);
-        } else {
-            OGMIT.clearGuestData();
-        }
-    }
+    // v13.3.2: Sauvegarde automatique des données (plus de checkbox)
+    OGMIT.saveGuestData(nom, numero, camera);
 
-    // Mettre à jour le résumé
+    // Mettre à jour le résumé (v13.5.2: traduction + numéro de course)
     const summary = document.getElementById('configSummary');
     if (summary) {
         summary.innerHTML = `
-            <strong>Cadreur:</strong> ${cadreur} |
-            <strong>Caméra:</strong> ${camera} |
-            <strong>Date:</strong> ${shootDate.value}
+            <strong>${t('summary.name')}:</strong> ${escapeHtml(nom)} |
+            <strong>${t('summary.number')}:</strong> ${escapeHtml(numero)} |
+            <strong>${t('summary.camera')}:</strong> ${escapeHtml(camera)} |
+            <strong>${t('summary.date')}:</strong> ${shootDate.value}
         `;
     }
 
@@ -622,15 +672,15 @@ function updateUploadUI(mode) {
     const hint = document.getElementById('dropZoneHint');
 
     if (mode === 'folder') {
-        if (title) title.textContent = 'Sélection de la carte';
+        if (title) title.textContent = t('section.folderSelect');
         if (icon) icon.textContent = '📁';
-        if (text) text.textContent = 'Glissez votre dossier ici';
-        if (hint) hint.textContent = 'ou cliquez pour sélectionner un dossier';
+        if (text) text.textContent = t('drop.folder');
+        if (hint) hint.textContent = t('drop.hintFolder');
     } else {
-        if (title) title.textContent = 'Sélection des fichiers';
+        if (title) title.textContent = t('section.filesSelect');
         if (icon) icon.textContent = '📄';
-        if (text) text.textContent = 'Glissez vos fichiers ici';
-        if (hint) hint.textContent = 'ou cliquez pour sélectionner des fichiers';
+        if (text) text.textContent = t('drop.files');
+        if (hint) hint.textContent = t('drop.hintFiles');
     }
 }
 

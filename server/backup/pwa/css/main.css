@@ -1,14 +1,15 @@
+        /* v13.3.1: B1 Web Upload - Rose/Magenta sombre (base #E4309B) */
         :root {
-            --primary: #4f46e5;
-            --primary-dark: #4338ca;
+            --primary: #E4309B;
+            --primary-dark: #b82579;
             --success: #10b981;
             --warning: #f59e0b;
             --error: #ef4444;
-            --bg-dark: #1a1a2e;
-            --bg-card: #16213e;
+            --bg-dark: #120810;
+            --bg-card: #1f0d18;
             --text: #e2e8f0;
-            --text-muted: #94a3b8;
-            --border: #334155;
+            --text-muted: #9ca3af;
+            --border: #2a1520;
         }
 
         * {
@@ -31,6 +32,20 @@
             padding: 20px;
         }
 
+        /* v13.3.2: Logo événement centré - margins minimales */
+        .event-logo-container {
+            text-align: center;
+            padding: 8px 0 12px 0;
+        }
+
+        .event-logo {
+            max-width: 280px;
+            width: 100%;
+            height: auto;
+            opacity: 0.95;
+        }
+
+        /* Ancien header (legacy) */
         header {
             text-align: center;
             padding: 20px 0;
@@ -52,6 +67,12 @@
             padding: 24px;
             margin-bottom: 20px;
             border: 1px solid var(--border);
+        }
+
+        /* v13.3.1: Liseré événement #E4309B */
+        .card-event-border {
+            border: 2px solid #E4309B;
+            box-shadow: 0 0 15px rgba(228, 48, 155, 0.15);
         }
 
         .card h2 {
@@ -115,6 +136,25 @@
             .form-row,
             .form-row-responsive {
                 grid-template-columns: 1fr;
+                gap: 8px;
+                margin-bottom: 8px;
+            }
+
+            /* v13.3.2: Espacements réduits sur mobile */
+            .form-group {
+                margin-bottom: 10px;
+            }
+
+            .container {
+                padding: 12px;
+            }
+
+            .card {
+                padding: 16px;
+            }
+
+            .event-logo-container {
+                padding: 4px 0 8px 0;
             }
         }
 
@@ -310,11 +350,15 @@
             color: var(--text-muted);
         }
 
-        /* File List */
+        /* File List - v13.3.2: Positionnée après les boutons */
         .file-list {
-            max-height: 300px;
+            max-height: 250px;
             overflow-y: auto;
-            margin-top: 16px;
+            margin-top: 8px;
+        }
+
+        .file-list:empty {
+            display: none;
         }
 
         .file-item {
@@ -545,6 +589,35 @@
             font-size: 0.95rem;
         }
 
+        /* v13.3.2: Récapitulatif très compact (vérification) */
+        .summary-compact {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            padding: 6px 10px;
+            margin-bottom: 12px;
+            background: transparent;
+            border-left: 2px solid var(--border);
+            line-height: 1.4;
+        }
+
+        .summary-compact strong {
+            color: var(--text);
+            font-weight: 500;
+        }
+
+        /* v13.3.2: Résumé fichiers compact */
+        .file-summary-compact {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            margin-top: 16px;
+            padding-top: 12px;
+            border-top: 1px solid var(--border);
+        }
+
+        .file-summary-compact:empty {
+            display: none;
+        }
+
         /* Hidden file input */
         #fileInput {
             display: none;
@@ -723,4 +796,49 @@
             color: var(--text-muted);
             font-size: 0.75rem;
             margin-left: auto;
+        }
+
+        /* ============================================================
+           v13.4.0: SELECTEUR DE LANGUE
+           ============================================================ */
+        /* v13.5.1: Sélecteur de langue en haut à gauche */
+        .lang-selector {
+            position: fixed;
+            top: 12px;
+            left: 12px;
+            z-index: 1000;
+            background: var(--bg-card);
+            border: 2px solid var(--border);
+            color: var(--text);
+            font-size: 1rem;
+            font-weight: 600;
+            padding: 8px 14px;
+            border-radius: 8px;
+            cursor: pointer;
+            opacity: 0.9;
+            transition: opacity 0.2s, background 0.2s, transform 0.2s, border-color 0.2s;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .lang-selector:hover {
+            opacity: 1;
+            background: var(--primary-dark);
+            color: white;
+            border-color: var(--primary);
+            transform: scale(1.05);
+        }
+
+        .lang-selector:active {
+            transform: scale(0.98);
+        }
+
+        @media (max-width: 600px) {
+            .lang-selector {
+                top: 8px;
+                left: 8px;
+                padding: 6px 10px;
+                font-size: 0.9rem;
+            }
         }

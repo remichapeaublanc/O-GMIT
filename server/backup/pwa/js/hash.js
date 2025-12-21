@@ -255,11 +255,11 @@ async function handleCardIdentification(result, quickManifest) {
 
         return await showDecisionModal({
             icon: '⚠️',
-            title: 'Fichiers déjà importés',
-            message: `Ces ${count} fichiers ont déjà été transférés.`,
+            title: t('modal.exactMatch.title'),
+            message: t('modal.exactMatch.message', {count: count}),
             buttons: [
-                { label: 'Annuler', value: 'CANCEL', primary: false },
-                { label: 'Nouvelle copie', value: 'FORCE', primary: true }
+                { label: t('btn.cancel'), value: 'CANCEL', primary: false },
+                { label: t('btn.newCopy'), value: 'FORCE', primary: true }
             ]
         });
     }
@@ -273,14 +273,14 @@ async function handleCardIdentification(result, quickManifest) {
 
             return await showDecisionModal({
                 icon: '📁',
-                title: 'Fichiers existants détectés',
-                message: `${existingCount} fichiers déjà copiés, ${newCount} nouveaux.`,
+                title: t('modal.partialMatch.title'),
+                message: t('modal.partialMatch.message', {existing: existingCount, new: newCount}),
                 existingCount: existingCount,
                 newCount: newCount,
                 buttons: [
-                    { label: 'Annuler', value: 'CANCEL', primary: false },
-                    { label: 'Tout recopier', value: 'FORCE', primary: false },
-                    { label: `${newCount} nouveaux`, value: 'DELTA', primary: true, recommended: true }
+                    { label: t('btn.cancel'), value: 'CANCEL', primary: false },
+                    { label: t('btn.copyAll'), value: 'FORCE', primary: false },
+                    { label: t('btn.newFiles', {count: newCount}), value: 'DELTA', primary: true, recommended: true }
                 ]
             });
         } else {
@@ -300,12 +300,12 @@ async function handleCardIdentification(result, quickManifest) {
 
         const choice = await showDecisionModal({
             icon: '🔄',
-            title: 'Transfert interrompu',
-            message: `Un transfert précédent (${progress}%) peut être repris.`,
+            title: t('modal.resumable.title'),
+            message: t('modal.resumable.message', {progress: progress}),
             buttons: [
-                { label: 'Annuler', value: 'CANCEL', primary: false },
-                { label: 'Recommencer', value: 'FORCE', primary: false },
-                { label: 'Reprendre', value: 'RESUME', primary: true, recommended: true }
+                { label: t('btn.cancel'), value: 'CANCEL', primary: false },
+                { label: t('btn.restart'), value: 'FORCE', primary: false },
+                { label: t('btn.resume'), value: 'RESUME', primary: true, recommended: true }
             ]
         });
 
