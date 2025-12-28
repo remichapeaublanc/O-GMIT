@@ -1,9 +1,9 @@
 # B2 PREP - Contexte Claude Code
 
-**Version brique:** v3.1.0
+**Version brique:** v3.2.0
 **Version globale:** v12.5.0
-**Statut:** FONCTIONNEL (~90% complet)
-**Date:** 2025-12-15
+**Statut:** FONCTIONNEL (~95% complet)
+**Date:** 2025-12-28
 **Audit:** [AUDIT_B2_FINAL_2025-12-15.md](docs/AUDIT_B2_FINAL_2025-12-15.md)
 
 ---
@@ -106,8 +106,9 @@
 ```
 src/
 ├── main.py                     # Point d'entrée FastAPI + auth endpoints
-├── api_v3.py                   # Router API v3 (~1800 lignes)
+├── api_v3.py                   # Router API v3 (~1900 lignes)
 ├── orchestrator_v3.py          # Pipeline automatique (~330 lignes)
+├── organizer_service.py        # Organisation photos/sons (duplication)
 ├── brique1_sync_v3.py          # Synchronisation avec B1
 ├── config.py                   # Configuration centralisée
 ├── auth.py                     # Authentification par token (partagé B1)
@@ -188,9 +189,20 @@ src/
 1. [AUTO] Sync B1 → Tâches créées (READY)
 2. [USER] Clique "Traiter" → Scan démarre (SCANNING)
 3. [AUTO] Worker-meta scanne → (SCANNED)
-4. [AUTO] Queue proxy → (QUEUED)
-5. [AUTO] Worker claim → (PROXYING)
-6. [AUTO] Proxies générés → (DONE)
+4. [AUTO] Organisation photos → PHOTOS/, sons → SOUNDS/
+5. [AUTO] Queue proxy vidéo → (QUEUED)
+6. [AUTO] Worker claim → (PROXYING)
+7. [AUTO] Proxies générés → (DONE)
+```
+
+### Dossiers de sortie (structure miroir)
+
+```
+/PROJECT/
+├── RUSHES/     # Source de vérité (B1)
+├── PROXIES/    # Proxies vidéo générés
+├── PHOTOS/     # Photos dupliquées (structure miroir)
+└── SOUNDS/     # Sons dupliqués (structure miroir)
 ```
 
 ---
@@ -230,6 +242,8 @@ class TaskStatus(Enum):
 | `/api/tasks/{id}/resume-ffmpeg` | POST | Token | SIGCONT FFmpeg |
 | `/api/tasks/{id}/kill-ffmpeg` | POST | **Admin** | Kill FFmpeg |
 | `/api/tasks/{id}` | DELETE | **Admin** | Supprime tâche |
+| `/api/tasks/{id}/organization` | GET | Token | Statut organisation photos/sons |
+| `/api/tasks/{id}/organize` | POST | Token | Déclenche organisation manuelle |
 
 ### Workers (`/api/workers`)
 | Endpoint | Méthode | Auth | Description |
@@ -262,11 +276,11 @@ Le worker-meta classe les fichiers en 7 catégories (config: `file_categories.ya
 
 | Catégorie | Critères | Action |
 |-----------|----------|--------|
-| VIDEO_MASTER | Extension vidéo + résolution >= 1080p | Proxy à générer |
+| VIDEO_MASTER | Extension vidéo + résolution >= 1080p | Proxy → PROXIES/ |
 | VIDEO_PROXY | Extension vidéo + résolution <= 720p | Ignorer |
 | VIDEO_UNKNOWN | Extension vidéo + résolution ambiguë | À clarifier |
-| AUDIO | .wav, .mp3, .aac, .aiff, .flac | Comptage |
-| PHOTO | .jpg, .jpeg, .png, .tiff, .raw, .arw, .dng | Comptage |
+| AUDIO | .wav, .mp3, .aac, .aiff, .flac | Copie → SOUNDS/ |
+| PHOTO | .jpg, .jpeg, .png, .tiff, .raw, .arw, .dng | Copie → PHOTOS/ |
 | SYMBIOTE | .xml, .srt, .ale, .bim, .sidecar | Métadonnées |
 | SYSTEM | .ds_store, thumbs.db, .tmp | Ignorer |
 
@@ -300,7 +314,8 @@ curl -s http://192.168.1.200:9002/health | python3 -m json.tool
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-15 | **v3.1.0** | Authentification token (identique B1), routes admin protégées |
+| 2025-12-28 | **v3.2.0** | Organisation photos/sons (duplication vers PHOTOS/ et SOUNDS/) |
+| 2025-12-15 | v3.1.0 | Authentification token (identique B1), routes admin protégées |
 | 2025-12-15 | v3.0.0 | Architecture v3 (3 bases SQLite), multi-workers, pipeline 3 modes |
 | 2025-12-13 | v2.5.0 | Tests parallélisation workers |
 | 2025-12-12 | v2.0.0 | Dashboard React, API v2 |
