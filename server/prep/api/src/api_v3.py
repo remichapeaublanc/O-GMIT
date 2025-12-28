@@ -3,8 +3,10 @@ O-GMIT B2 Prep - API Router
 ============================
 Routeur API principal utilisant l'architecture 3 bases de données.
 
-Version: 3.1.0
-Date: 2025-12-15
+Version: 3.2.0
+Date: 2025-12-28
+
+v3.2.0: Notification B1 via EventBus pour PROXY_READY/FAILED
 
 Endpoints:
     /api/tasks           - CRUD tâches (protégé par token)
@@ -18,12 +20,43 @@ Authentification:
     - Routes admin: /debug/reset, kill-ffmpeg, delete tasks (admin requis)
 """
 
+import os
+import sys
 import logging
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel, Field
+
+# =============================================================================
+# EVENTBUS INTEGRATION (v3.2.0)
+# =============================================================================
+_eventbus_available = False
+_eventbus = None
+
+def _init_eventbus():
+    """Initialise l'EventBus si disponible."""
+    global _eventbus_available, _eventbus
+
+    shared_path = "/app/mnt_shared"
+    if shared_path not in sys.path:
+        sys.path.insert(0, shared_path)
+
+    try:
+        from messaging import get_event_bus
+        _eventbus = get_event_bus()
+        _eventbus_available = True
+        logging.getLogger(__name__).info("EventBus initialisé pour notifications B1 (api_v3)")
+    except ImportError as e:
+        logging.getLogger(__name__).debug(f"Module messaging non disponible: {e}")
+        _eventbus_available = False
+    except Exception as e:
+        logging.getLogger(__name__).error(f"Erreur init EventBus: {e}")
+        _eventbus_available = False
+
+# Initialiser au chargement du module
+_init_eventbus()
 
 from db import (
     get_db,
@@ -483,14 +516,31 @@ async def worker_release_task(
 
     task_id = worker.current_task_id
 
+    # v3.2.0: Récupérer la tâche pour notifier B1
+    task = db.tasks.get_task(task_id)
+    b1_job_id = task.b1_job_id if task else None
+
     # Gérer le nouveau statut explicitement
     if new_status == "ERROR":
         # Tâche annulée ou en erreur - marquer comme ERROR
-        db.tasks.update_status(task_id, TaskStatus.ERROR, changed_by=f"worker_{worker_id}", message=error or "Annulée")
+        db.tasks.update_status(
+            task_id, TaskStatus.ERROR,
+            changed_by=f"worker_{worker_id}",
+            message=error or "Annulée",
+            proxy_error=error or "Erreur lors de la génération des proxies"
+        )
         # IMPORTANT: Nettoyer l'assignation pour permettre un re-claim après re-queue
         db.tasks.clear_assignment(task_id)
         db.queues.clear_worker_task(worker_id)
         logger.info(f"Task {task_id} released as ERROR by worker {worker_id}")
+        # v3.2.0: Notifier B1 de l'échec
+        if b1_job_id:
+            _notify_b1_proxy_status(
+                b1_job_id=b1_job_id,
+                task_id=task_id,
+                status="FAILED",
+                error=error or "Erreur lors de la génération des proxies"
+            )
     elif new_status == "QUEUED":
         # Remettre en queue (worker désactivé)
         db.tasks.release_from_worker(task_id, worker_id)
@@ -501,9 +551,24 @@ async def worker_release_task(
         db.tasks.complete_proxy(task_id, error=None)  # La méthode détecte les erreurs via proxies_failed
         db.queues.clear_worker_task(worker_id)
         logger.info(f"Task {task_id} completed with errors by worker {worker_id}")
+        # v3.2.0: Notifier B1 (avec erreurs partielles)
+        if b1_job_id:
+            _notify_b1_proxy_status(
+                b1_job_id=b1_job_id,
+                task_id=task_id,
+                status="READY_WITH_ERRORS",
+                error="Certains proxies ont échoué"
+            )
     else:
         # Comportement par défaut : terminée normalement ou selon l'erreur
         db.release_task_from_worker(worker_id, task_id, error)
+        # v3.2.0: Notifier B1 du succès
+        if b1_job_id and not error:
+            _notify_b1_proxy_status(
+                b1_job_id=b1_job_id,
+                task_id=task_id,
+                status="READY"
+            )
 
     return {
         "status": "released",
@@ -756,6 +821,9 @@ async def worker_meta_heartbeat(
     Heartbeat du worker-meta (scan).
 
     Retourne si le worker doit s'arrêter.
+
+    NOTE: Endpoint legacy, conservé pour rétrocompatibilité.
+    Nouveaux workers utilisent /scan/workers/{id}/heartbeat
     """
     db = get_db()
     config = db.queues.get_config()
@@ -764,6 +832,237 @@ async def worker_meta_heartbeat(
         "status": "ok",
         "stop_requested": config.global_pause,
         "timestamp": datetime.utcnow().isoformat()
+    }
+
+
+# =============================================================================
+# WORKERS-META MULTI-WORKERS (Architecture redondante v1.0)
+# =============================================================================
+# Comme les workers proxy, les workers-meta ont maintenant:
+# - Un WORKER_META_ID (1 ou 2)
+# - Un système claim/release atomique
+# - Redondance: si un worker tombe, l'autre continue
+# =============================================================================
+
+@router.post("/scan/workers/{worker_id}/heartbeat")
+async def scan_worker_heartbeat(worker_id: int):
+    """
+    Heartbeat d'un worker-meta (scan).
+
+    Retourne l'état du worker pour lui permettre de savoir:
+    - S'il est activé
+    - S'il est en pause
+    - Si la pause globale est active
+    """
+    if worker_id not in (1, 2):
+        raise HTTPException(400, "Worker ID must be 1 or 2")
+
+    db = get_db()
+
+    # Enregistrer le heartbeat et récupérer l'état
+    worker = db.queues.meta_worker_heartbeat(worker_id)
+
+    if not worker:
+        # Premier démarrage - le worker n'existe pas encore
+        # Le schema SQL devrait l'avoir créé, mais on gère le cas
+        return {
+            "worker_enabled": False,
+            "worker_paused": False,
+            "global_pause": True,
+            "message": "Worker not initialized"
+        }
+
+    config = db.queues.get_config()
+
+    return {
+        "worker_enabled": worker.enabled,
+        "worker_paused": worker.paused,
+        "global_pause": config.global_pause,
+        "current_task_id": worker.current_task_id,
+        "status": worker.status.value,
+        "timestamp": datetime.utcnow().isoformat()
+    }
+
+
+@router.post("/scan/workers/{worker_id}/claim")
+async def scan_worker_claim(worker_id: int):
+    """
+    Un worker-meta réclame la prochaine tâche SCANNING disponible.
+
+    Cette opération est ATOMIQUE - évite les race conditions entre workers.
+
+    Le worker doit:
+    1. Appeler cet endpoint pour obtenir une tâche
+    2. Scanner le dossier
+    3. Appeler /scan/result pour soumettre les résultats
+    4. Appeler /scan/workers/{id}/release pour libérer la tâche
+    """
+    if worker_id not in (1, 2):
+        raise HTTPException(400, "Worker ID must be 1 or 2")
+
+    db = get_db()
+
+    # Vérifier le worker
+    worker = db.queues.get_meta_worker(worker_id)
+    if not worker:
+        raise HTTPException(404, f"Worker not found: {worker_id}")
+
+    if not worker.enabled:
+        return {
+            "status": "disabled",
+            "message": f"Worker {worker_id} is disabled"
+        }
+
+    if worker.paused:
+        return {
+            "status": "paused",
+            "message": f"Worker {worker_id} is paused"
+        }
+
+    if worker.current_task_id:
+        return {
+            "status": "busy",
+            "message": f"Worker {worker_id} already has task {worker.current_task_id}",
+            "task_id": worker.current_task_id
+        }
+
+    # Vérifier pause globale
+    config = db.queues.get_config()
+    if config.global_pause:
+        return {
+            "status": "global_pause",
+            "message": "Global pause is active"
+        }
+
+    # Chercher une tâche SCANNING non assignée
+    # (déjà démarrée par l'utilisateur ou auto-démarrée en FULL_AUTO)
+    tasks = db.tasks.get_tasks_by_status(TaskStatus.SCANNING, limit=10)
+
+    # Filtrer les tâches déjà assignées à un autre worker
+    available_task = None
+    for task in tasks:
+        # Vérifier si cette tâche est déjà claim par un autre worker-meta
+        all_workers = db.queues.get_all_meta_workers()
+        is_claimed = any(
+            w.current_task_id == task.id and w.id != worker_id
+            for w in all_workers
+        )
+        if not is_claimed:
+            available_task = task
+            break
+
+    if not available_task:
+        return {
+            "status": "no_task",
+            "message": "No SCANNING task available"
+        }
+
+    # Claim la tâche
+    success = db.queues.claim_scan_task(
+        worker_id,
+        available_task.id,
+        available_task.source_path
+    )
+
+    if not success:
+        return {
+            "status": "claim_failed",
+            "message": "Failed to claim task (race condition?)"
+        }
+
+    logger.info(f"Worker-meta {worker_id} claimed task {available_task.id}")
+
+    return {
+        "status": "claimed",
+        "task": {
+            "id": available_task.id,
+            "source_path": available_task.source_path,
+            "project_name": available_task.project_name,
+            "shoot_date": available_task.shoot_date,
+        }
+    }
+
+
+@router.post("/scan/workers/{worker_id}/release")
+async def scan_worker_release(
+    worker_id: int,
+    success: bool = Query(True),
+    files_found: int = Query(0),
+    error: Optional[str] = Query(None)
+):
+    """
+    Un worker-meta libère sa tâche actuelle.
+
+    Args:
+        worker_id: ID du worker-meta (1 ou 2)
+        success: True si le scan a réussi
+        files_found: Nombre de fichiers trouvés
+        error: Message d'erreur si échec (ex: "Dossier non trouvé")
+
+    Comportement:
+    - success=True: Tâche passe en SCANNED (si /scan/result a été appelé)
+    - success=False: Tâche passe en ERROR avec le message d'erreur
+    """
+    if worker_id not in (1, 2):
+        raise HTTPException(400, "Worker ID must be 1 or 2")
+
+    db = get_db()
+
+    worker = db.queues.get_meta_worker(worker_id)
+    if not worker or not worker.current_task_id:
+        raise HTTPException(400, f"Worker {worker_id} has no task to release")
+
+    task_id = worker.current_task_id
+
+    # Si erreur, mettre la tâche en ERROR
+    if not success:
+        db.tasks.update_status(
+            task_id,
+            TaskStatus.ERROR,
+            changed_by=f"worker_meta_{worker_id}",
+            message=error or "Scan failed"
+        )
+        # Enregistrer l'erreur dans la tâche
+        db.tasks.set_scan_error(task_id, error or "Scan failed")
+        logger.warning(f"Task {task_id} marked as ERROR: {error}")
+
+    # Libérer le worker
+    db.queues.release_scan_task(worker_id, success, files_found, error)
+
+    return {
+        "status": "released",
+        "task_id": task_id,
+        "success": success,
+        "error": error
+    }
+
+
+@router.get("/scan/workers")
+async def get_scan_workers():
+    """Retourne l'état de tous les workers-meta."""
+    db = get_db()
+    return db.queues.get_meta_workers_summary()
+
+
+@router.post("/scan/workers/{worker_id}/enable")
+async def enable_scan_worker(worker_id: int, enabled: bool = Query(True)):
+    """Active/désactive un worker-meta."""
+    if worker_id not in (1, 2):
+        raise HTTPException(400, "Worker ID must be 1 or 2")
+
+    db = get_db()
+    success = db.queues.set_meta_worker_enabled(worker_id, enabled)
+
+    if not success:
+        raise HTTPException(500, f"Failed to update worker {worker_id}")
+
+    action = "enabled" if enabled else "disabled"
+    logger.info(f"Worker-meta {worker_id} {action}")
+
+    return {
+        "status": "ok",
+        "worker_id": worker_id,
+        "enabled": enabled
     }
 
 
@@ -1379,10 +1678,17 @@ async def kill_task_ffmpeg(
     if task.status not in (TaskStatus.PROXYING, TaskStatus.PAUSED_MID_TRANSCODE):
         raise HTTPException(400, f"Task not in PROXYING or PAUSED_MID_TRANSCODE status: {task.status.value}")
 
+    # Message d'erreur pour les tâches arrêtées manuellement
+    manual_stop_error = "Arrêté manuellement par l'utilisateur"
+
     # Trouver le worker qui traite cette tâche
     if not task.assigned_worker_id:
         # Pas de worker assigné, on peut directement mettre en ERROR
-        db.update_task_status(task_id, TaskStatus.ERROR, message="Killed by user (no worker)")
+        db.update_task_status(
+            task_id, TaskStatus.ERROR,
+            message="Killed by user (no worker)",
+            proxy_error=manual_stop_error
+        )
         return {
             "status": "killed",
             "message": "Task set to ERROR (no worker assigned)",
@@ -1392,7 +1698,11 @@ async def kill_task_ffmpeg(
     worker = db.queues.get_worker(task.assigned_worker_id)
     if not worker:
         # Worker non trouvé, on peut directement mettre en ERROR
-        db.update_task_status(task_id, TaskStatus.ERROR, message="Killed by user (worker not found)")
+        db.update_task_status(
+            task_id, TaskStatus.ERROR,
+            message="Killed by user (worker not found)",
+            proxy_error=manual_stop_error
+        )
         return {
             "status": "killed",
             "message": "Task set to ERROR (worker not found)",
@@ -1406,7 +1716,11 @@ async def kill_task_ffmpeg(
     logger.info(f"Sent KILL command to worker {task.assigned_worker_id} for task {task_id}")
 
     # Mettre la tâche en ERROR immédiatement
-    db.update_task_status(task_id, TaskStatus.ERROR, message="Killed by user")
+    db.update_task_status(
+        task_id, TaskStatus.ERROR,
+        message="Killed by user",
+        proxy_error=manual_stop_error
+    )
 
     return {
         "status": "kill_requested",
@@ -1694,6 +2008,265 @@ async def get_backup_health():
 
 
 # =============================================================================
+# WEBHOOKS - Communication inter-briques
+# =============================================================================
+# Ces endpoints reçoivent les événements des autres briques.
+# Utilise le système EventBus pour l'idempotence et la traçabilité.
+# =============================================================================
+
+from fastapi import Request, Header
+
+@router.post("/webhook/events")
+async def receive_event(
+    request: Request,
+    x_event_id: Optional[str] = Header(None, alias="X-Event-ID"),
+    x_event_type: Optional[str] = Header(None, alias="X-Event-Type"),
+    x_event_source: Optional[str] = Header(None, alias="X-Event-Source"),
+):
+    """
+    Endpoint unifié pour recevoir les événements inter-briques.
+
+    Headers requis:
+    - X-Event-ID: UUID unique pour idempotence
+    - X-Event-Type: Type d'événement (JOB_VERIFIED, etc.)
+    - X-Event-Source: Brique source (B1_BACKUP, etc.)
+
+    Body JSON:
+    {
+        "event_id": "...",
+        "event_type": "JOB_VERIFIED",
+        "source": "B1_BACKUP",
+        "payload": {...},
+        "created_at": "..."
+    }
+    """
+    import sys
+    import os
+
+    # Ajouter shared au path si nécessaire
+    shared_path = "/app/mnt_shared"
+    if shared_path not in sys.path:
+        sys.path.insert(0, shared_path)
+
+    try:
+        from messaging import get_event_bus, EventType
+    except ImportError:
+        # Fallback si le module n'est pas disponible
+        logger.warning("messaging module not available, processing event directly")
+        data = await request.json()
+        return await _process_event_directly(data)
+
+    bus = get_event_bus()
+
+    # Récupérer l'event_id depuis header ou body
+    data = await request.json()
+    event_id = x_event_id or data.get("event_id")
+
+    if not event_id:
+        raise HTTPException(400, "Missing event_id (header X-Event-ID or body)")
+
+    # Vérification idempotence
+    if bus.is_already_processed(event_id):
+        logger.debug(f"Event {event_id[:8]}... already processed, skipping")
+        return {
+            "status": "already_processed",
+            "event_id": event_id
+        }
+
+    # Traiter l'événement selon son type
+    event_type = x_event_type or data.get("event_type")
+    payload = data.get("payload", {})
+
+    try:
+        if event_type == "JOB_VERIFIED":
+            result = await _handle_job_verified(payload)
+        elif event_type == "JOB_DELETED":
+            result = await _handle_job_deleted(payload)
+        elif event_type == "JOB_PATH_CHANGED":
+            result = await _handle_job_path_changed(payload)
+        else:
+            logger.warning(f"Unknown event type: {event_type}")
+            result = {"status": "ignored", "reason": f"Unknown event type: {event_type}"}
+
+        # Marquer comme traité (idempotence)
+        bus.record_processed(event_id, "B2_PREP")
+
+        return {
+            "status": "processed",
+            "event_id": event_id,
+            "event_type": event_type,
+            "result": result
+        }
+
+    except Exception as e:
+        logger.error(f"Error processing event {event_id[:8]}...: {e}")
+        raise HTTPException(500, f"Error processing event: {str(e)}")
+
+
+@router.post("/webhook/backup-complete")
+async def webhook_backup_complete(request: Request):
+    """
+    Endpoint legacy pour rétrocompatibilité avec B1.
+
+    B1 appelle cet endpoint quand un job passe en VERIFIED_OK.
+    Redirige vers le système d'événements unifié.
+    """
+    data = await request.json()
+
+    # Convertir en format événement
+    job_id = data.get("job_id")
+    if not job_id:
+        raise HTTPException(400, "Missing job_id")
+
+    payload = {
+        "job_id": job_id,
+        "final_path": data.get("final_path"),
+        "operator_name": data.get("operator_name") or data.get("cadreur"),
+        "camera_name": data.get("camera_name") or data.get("camera"),
+        "shoot_date": data.get("shoot_date"),
+        "total_files": data.get("total_files", 0),
+        "total_size": data.get("total_size", 0),
+    }
+
+    result = await _handle_job_verified(payload)
+
+    return {
+        "status": "received",
+        "job_id": job_id,
+        "result": result
+    }
+
+
+async def _handle_job_verified(payload: dict) -> dict:
+    """
+    Traite un événement JOB_VERIFIED (job B1 vérifié OK).
+
+    Crée une tâche B2 si elle n'existe pas déjà.
+    """
+    from pipeline import create_task_from_webhook
+
+    job_id = payload.get("job_id")
+    final_path = payload.get("final_path")
+
+    if not job_id or not final_path:
+        return {"status": "skipped", "reason": "Missing job_id or final_path"}
+
+    # Créer la tâche via pipeline.py
+    task_id = create_task_from_webhook(
+        job_id=job_id,
+        final_path=final_path,
+        operator_name=payload.get("operator_name"),
+        camera_name=payload.get("camera_name"),
+        shoot_date=payload.get("shoot_date"),
+        total_files=payload.get("total_files", 0),
+        total_size=payload.get("total_size", 0),
+    )
+
+    if task_id:
+        logger.info(f"Task {task_id} created from JOB_VERIFIED event (job: {job_id})")
+        return {"status": "created", "task_id": task_id}
+    else:
+        return {"status": "exists", "reason": "Task already exists for this job"}
+
+
+async def _handle_job_deleted(payload: dict) -> dict:
+    """
+    Traite un événement JOB_DELETED (job B1 supprimé/archivé).
+
+    Marque la tâche B2 correspondante comme orpheline pour qu'elle ne soit
+    plus traitée et ne génère plus d'erreurs de chemin non trouvé.
+    """
+    job_id = payload.get("job_id")
+
+    if not job_id:
+        return {"status": "skipped", "reason": "Missing job_id"}
+
+    db = get_db()
+    task = db.tasks.get_task_by_b1_job_id(job_id)
+
+    if not task:
+        return {"status": "not_found", "reason": f"No task for job {job_id}"}
+
+    # Marquer la tâche comme orpheline (ERROR avec message explicite)
+    event = payload.get("event", "JOB_DELETED")
+    actor = payload.get("actor", "B1")
+
+    db.tasks.update_status(
+        task.id,
+        TaskStatus.ERROR,
+        changed_by="event_bus",
+        message=f"Job B1 {event.lower()} par {actor}",
+        scan_error=f"Tâche orpheline: le job B1 {job_id} a été supprimé/archivé"
+    )
+
+    logger.info(f"Task {task.id} marked as orphan (B1 job {job_id} {event.lower()} by {actor})")
+
+    return {"status": "marked_orphan", "task_id": task.id, "event": event}
+
+
+async def _handle_job_path_changed(payload: dict) -> dict:
+    """
+    Traite un événement JOB_PATH_CHANGED (chemin du job B1 modifié).
+
+    Met à jour le source_path de la tâche B2 pour éviter les erreurs
+    de "dossier non trouvé".
+    """
+    job_id = payload.get("job_id")
+    old_path = payload.get("old_path")
+    new_path = payload.get("new_path")
+
+    if not job_id or not new_path:
+        return {"status": "error", "reason": "Missing job_id or new_path in payload"}
+
+    db = get_db()
+    task = db.tasks.get_task_by_b1_job_id(job_id)
+
+    if not task:
+        return {"status": "not_found", "reason": f"No task for job {job_id}"}
+
+    # Mettre à jour le chemin
+    old_source_path = task.source_path
+    db.tasks.update_source_path(task.id, new_path)
+
+    logger.info(
+        f"Task {task.id} source_path updated: {old_source_path} → {new_path} "
+        f"(B1 job {job_id})"
+    )
+
+    return {
+        "status": "path_updated",
+        "task_id": task.id,
+        "old_path": old_source_path,
+        "new_path": new_path
+    }
+
+
+async def _process_event_directly(data: dict) -> dict:
+    """
+    Fallback: traite l'événement directement sans EventBus.
+
+    Utilisé si le module messaging n'est pas disponible.
+    """
+    event_type = data.get("event_type")
+    payload = data.get("payload", {})
+
+    if event_type == "JOB_VERIFIED":
+        result = await _handle_job_verified(payload)
+    elif event_type == "JOB_DELETED":
+        result = await _handle_job_deleted(payload)
+    elif event_type == "JOB_PATH_CHANGED":
+        result = await _handle_job_path_changed(payload)
+    else:
+        result = {"status": "ignored", "reason": f"Unknown event type: {event_type}"}
+
+    return {
+        "status": "processed_directly",
+        "event_type": event_type,
+        "result": result
+    }
+
+
+# =============================================================================
 # HELPERS
 # =============================================================================
 
@@ -1728,6 +2301,9 @@ def _task_to_dict(task) -> dict:
         "proxies_failed": task.proxies_failed,
         "proxies_skipped": task.proxies_skipped,
         "assigned_worker_id": task.assigned_worker_id,
+        # Erreurs
+        "scan_error": task.scan_error,
+        "proxy_error": task.proxy_error,
         "created_at": task.created_at,
         "updated_at": task.updated_at,
     }
@@ -1874,3 +2450,66 @@ async def debug_reset_database(
     except Exception as e:
         logger.error(f"[DEBUG] Reset failed: {e}")
         raise HTTPException(500, f"Reset failed: {str(e)}")
+
+
+# =============================================================================
+# HELPER: NOTIFICATION B1 (v3.2.0)
+# =============================================================================
+
+def _notify_b1_proxy_status(
+    b1_job_id: str,
+    task_id: int,
+    status: str,
+    error: Optional[str] = None
+) -> None:
+    """
+    Notifie B1 du statut de génération proxy.
+
+    Args:
+        b1_job_id: ID du job B1 correspondant
+        task_id: ID de la tâche B2
+        status: Statut (READY, READY_WITH_ERRORS, FAILED)
+        error: Message d'erreur (optionnel)
+    """
+    if not _eventbus_available or not _eventbus:
+        logger.debug(f"EventBus non disponible, notification B1 ignorée: PROXY_{status}")
+        return
+
+    try:
+        from messaging import EventType as MsgEventType, EventSource
+
+        # Mapper le statut vers le type d'événement
+        if status == "FAILED":
+            event_type = MsgEventType.PROXY_FAILED
+        else:
+            event_type = MsgEventType.PROXY_READY
+
+        payload = {
+            "b1_job_id": b1_job_id,
+            "task_id": task_id,
+            "status": status,  # READY, READY_WITH_ERRORS, FAILED
+        }
+        if error:
+            payload["error"] = error
+
+        # URL du webhook B1
+        backup_webhook_url = os.environ.get(
+            "BACKUP_WEBHOOK_URL",
+            "http://ogmit-backup-api:9001/api/webhook/prep-events"
+        )
+
+        event_id = _eventbus.publish(
+            event_type=event_type,
+            source=EventSource.B2_PREP,
+            target=EventSource.B1_BACKUP,
+            payload=payload,
+            target_url=backup_webhook_url,
+        )
+
+        logger.info(
+            f"[Task {task_id}] PROXY_{status} publié vers B1 "
+            f"(job={b1_job_id}, event_id={event_id[:8]}...)"
+        )
+
+    except Exception as e:
+        logger.warning(f"Erreur notification B1 pour PROXY_{status}: {e}")

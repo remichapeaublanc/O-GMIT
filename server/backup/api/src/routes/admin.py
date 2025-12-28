@@ -1,16 +1,47 @@
 """
-Routes Admin - O-GMIT API v10.17.8
+Routes Admin - O-GMIT API v10.17.9
 Endpoints d'administration (backup, nettoyage, tokens, logs)
 
+v10.17.9: Notification B2 via EventBus lors d'archivage/suppression
 v10.17.8: Ajout endpoint /api/admin/logs pour lecture des logs API
 """
 import os
+import sys
 import logging
 from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks
 
 from auth import verify_token, reload_tokens, check_permission
+
+# =============================================================================
+# EVENTBUS INTEGRATION (v10.17.9)
+# =============================================================================
+_eventbus_available = False
+_eventbus = None
+
+def _init_eventbus():
+    """Initialise l'EventBus si disponible."""
+    global _eventbus_available, _eventbus
+
+    shared_path = "/app/mnt_shared"
+    if shared_path not in sys.path:
+        sys.path.insert(0, shared_path)
+
+    try:
+        from messaging import get_event_bus
+        _eventbus = get_event_bus()
+        _eventbus_available = True
+        logging.getLogger(__name__).info("EventBus initialisé pour notifications B2 (admin)")
+    except ImportError as e:
+        logging.getLogger(__name__).warning(f"Module messaging non disponible: {e}")
+        _eventbus_available = False
+    except Exception as e:
+        logging.getLogger(__name__).error(f"Erreur init EventBus: {e}")
+        _eventbus_available = False
+
+# Initialiser au chargement du module
+_init_eventbus()
 
 # BLOC-01: Import SSE pour broadcast après block/unblock
 try:
@@ -98,6 +129,9 @@ def admin_archive_job_endpoint(job_id: str, token_info: Dict = Depends(verify_to
 
     success = archive_specific_job(job_id)
     if success:
+        # Note: L'archivage est purement cosmétique (affichage dans B1).
+        # Le job et ses fichiers existent toujours, B2 doit les traiter normalement.
+        # Pas de notification vers B2 pour un archivage.
         return {"status": "success"}
     raise HTTPException(status_code=404, detail="Job not found")
 
@@ -218,6 +252,20 @@ def admin_delete_job(job_id: str, token_info: Dict = Depends(verify_token)):
 
     if not result["success"]:
         raise HTTPException(status_code=404, detail=result["message"])
+
+    # v10.17.9: Notifier B2 de la suppression pour synchronisation
+    deleted_job = result.get("deleted_job", {})
+    _notify_b2_job_event(
+        "JOB_DELETED",
+        job_id,
+        token_info.get("name", "Inconnu"),
+        extra_payload={
+            "final_path": deleted_job.get("final_path") or deleted_job.get("destination_path"),
+            "project_name": deleted_job.get("project_name"),
+            "cadreur": deleted_job.get("cadreur"),
+            "camera": deleted_job.get("camera"),
+        }
+    )
 
     return {
         "status": "deleted",
@@ -567,3 +615,77 @@ def _format_size(size_bytes: int) -> str:
         return f"{size_bytes / 1024:.1f} Ko"
     else:
         return f"{size_bytes / (1024 * 1024):.1f} Mo"
+
+
+# =============================================================================
+# HELPER: NOTIFICATION B2 (v10.17.9)
+# =============================================================================
+
+def _notify_b2_job_event(
+    event_type: str,
+    job_id: str,
+    actor: str,
+    extra_payload: Optional[Dict] = None
+) -> None:
+    """
+    Notifie B2 d'un événement sur un job via EventBus.
+
+    Note: JOB_ARCHIVED n'est PAS notifié (archivage = affichage seulement dans B1,
+    le job existe toujours et B2 doit le traiter normalement).
+
+    Args:
+        event_type: Type d'événement (JOB_DELETED, JOB_PATH_CHANGED)
+        job_id: ID du job concerné
+        actor: Nom de l'utilisateur qui a effectué l'action
+        extra_payload: Données supplémentaires (optionnel)
+    """
+    if not _eventbus_available or not _eventbus:
+        logger.debug(f"EventBus non disponible, notification B2 ignorée: {event_type}")
+        return
+
+    try:
+        from messaging import EventType as MsgEventType, EventSource
+
+        # Mapper le type d'événement
+        # Note: JOB_ARCHIVED n'est PAS notifié à B2 (archivage = affichage seulement)
+        event_type_map = {
+            "JOB_DELETED": MsgEventType.JOB_DELETED,
+            "JOB_PATH_CHANGED": MsgEventType.JOB_PATH_CHANGED,
+        }
+
+        msg_event_type = event_type_map.get(event_type)
+        if not msg_event_type:
+            logger.warning(f"Type d'événement inconnu: {event_type}")
+            return
+
+        # Construire le payload
+        payload = {
+            "job_id": job_id,
+            "event": event_type,
+            "actor": actor,
+        }
+        if extra_payload:
+            payload.update(extra_payload)
+
+        # URL du webhook B2
+        prep_webhook_url = os.environ.get(
+            "PREP_WEBHOOK_URL",
+            "http://ogmit-prep-api:9002/api/webhook/events"
+        )
+
+        # Publier l'événement
+        event_id = _eventbus.publish(
+            event_type=msg_event_type,
+            source=EventSource.B1_BACKUP,
+            target=EventSource.B2_PREP,
+            payload=payload,
+            target_url=prep_webhook_url,
+        )
+
+        logger.info(
+            f"[Job {job_id}] Événement {event_type} publié vers B2 "
+            f"(event_id={event_id[:8]}...)"
+        )
+
+    except Exception as e:
+        logger.warning(f"Erreur notification B2 pour {event_type}: {e}")

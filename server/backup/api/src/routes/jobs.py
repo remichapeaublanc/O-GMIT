@@ -1,18 +1,49 @@
 """
-Routes Jobs - O-GMIT API v10.19.7
+Routes Jobs - O-GMIT API v10.19.8
 Gestion des jobs de transfert (création, mise à jour, vérification)
 
+v10.19.8: Notification B2 via EventBus lors de modification métadonnées
 v10.19.7: Le serveur calcule final_path à la création du job
          Respect de ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md: "Le Serveur décide, l'Agent obéit"
 """
 import os
+import sys
 import re
 import time
 import uuid
 import logging
-from typing import Dict
+from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+
+# =============================================================================
+# EVENTBUS INTEGRATION (v10.19.8)
+# =============================================================================
+_eventbus_available = False
+_eventbus = None
+
+def _init_eventbus():
+    """Initialise l'EventBus si disponible."""
+    global _eventbus_available, _eventbus
+
+    shared_path = "/app/mnt_shared"
+    if shared_path not in sys.path:
+        sys.path.insert(0, shared_path)
+
+    try:
+        from messaging import get_event_bus
+        _eventbus = get_event_bus()
+        _eventbus_available = True
+        logging.getLogger(__name__).info("EventBus initialisé pour notifications B2 (jobs)")
+    except ImportError as e:
+        logging.getLogger(__name__).debug(f"Module messaging non disponible: {e}")
+        _eventbus_available = False
+    except Exception as e:
+        logging.getLogger(__name__).error(f"Erreur init EventBus: {e}")
+        _eventbus_available = False
+
+# Initialiser au chargement du module
+_init_eventbus()
 
 # Chemin de montage NAS dans le container Docker
 NAS_MOUNT_PATH = os.environ.get("NAS_MOUNT", "/app/mnt_data")
@@ -749,6 +780,17 @@ def api_update_job_metadata(
             total_size_bytes=result.get("total_size_bytes", 0)
         )
 
+        # v10.19.8: Notifier B2 du changement de chemin
+        old_path = result.get("old_path", "")
+        new_path = result.get("new_path", "")
+        if old_path and new_path and old_path != new_path:
+            _notify_b2_path_changed(
+                job_id=job_id,
+                old_path=old_path,
+                new_path=new_path,
+                actor=token_info['name']
+            )
+
         return {
             "status": "success",
             "message": "Métadonnées mises à jour avec succès",
@@ -821,3 +863,59 @@ def api_preview_metadata_update(
         return preview
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+# =============================================================================
+# HELPER: NOTIFICATION B2 (v10.19.8)
+# =============================================================================
+
+def _notify_b2_path_changed(
+    job_id: str,
+    old_path: str,
+    new_path: str,
+    actor: str
+) -> None:
+    """
+    Notifie B2 d'un changement de chemin pour synchronisation.
+
+    Args:
+        job_id: ID du job concerné
+        old_path: Ancien chemin
+        new_path: Nouveau chemin
+        actor: Nom de l'utilisateur qui a effectué l'action
+    """
+    if not _eventbus_available or not _eventbus:
+        logger.debug(f"EventBus non disponible, notification B2 ignorée: JOB_PATH_CHANGED")
+        return
+
+    try:
+        from messaging import EventType as MsgEventType, EventSource
+
+        payload = {
+            "job_id": job_id,
+            "old_path": old_path,
+            "new_path": new_path,
+            "actor": actor,
+        }
+
+        # URL du webhook B2
+        prep_webhook_url = os.environ.get(
+            "PREP_WEBHOOK_URL",
+            "http://ogmit-prep-api:9002/api/webhook/events"
+        )
+
+        event_id = _eventbus.publish(
+            event_type=MsgEventType.JOB_PATH_CHANGED,
+            source=EventSource.B1_BACKUP,
+            target=EventSource.B2_PREP,
+            payload=payload,
+            target_url=prep_webhook_url,
+        )
+
+        logger.info(
+            f"[Job {job_id}] JOB_PATH_CHANGED publié vers B2 "
+            f"({old_path} → {new_path}, event_id={event_id[:8]}...)"
+        )
+
+    except Exception as e:
+        logger.warning(f"Erreur notification B2 pour JOB_PATH_CHANGED: {e}")
