@@ -5,10 +5,33 @@
  * - Push notes vers serveur
  * - Confirmation serveur
  * - Archivage local après confirmation
+ *
+ * v1.3.0 - Support HTTPS automatique (same-origin)
  */
 
-const API_BASE = '/api';
-const API_TOKEN_KEY = 'api_token';
+// Détection du mode HTTPS (reverse proxy Synology)
+const IS_HTTPS = window.location.protocol === 'https:';
+
+// Configuration des serveurs
+// En HTTPS: utilise automatiquement le même domaine (nginx proxy)
+// En HTTP: utilise l'IP configurée avec port 8030
+const SERVER_CONFIG = {
+    // En HTTPS, on utilise le même domaine (le nginx proxy vers l'API)
+    httpsUrl: window.location.origin,
+    // En HTTP, URL par défaut avec port PWA
+    defaultUrl: 'http://192.168.1.200:8030',
+    fallbackUrl: 'http://192.168.1.1:8030',
+    connectTimeout: 5000
+};
+
+// Clés de stockage
+const STORAGE_KEYS = {
+    serverUrl: 'server_url',
+    workingUrl: 'working_url',
+    apiToken: 'api_token',
+    defaultOperator: 'default_operator',
+    defaultCamera: 'default_camera'
+};
 
 // Retry configuration
 const RETRY_CONFIG = {
@@ -26,6 +49,11 @@ class SyncManager {
         this.apiToken = null;
         this.retryCount = 0;
 
+        // URLs de serveur
+        this.serverUrl = null;
+        this.workingUrl = null;
+        this.isConfigured = false;
+
         this.init();
     }
 
@@ -39,7 +67,14 @@ class SyncManager {
 
         // Récupérer l'opérateur et le token
         this.operator = await notesDB.getPreference('operator');
-        this.apiToken = await notesDB.getPreference(API_TOKEN_KEY);
+        this.apiToken = await notesDB.getPreference(STORAGE_KEYS.apiToken);
+
+        // Récupérer les URLs de serveur
+        this.serverUrl = await notesDB.getPreference(STORAGE_KEYS.serverUrl);
+        this.workingUrl = await notesDB.getPreference(STORAGE_KEYS.workingUrl);
+
+        // Vérifier si la configuration est complète
+        this.isConfigured = !!(this.serverUrl && this.apiToken);
 
         // Configurer les listeners réseau
         this.setupNetworkListeners();
@@ -47,7 +82,105 @@ class SyncManager {
         // Mettre à jour le statut initial
         this.updateNetworkStatus();
 
-        console.log('[Sync] Initialized, device:', this.deviceId);
+        console.log('[Sync] Initialized, device:', this.deviceId, 'configured:', this.isConfigured);
+    }
+
+    /**
+     * Obtient l'URL de base de l'API avec logique de fallback
+     * En HTTPS: utilise directement le même domaine (nginx proxy)
+     * En HTTP: workingUrl → serverUrl configurée → fallback
+     * @returns {Promise<string|null>} URL fonctionnelle ou null si aucune ne répond
+     */
+    async getApiBaseUrl() {
+        // En HTTPS, toujours utiliser le même domaine (évite mixed content)
+        if (IS_HTTPS) {
+            console.log('[Sync] HTTPS mode - using same origin:', SERVER_CONFIG.httpsUrl);
+            const isReachable = await this.testServerConnection(SERVER_CONFIG.httpsUrl);
+            return isReachable ? SERVER_CONFIG.httpsUrl : null;
+        }
+
+        // En HTTP, logique de fallback classique
+        const urlsToTry = [];
+
+        console.log('[Sync] HTTP mode - serverUrl:', this.serverUrl, 'workingUrl:', this.workingUrl);
+
+        // 1. D'abord essayer l'URL qui a fonctionné précédemment
+        if (this.workingUrl) {
+            urlsToTry.push(this.workingUrl);
+        }
+
+        // 2. Ensuite l'URL configurée par l'utilisateur
+        if (this.serverUrl && this.serverUrl !== this.workingUrl) {
+            urlsToTry.push(this.serverUrl);
+        }
+
+        // 3. Fallback vers l'IP par défaut
+        if (!urlsToTry.includes(SERVER_CONFIG.fallbackUrl)) {
+            urlsToTry.push(SERVER_CONFIG.fallbackUrl);
+        }
+
+        console.log('[Sync] URLs to try:', urlsToTry);
+
+        // Tester chaque URL
+        for (const url of urlsToTry) {
+            const isReachable = await this.testServerConnection(url);
+            if (isReachable) {
+                // Sauvegarder l'URL qui fonctionne
+                if (url !== this.workingUrl) {
+                    this.workingUrl = url;
+                    await notesDB.savePreference(STORAGE_KEYS.workingUrl, url);
+                    console.log('[Sync] Working URL updated:', url);
+                }
+                return url;
+            }
+        }
+
+        console.log('[Sync] No reachable server found after trying all URLs');
+        return null;
+    }
+
+    /**
+     * Teste la connexion à un serveur (timeout 5s)
+     * @param {string} serverUrl - URL du serveur à tester
+     * @returns {Promise<boolean>} true si le serveur répond
+     */
+    async testServerConnection(serverUrl) {
+        console.log('[Sync] Testing connection to:', serverUrl);
+        try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), SERVER_CONFIG.connectTimeout);
+
+            const response = await fetch(`${serverUrl}/health`, {
+                method: 'GET',
+                cache: 'no-store',
+                signal: controller.signal
+            });
+
+            clearTimeout(timeoutId);
+            console.log('[Sync] Connection test result:', response.ok, 'status:', response.status);
+            return response.ok;
+        } catch (e) {
+            console.error('[Sync] Connection test failed:', e.name, e.message);
+            return false;
+        }
+    }
+
+    /**
+     * Définit l'URL du serveur
+     */
+    async setServerUrl(url) {
+        this.serverUrl = url;
+        this.workingUrl = null; // Reset working URL pour forcer le re-test
+        await notesDB.savePreference(STORAGE_KEYS.serverUrl, url);
+        await notesDB.savePreference(STORAGE_KEYS.workingUrl, null);
+        this.isConfigured = !!(this.serverUrl && this.apiToken);
+    }
+
+    /**
+     * Vérifie si l'application est configurée
+     */
+    checkConfigured() {
+        return this.isConfigured;
     }
 
     setupNetworkListeners() {
@@ -60,39 +193,87 @@ class SyncManager {
             console.log('[Sync] Network: offline');
             this.updateNetworkStatus();
         });
+
+        // Vérification périodique toutes les 30 secondes
+        setInterval(() => {
+            this.updateNetworkStatus();
+        }, 30000);
     }
 
-    updateNetworkStatus() {
+    /**
+     * Obtient l'URL effective du serveur selon le contexte
+     * En HTTPS: utilise le même domaine (nginx proxy)
+     * En HTTP: utilise l'URL configurée ou par défaut
+     */
+    getEffectiveServerUrl() {
+        if (IS_HTTPS) {
+            // En HTTPS, toujours utiliser le même domaine
+            return SERVER_CONFIG.httpsUrl;
+        }
+        // En HTTP, utiliser la configuration
+        return this.workingUrl || this.serverUrl || SERVER_CONFIG.defaultUrl;
+    }
+
+    /**
+     * Teste rapidement si le serveur est accessible (timeout 3s)
+     * @returns {Promise<boolean>}
+     */
+    async checkServerReachable() {
+        const urlToTest = this.getEffectiveServerUrl();
+
+        try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 3000); // 3s timeout court
+
+            const response = await fetch(`${urlToTest}/health`, {
+                method: 'GET',
+                cache: 'no-store',
+                signal: controller.signal
+            });
+
+            clearTimeout(timeoutId);
+            return response.ok;
+        } catch (e) {
+            console.log('[Sync] Server unreachable:', e.name);
+            return false;
+        }
+    }
+
+    async updateNetworkStatus() {
         const statusEl = document.getElementById('sync-status');
         if (!statusEl) return;
 
         const dotEl = statusEl.querySelector('.dot');
         const textEl = statusEl.querySelector('.text');
 
-        if (navigator.onLine) {
+        // Vérification rapide de l'interface réseau
+        if (!navigator.onLine) {
+            dotEl.className = 'dot offline';
+            textEl.textContent = 'Hors ligne';
+            return;
+        }
+
+        // Interface réseau OK, tester le serveur réel
+        dotEl.className = 'dot checking';
+        textEl.textContent = 'Vérification...';
+
+        const serverReachable = await this.checkServerReachable();
+
+        if (serverReachable) {
             dotEl.className = 'dot online';
             textEl.textContent = 'En ligne';
         } else {
             dotEl.className = 'dot offline';
-            textEl.textContent = 'Offline';
+            textEl.textContent = 'Serveur inaccessible';
         }
     }
 
     /**
-     * Vérifie si on peut atteindre l'API
+     * Vérifie si on peut atteindre l'API (avec fallback silencieux)
      */
     async checkApiReachable() {
-        try {
-            const response = await fetch('/health', {
-                method: 'GET',
-                cache: 'no-store',
-                signal: AbortSignal.timeout(5000)
-            });
-            return response.ok;
-        } catch (e) {
-            console.log('[Sync] API not reachable:', e.message);
-            return false;
-        }
+        const apiUrl = await this.getApiBaseUrl();
+        return apiUrl !== null;
     }
 
     /**
@@ -100,7 +281,8 @@ class SyncManager {
      */
     async setApiToken(token) {
         this.apiToken = token;
-        await notesDB.savePreference(API_TOKEN_KEY, token);
+        await notesDB.savePreference(STORAGE_KEYS.apiToken, token);
+        this.isConfigured = !!(this.serverUrl && this.apiToken);
     }
 
     /**
@@ -199,7 +381,7 @@ class SyncManager {
 
         // Vérifier le token
         if (!this.apiToken) {
-            return { success: false, message: 'Token API non configuré' };
+            return { success: false, message: 'Token API non configuré. Allez dans Paramètres.' };
         }
 
         // Vérifier l'opérateur
@@ -212,6 +394,12 @@ class SyncManager {
         this.updateSyncingStatus(true);
 
         try {
+            // 0. Obtenir l'URL du serveur (avec fallback silencieux)
+            const apiBaseUrl = await this.getApiBaseUrl();
+            if (!apiBaseUrl) {
+                return { success: false, message: 'Serveur non accessible. Vérifiez votre connexion WiFi.' };
+            }
+
             // 1. Récupérer les notes à synchroniser
             const notesToSync = await notesDB.getNotesToSync();
 
@@ -219,10 +407,10 @@ class SyncManager {
                 return { success: true, message: 'Aucune note à synchroniser', synced: 0 };
             }
 
-            console.log('[Sync] Notes to sync:', notesToSync.length);
+            console.log('[Sync] Notes to sync:', notesToSync.length, 'to', apiBaseUrl);
 
             // 2. Envoyer au serveur (avec retry automatique)
-            const response = await this.fetchWithRetry(`${API_BASE}/sync`, {
+            const response = await this.fetchWithRetry(`${apiBaseUrl}/api/sync`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -251,7 +439,7 @@ class SyncManager {
 
                 // 4. Confirmer l'archivage auprès du serveur (avec retry)
                 try {
-                    const archiveResponse = await this.fetchWithRetry(`${API_BASE}/sync/confirm-archive`, {
+                    const archiveResponse = await this.fetchWithRetry(`${apiBaseUrl}/api/sync/confirm-archive`, {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
@@ -263,8 +451,8 @@ class SyncManager {
                     });
 
                     if (archiveResponse.ok) {
-                        // 5. Archiver localement
-                        await notesDB.archiveNotes(result.synced_ids);
+                        // 5. Ne pas archiver - garder visible dans "Synchronisées"
+                        // Les notes restent synced: true, archived: false
                         await notesDB.clearSyncQueue(result.synced_ids);
                     }
                 } catch (archiveError) {

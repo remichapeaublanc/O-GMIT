@@ -16,7 +16,8 @@ from config_lists import (
     add_official_camera,
     validate_shoot_date,
     get_date_config,
-    get_client_config
+    get_client_config,
+    add_guest_email
 )
 from constants import (
     AGENT_MACOS_DISCONNECTION_TIMEOUT,
@@ -28,7 +29,7 @@ from constants import (
     DASHBOARD_POLLING_INTERVAL,
     get_pwa_constants
 )
-from models import AddEntryRequest
+from models import AddEntryRequest, GuestEmailRequest
 
 logger = logging.getLogger(__name__)
 
@@ -188,3 +189,19 @@ def api_get_pwa_constants():
     - timeouts: pwa_disconnection, cancelling_auto_cancel
     """
     return get_pwa_constants()
+
+
+@router.post("/guest-email")
+def api_add_guest_email(req: GuestEmailRequest, token_info: Dict = Depends(verify_token_optional)):
+    """
+    v13.6.0: Enregistre l'email d'un invité après un transfert réussi.
+    Accessible avec ou sans token (les invités utilisent le token public).
+    """
+    logger.info(f"Enregistrement email invite: {req.email[:3]}*** (cadreur: {req.cadreur_nom})")
+
+    result = add_guest_email(req.email, req.cadreur_nom, req.camera)
+
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail=result["message"])
+
+    return result

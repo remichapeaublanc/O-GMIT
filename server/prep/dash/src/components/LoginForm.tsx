@@ -1,6 +1,7 @@
 // Formulaire de connexion
 import { useState } from 'react';
-import { Film, Loader2, AlertCircle } from 'lucide-react';
+// v13.3: Film retiré (remplacé par emoji)
+import { Loader2, AlertCircle } from 'lucide-react';
 import { login, AuthResponse } from '../services/api';
 
 interface LoginFormProps {
@@ -39,13 +40,12 @@ export function LoginForm({ onLoginSuccess }: LoginFormProps) {
   return (
     <div className="min-h-screen bg-ogmit-bg flex items-center justify-center p-4">
       <div className="w-full max-w-md">
-        {/* Logo */}
+        {/* Logo - v13.3: Charte graphique unifiee */}
         <div className="text-center mb-8">
           <div className="flex items-center justify-center gap-3 mb-4">
-            <Film className="w-12 h-12 text-ogmit-accent" />
+            <span className="text-5xl">🎬</span>
           </div>
-          <h1 className="text-2xl font-bold text-ogmit-text">O-GMIT Prep</h1>
-          <p className="text-ogmit-text-muted mt-1">Préparation des Rushes</p>
+          <h1 className="text-2xl font-bold text-ogmit-text">Preparation des fichiers</h1>
         </div>
 
         {/* Form */}
@@ -89,7 +89,7 @@ export function LoginForm({ onLoginSuccess }: LoginFormProps) {
         </form>
 
         <p className="text-center text-xs text-ogmit-text-muted mt-6">
-          O-GMIT Prep Dashboard v2.0 - Brique 2
+          Prep Dashboard v3.0
         </p>
       </div>
     </div>

@@ -49,24 +49,47 @@ ports:
     pwa: 8040
 
 # ============================================================
-# URLs PUBLIQUES (Reverse Proxy / Domaines)
+# URLs PUBLIQUES (Reverse Proxy Synology)
 # ============================================================
+# Configuration mise à jour le 2025-12-21
+# Tous les sous-domaines pointent vers localhost via reverse proxy Synology
 
 public_urls:
   # Domaine principal
   domain: "example.com"
 
-  # Brique 1 - Backup
-  backup:
-    api: "https://api-ingest.example.com"
+  # B0 - Hub
+  hub:
     dash: "https://dashboard.example.com"
-    pwa: "https://ingest.example.com"
+
+  # B1 - Backup
+  backup:
+    api: "https://api-backup.example.com"
+    api_ingest: "https://api-ingest.example.com"  # Alias pour PWA
+    dash: "https://dashboard-backup.example.com"
+    pwa: "https://upload.example.com"
+
+  # B2 - Prep
+  prep:
+    api: "https://api-prep.example.com"
+    dash: "https://dashboard-prep.example.com"
+
+  # B3 - Notes
+  notes:
+    api: "https://api-notes.example.com"
+    dash: "https://dashboard-notes.example.com"
+    pwa: "https://notes.example.com"
+
+  # B4 - Edit
+  edit:
+    api: "https://api-edit.example.com"
+    dash: "https://dashboard-edit.example.com"
 
   # Domaines legacy (anciens, gardés pour compatibilité)
   legacy:
     api: "https://api-ingest.example.com"
     dash: "https://dashboard.example.com"
-    pwa: "https://ingest.example.com"
+    pwa: "https://upload.example.com"
 
 # ============================================================
 # CONTAINERS DOCKER

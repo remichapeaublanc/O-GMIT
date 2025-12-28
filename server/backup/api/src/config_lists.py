@@ -29,6 +29,7 @@ CAMERAS_FILE = os.path.join(CONFIG_DIR, "cameras.json")
 CUSTOM_ENTRIES_FILE = os.path.join(CONFIG_DIR, "custom_entries.json")
 SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.yaml")
 CLIENT_CONFIG_FILE = os.path.join(CONFIG_DIR, "client_config.json")
+GUEST_EMAILS_FILE = os.path.join(CONFIG_DIR, "guest_emails.json")
 
 # Lock pour les ecritures concurrentes
 _config_lock = threading.RLock()
@@ -544,3 +545,78 @@ def get_client_config() -> Dict[str, Any]:
     data["urls"] = urls
 
     return data
+
+
+# ============================================================
+# v13.6.0: COLLECTE EMAILS INVITES
+# ============================================================
+
+import re
+from datetime import datetime
+
+# Regex simple pour validation email
+EMAIL_REGEX = re.compile(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
+
+
+def add_guest_email(email: str, cadreur_nom: str = None, camera: str = None) -> Dict[str, Any]:
+    """
+    Enregistre l'email d'un invite apres un transfert reussi.
+    Evite les doublons (case-insensitive).
+
+    Args:
+        email: Adresse email de l'invite
+        cadreur_nom: Nom du cadreur (format NOM-NUMERO)
+        camera: Nom de la camera utilisee
+
+    Returns:
+        {
+            "success": True/False,
+            "message": "...",
+            "added": True/False,
+            "email": "email normalise"
+        }
+    """
+    if not email or not email.strip():
+        return {"success": False, "message": "Email vide", "added": False, "email": ""}
+
+    email = email.strip().lower()
+
+    # Validation format email
+    if not EMAIL_REGEX.match(email):
+        return {"success": False, "message": "Format email invalide", "added": False, "email": email}
+
+    with _config_lock:
+        data = _load_json_file(GUEST_EMAILS_FILE, {"emails": []})
+        emails_list = data.get("emails", [])
+
+        # Verifier doublon (case-insensitive)
+        existing_emails = [e.get("email", "").lower() for e in emails_list if isinstance(e, dict)]
+        if email in existing_emails:
+            return {"success": True, "message": "Email deja enregistre", "added": False, "email": email}
+
+        # Ajouter avec timestamp et infos cadreur
+        new_entry = {
+            "email": email,
+            "registered_at": datetime.now().isoformat(),
+            "cadreur": cadreur_nom or "",
+            "camera": camera or ""
+        }
+        emails_list.append(new_entry)
+        data["emails"] = emails_list
+
+        if _save_json_file(GUEST_EMAILS_FILE, data):
+            logger.info(f"Nouvel email invite enregistre: {email} (cadreur: {cadreur_nom})")
+            return {"success": True, "message": "Email enregistre", "added": True, "email": email}
+        else:
+            return {"success": False, "message": "Erreur sauvegarde", "added": False, "email": email}
+
+
+def get_guest_emails() -> List[Dict[str, Any]]:
+    """
+    Retourne la liste des emails invites enregistres.
+
+    Returns:
+        Liste des emails avec timestamp
+    """
+    data = _load_json_file(GUEST_EMAILS_FILE, {"emails": []})
+    return data.get("emails", [])

@@ -412,6 +412,50 @@ async function registerCustomCamera(cameraName) {
 }
 
 /**
+ * v13.6.0: Enregistre l'email d'un invite apres un transfert reussi.
+ * @param {string} email - Adresse email de l'invite
+ * @returns {Promise<Object>} - Resultat de l'enregistrement
+ */
+async function registerGuestEmail(email) {
+    if (!email || !config.serverUrl) {
+        console.warn('[PWA] registerGuestEmail: parametres manquants');
+        return { success: false, message: t('email.error.missing') };
+    }
+
+    try {
+        const response = await fetch(`${config.serverUrl}/api/config/guest-email`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-API-Token': config.apiToken || GUEST_TOKEN
+            },
+            body: JSON.stringify({
+                email: email,
+                cadreur_nom: config.cadreur || '',
+                camera: config.camera || ''
+            })
+        });
+
+        if (response.ok) {
+            const result = await response.json();
+            if (result.added) {
+                console.log(`[PWA] ✅ Email invite enregistre: ${result.email}`);
+            } else {
+                console.log(`[PWA] ℹ️ Email deja enregistre: ${result.message}`);
+            }
+            return result;
+        } else {
+            const errorData = await response.json().catch(() => ({}));
+            console.warn(`[PWA] ⚠️ Echec enregistrement email: HTTP ${response.status}`);
+            return { success: false, message: errorData.detail || t('email.error.server') };
+        }
+    } catch (e) {
+        console.warn('[PWA] ⚠️ Erreur enregistrement email:', e.message);
+        return { success: false, message: t('email.error.network') };
+    }
+}
+
+/**
  * Vérifie si un nom correspond à un opérateur officiel (crew).
  * Compare en majuscules sans accents.
  * @param {string} nom - Le nom à vérifier (sera sanitized)
@@ -1160,5 +1204,7 @@ Object.assign(window.OGMIT, {
     // v13.0.1: Enregistrement caméra custom
     registerCustomCamera,
     // v13.0.2: Sanitisation caméra custom
-    sanitizeCameraName
+    sanitizeCameraName,
+    // v13.6.0: Enregistrement email invité
+    registerGuestEmail
 });

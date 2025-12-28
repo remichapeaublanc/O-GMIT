@@ -243,7 +243,7 @@ export function Sidebar({
 
       {/* Version */}
       <div className="p-4 text-center text-xs text-ogmit-text-muted border-t border-ogmit-border">
-        O-GMIT Prep v3.0
+        Prep Dashboard v3.0
       </div>
     </aside>
   );

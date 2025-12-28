@@ -1,15 +1,21 @@
 // Service API pour O-GMIT
+// v12.7: SSO via cookies (partagé entre toutes les briques)
 import type { ApiState, SystemStats, ConfigLists, AvailableCard, MetadataPreview, BlockedDevice } from '../types/api';
 
 // Configuration API
 const API_BASE = '/api';
 
-// Token stocké (sera géré par auth plus tard)
+// Token en cache mémoire (évite lectures répétées)
 let apiToken: string | null = null;
 
-// SEC D-02/CRIT-01: Clés de stockage
-const TOKEN_KEY = 'ogmit_token';
-const REMEMBER_KEY = 'ogmit_remember_me';
+// SSO: Clés de cookie partagées entre toutes les briques O-GMIT
+const COOKIE_TOKEN_KEY = 'ogmit_token';
+const COOKIE_USER_KEY = 'ogmit_user';
+const COOKIE_REMEMBER_KEY = 'ogmit_remember';
+
+// Fallback localStorage (migration depuis anciennes versions)
+const LEGACY_TOKEN_KEY = 'ogmit_token';
+const LEGACY_REMEMBER_KEY = 'ogmit_remember_me';
 
 // v11.0.10: ID de session unique pour tracker les connexions dashboard
 // Fallback pour navigateurs sans crypto.randomUUID()
@@ -17,37 +23,88 @@ const dashboardSessionId = typeof crypto !== 'undefined' && crypto.randomUUID
   ? crypto.randomUUID()
   : `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 
-// SEC D-02/CRIT-01: Vérifie si "Se souvenir" est activé
+// =============================================================================
+// COOKIE HELPERS (SSO avec domain partagé)
+// =============================================================================
+
+// SSO: Extraire le domaine racine pour partager les cookies entre sous-domaines
+function getRootDomain(): string {
+  const parts = window.location.hostname.split('.');
+  // Ex: dashboard-backup.example.com -> .example.com
+  if (parts.length >= 2) {
+    return '.' + parts.slice(-2).join('.');
+  }
+  return ''; // IP ou localhost
+}
+const SSO_DOMAIN = getRootDomain();
+console.log('[SSO/B1] Root domain:', SSO_DOMAIN || '(none - IP/localhost)');
+
+function setCookie(name: string, value: string, days?: number): void {
+  let expires = '';
+  if (days !== undefined && days > 0) {
+    expires = `; expires=${new Date(Date.now() + days * 864e5).toUTCString()}`;
+  }
+  const domain = SSO_DOMAIN ? `; domain=${SSO_DOMAIN}` : '';
+  document.cookie = `${name}=${encodeURIComponent(value)}${expires}; path=/${domain}; SameSite=Lax`;
+}
+
+function getCookie(name: string): string | null {
+  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
+  return match ? decodeURIComponent(match[2]) : null;
+}
+
+function deleteCookie(name: string): void {
+  const domain = SSO_DOMAIN ? `; domain=${SSO_DOMAIN}` : '';
+  document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/${domain}`;
+}
+
+// =============================================================================
+// TOKEN MANAGEMENT (SSO via cookies)
+// =============================================================================
+
+// SEC D-02/CRIT-01: Vérifie si "Se souvenir" est activé (via cookie SSO)
 export const isRememberMeEnabled = (): boolean => {
-  try {
-    return localStorage.getItem(REMEMBER_KEY) === 'true';
-  } catch {
-    return false;
+  // Priorité: cookie SSO, puis fallback localStorage
+  const cookieRemember = getCookie(COOKIE_REMEMBER_KEY);
+  if (cookieRemember !== null) {
+    return cookieRemember === 'true';
   }
-};
-
-// SEC D-02/CRIT-01: Active/désactive "Se souvenir"
-export const setRememberMe = (enabled: boolean): void => {
+  // Migration depuis localStorage
   try {
-    if (enabled) {
-      localStorage.setItem(REMEMBER_KEY, 'true');
-    } else {
-      localStorage.removeItem(REMEMBER_KEY);
-      // Migrer le token vers sessionStorage si présent dans localStorage
-      const token = localStorage.getItem(TOKEN_KEY);
-      if (token) {
-        localStorage.removeItem(TOKEN_KEY);
-        sessionStorage.setItem(TOKEN_KEY, token);
-      }
+    const legacyRemember = localStorage.getItem(LEGACY_REMEMBER_KEY);
+    if (legacyRemember !== null) {
+      const enabled = legacyRemember === 'true';
+      setCookie(COOKIE_REMEMBER_KEY, String(enabled), enabled ? 30 : undefined);
+      localStorage.removeItem(LEGACY_REMEMBER_KEY);
+      return enabled;
     }
-  } catch (e) {
-    console.warn('[SEC] Erreur setRememberMe:', e);
-  }
+  } catch { /* ignore */ }
+  return false;
 };
 
-// SEC D-02/CRIT-01: Retourne le bon storage selon préférence
-const getTokenStorage = (): Storage => {
-  return isRememberMeEnabled() ? localStorage : sessionStorage;
+// SEC D-02/CRIT-01: Active/désactive "Se souvenir" (via cookie SSO)
+export const setRememberMe = (enabled: boolean): void => {
+  if (enabled) {
+    // Cookie persistant 30 jours
+    setCookie(COOKIE_REMEMBER_KEY, 'true', 30);
+    // Mettre à jour le token pour être persistant aussi
+    const token = getCookie(COOKIE_TOKEN_KEY);
+    if (token) {
+      setCookie(COOKIE_TOKEN_KEY, token, 7);
+    }
+  } else {
+    // Cookie de session (sans expiration)
+    setCookie(COOKIE_REMEMBER_KEY, 'false');
+    // Le token devient aussi cookie de session
+    const token = getCookie(COOKIE_TOKEN_KEY);
+    if (token) {
+      setCookie(COOKIE_TOKEN_KEY, token);  // Cookie de session
+    }
+  }
+  // Nettoyer legacy
+  try {
+    localStorage.removeItem(LEGACY_REMEMBER_KEY);
+  } catch { /* ignore */ }
 };
 
 export const setApiToken = (token: string, rememberMe?: boolean): void => {
@@ -56,47 +113,59 @@ export const setApiToken = (token: string, rememberMe?: boolean): void => {
   if (rememberMe !== undefined) {
     setRememberMe(rememberMe);
   }
+  // Sauvegarder dans cookie SSO (7 jours si remember, sinon session)
+  const days = isRememberMeEnabled() ? 7 : undefined;
+  setCookie(COOKIE_TOKEN_KEY, token, days);
+  console.log(`[SEC/SSO] Token sauvegardé en cookie ${days ? 'persistant' : 'session'}`);
+  // Nettoyer legacy localStorage/sessionStorage
   try {
-    getTokenStorage().setItem(TOKEN_KEY, token);
-    console.log(`[SEC] Token sauvegardé dans ${isRememberMeEnabled() ? 'localStorage' : 'sessionStorage'}`);
-  } catch (e) {
-    console.warn('[SEC] Erreur sauvegarde token:', e);
-  }
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+  } catch { /* ignore */ }
 };
 
 export const getApiToken = (): string | null => {
   if (!apiToken) {
-    // SEC D-02/CRIT-01: Chercher dans le bon storage, puis fallback
+    // Priorité: cookie SSO
+    apiToken = getCookie(COOKIE_TOKEN_KEY);
+    if (apiToken) return apiToken;
+
+    // Migration: chercher dans localStorage/sessionStorage
     try {
-      apiToken = getTokenStorage().getItem(TOKEN_KEY);
-      if (!apiToken) {
-        // Fallback: chercher dans l'autre storage (migration)
-        const otherStorage = isRememberMeEnabled() ? sessionStorage : localStorage;
-        apiToken = otherStorage.getItem(TOKEN_KEY);
-        if (apiToken) {
-          // Migrer vers le storage préféré
-          getTokenStorage().setItem(TOKEN_KEY, apiToken);
-          otherStorage.removeItem(TOKEN_KEY);
-          console.log('[SEC] Token migré vers le storage préféré');
-        }
+      const legacyToken = localStorage.getItem(LEGACY_TOKEN_KEY) || sessionStorage.getItem(LEGACY_TOKEN_KEY);
+      if (legacyToken) {
+        apiToken = legacyToken;
+        // Migrer vers cookie SSO
+        const days = isRememberMeEnabled() ? 7 : undefined;
+        setCookie(COOKIE_TOKEN_KEY, legacyToken, days);
+        localStorage.removeItem(LEGACY_TOKEN_KEY);
+        sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+        console.log('[SEC/SSO] Token migré depuis storage vers cookie');
       }
-    } catch (e) {
-      console.warn('[SEC] Erreur lecture token:', e);
-    }
+    } catch { /* ignore */ }
   }
   return apiToken;
 };
 
 export const clearApiToken = (): void => {
   apiToken = null;
-  // SEC D-02/CRIT-01: Effacer de tous les storages
+  // SEC D-02/CRIT-01: Effacer cookies SSO et legacy
+  deleteCookie(COOKIE_TOKEN_KEY);
+  deleteCookie(COOKIE_USER_KEY);
+  deleteCookie(COOKIE_REMEMBER_KEY);
   try {
-    localStorage.removeItem(TOKEN_KEY);
-    sessionStorage.removeItem(TOKEN_KEY);
-  } catch (e) {
-    console.warn('[SEC] Erreur suppression token:', e);
-  }
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+    localStorage.removeItem(LEGACY_REMEMBER_KEY);
+  } catch { /* ignore */ }
 };
+
+// SSO: Stocker/récupérer le nom utilisateur dans un cookie partagé
+export const setUserName = (name: string): void => {
+  const days = isRememberMeEnabled() ? 30 : undefined;
+  setCookie(COOKIE_USER_KEY, name, days);
+};
+export const getUserName = (): string | null => getCookie(COOKIE_USER_KEY);
 
 // Headers avec authentification
 const getHeaders = (): HeadersInit => {
@@ -126,10 +195,13 @@ export class NetworkError extends Error {
 }
 
 // v11.1.3: Vérifier si le token existe (SEC D-02/CRIT-01: dans les deux storages)
+// v12.7: SSO - vérifie si un token existe (cookie ou legacy)
 export const hasToken = (): boolean => {
+  // Vérifier cookie SSO
+  if (getCookie(COOKIE_TOKEN_KEY)) return true;
+  // Fallback legacy
   try {
-    return !!(getTokenStorage().getItem(TOKEN_KEY) ||
-              (isRememberMeEnabled() ? sessionStorage : localStorage).getItem(TOKEN_KEY));
+    return !!(localStorage.getItem(LEGACY_TOKEN_KEY) || sessionStorage.getItem(LEGACY_TOKEN_KEY));
   } catch {
     return false;
   }

@@ -52,36 +52,36 @@ export default function LinkingModal({ note, tasks, onLink, onClose }: LinkingMo
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-      <div className="bg-slate-800 rounded-xl w-full max-w-2xl max-h-[80vh] overflow-hidden shadow-2xl border border-slate-700">
+      <div className="bg-ogmit-card rounded-xl w-full max-w-2xl max-h-[80vh] overflow-hidden shadow-2xl border border-ogmit-border">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-700">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-ogmit-border">
           <div>
             <h2 className="text-lg font-semibold text-white flex items-center gap-2">
               <Link2 className="w-5 h-5 text-amber-400" />
               Lier la note à une tâche
             </h2>
-            <p className="text-sm text-slate-400 mt-1">
+            <p className="text-sm text-ogmit-text-muted mt-1">
               Note de <span className="text-purple-400">{note.operator}</span> du {note.day}
             </p>
           </div>
           <button
             onClick={onClose}
-            className="p-2 hover:bg-slate-700 rounded-lg transition"
+            className="p-2 hover:bg-ogmit-border rounded-lg transition"
           >
-            <X className="w-5 h-5 text-slate-400" />
+            <X className="w-5 h-5 text-ogmit-text-muted" />
           </button>
         </div>
 
         {/* Recherche */}
-        <div className="px-6 py-4 border-b border-slate-700">
+        <div className="px-6 py-4 border-b border-ogmit-border">
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ogmit-text-muted" />
             <input
               type="text"
               placeholder="Rechercher une tâche par nom, chemin ou opérateur..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-slate-900 border border-slate-600 rounded-lg text-white placeholder-slate-400 focus:outline-none focus:border-amber-500"
+              className="w-full pl-10 pr-4 py-2.5 bg-ogmit-bg border border-ogmit-border rounded-lg text-white placeholder-ogmit-text-muted focus:outline-none focus:border-ogmit-accent"
               autoFocus
             />
           </div>
@@ -91,8 +91,8 @@ export default function LinkingModal({ note, tasks, onLink, onClose }: LinkingMo
         <div className="overflow-y-auto max-h-[400px] p-4">
           {sortedTasks.length === 0 ? (
             <div className="text-center py-8">
-              <FolderOpen className="w-12 h-12 text-slate-600 mx-auto mb-3" />
-              <p className="text-slate-400">Aucune tâche trouvée</p>
+              <FolderOpen className="w-12 h-12 text-ogmit-text-muted mx-auto mb-3" />
+              <p className="text-ogmit-text-muted">Aucune tâche trouvée</p>
             </div>
           ) : (
             <div className="space-y-2">
@@ -106,8 +106,8 @@ export default function LinkingModal({ note, tasks, onLink, onClose }: LinkingMo
                       selectedTask?.id === task.id
                         ? 'bg-amber-600/20 border-amber-500'
                         : isMatching
-                          ? 'bg-slate-700/50 border-slate-600 hover:border-amber-500/50'
-                          : 'bg-slate-900/50 border-slate-700 hover:border-slate-600'
+                          ? 'bg-ogmit-border/50 border-ogmit-border hover:border-ogmit-accent/50'
+                          : 'bg-ogmit-bg/50 border-ogmit-border hover:border-ogmit-card-hover'
                     }`}
                   >
                     <div className="flex items-start justify-between">
@@ -115,10 +115,10 @@ export default function LinkingModal({ note, tasks, onLink, onClose }: LinkingMo
                         <div className="font-medium text-white truncate">
                           {task.name}
                         </div>
-                        <div className="text-sm text-slate-400 truncate mt-1">
+                        <div className="text-sm text-ogmit-text-muted truncate mt-1">
                           {task.source_path}
                         </div>
-                        <div className="flex items-center gap-4 mt-2 text-xs text-slate-500">
+                        <div className="flex items-center gap-4 mt-2 text-xs text-ogmit-text-muted">
                           {task.operator && (
                             <span className={`flex items-center gap-1 ${task.operator === note.operator ? 'text-purple-400' : ''}`}>
                               <User className="w-3 h-3" />
@@ -144,7 +144,7 @@ export default function LinkingModal({ note, tasks, onLink, onClose }: LinkingMo
                           task.status === 'completed' ? 'bg-emerald-900/50 text-emerald-300' :
                           task.status === 'running' ? 'bg-blue-900/50 text-blue-300' :
                           task.status === 'failed' ? 'bg-red-900/50 text-red-300' :
-                          'bg-slate-700 text-slate-300'
+                          'bg-ogmit-border text-ogmit-text'
                         }`}>
                           {task.status}
                         </span>
@@ -158,21 +158,21 @@ export default function LinkingModal({ note, tasks, onLink, onClose }: LinkingMo
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between px-6 py-4 border-t border-slate-700 bg-slate-800/50">
-          <div className="text-sm text-slate-400">
+        <div className="flex items-center justify-between px-6 py-4 border-t border-ogmit-border bg-ogmit-card/50">
+          <div className="text-sm text-ogmit-text-muted">
             {sortedTasks.length} tâche{sortedTasks.length > 1 ? 's' : ''} disponible{sortedTasks.length > 1 ? 's' : ''}
           </div>
           <div className="flex gap-3">
             <button
               onClick={onClose}
-              className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg font-medium transition"
+              className="px-4 py-2 bg-ogmit-border hover:bg-ogmit-card-hover text-white rounded-lg font-medium transition"
             >
               Annuler
             </button>
             <button
               onClick={handleLink}
               disabled={!selectedTask}
-              className="px-4 py-2 bg-amber-600 hover:bg-amber-500 disabled:bg-slate-700 disabled:text-slate-500 text-white rounded-lg font-medium transition flex items-center gap-2"
+              className="px-4 py-2 bg-ogmit-accent hover:bg-ogmit-accent-hover disabled:bg-ogmit-border disabled:text-ogmit-text-muted text-white rounded-lg font-medium transition flex items-center gap-2"
             >
               <Link2 className="w-4 h-4" />
               Lier

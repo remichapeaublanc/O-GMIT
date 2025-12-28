@@ -12,14 +12,14 @@ Fonctionnalités:
 - Alertes et notifications
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 import httpx
 import asyncio
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Dict
 import os
 
 # v12.6: Configuration centralisée via network_config.py (plus de yaml hardcodé)
@@ -29,6 +29,9 @@ from network_config import (
     get_local_url,
     get_container_name
 )
+
+# v12.7: Authentification par token
+from auth import verify_token, get_token_info
 
 # v12.6: Version unique pour cohérence (header, health, footer)
 VERSION = "0.3.0"
@@ -254,6 +257,20 @@ async def get_system_metrics() -> dict:
 async def health_check():
     """Healthcheck du Control Center"""
     return {"status": "healthy", "service": "control-center", "version": VERSION}
+
+
+# ============================================================
+# AUTHENTIFICATION
+# ============================================================
+
+@app.get("/api/auth/validate")
+async def validate_token_endpoint(token_info: Dict = Depends(verify_token)):
+    """Valide un token API"""
+    return {
+        "valid": True,
+        "name": token_info.get("name"),
+        "role": token_info.get("role"),
+    }
 
 
 @app.get("/api/briques")
@@ -663,10 +680,10 @@ async def start_container(container_name: str):
 # INTERFACE WEB INTÉGRÉE
 # ============================================================
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/")
 async def root():
     """Page d'accueil du Control Center"""
-    return """
+    html_content = """
 <!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -972,13 +989,142 @@ async def root():
         }
         .tab-content { display: none; }
         .tab-content.active { display: block; }
+
+        /* Login Form */
+        .login-container {
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+        .login-box {
+            width: 100%;
+            max-width: 400px;
+            background: rgba(255,255,255,0.05);
+            border-radius: 16px;
+            padding: 40px;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        .login-logo {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .login-logo .icon { font-size: 4em; }
+        .login-logo h1 { font-size: 1.5em; margin-top: 15px; }
+        .login-logo p { color: #888; font-size: 0.9em; margin-top: 5px; }
+        .login-form .form-group { margin-bottom: 20px; }
+        .login-form label {
+            display: block;
+            margin-bottom: 8px;
+            font-size: 0.9em;
+            color: #888;
+        }
+        .login-form input {
+            width: 100%;
+            padding: 14px 16px;
+            background: rgba(0,0,0,0.3);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 8px;
+            color: #fff;
+            font-size: 1em;
+            transition: border-color 0.2s;
+        }
+        .login-form input:focus {
+            outline: none;
+            border-color: #4facfe;
+        }
+        .login-form button {
+            width: 100%;
+            padding: 14px;
+            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+            border: none;
+            border-radius: 8px;
+            color: #000;
+            font-size: 1em;
+            font-weight: 600;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        .login-form button:hover { opacity: 0.9; }
+        .login-form button:disabled { opacity: 0.5; cursor: not-allowed; }
+        .login-error {
+            background: rgba(255, 23, 68, 0.2);
+            border: 1px solid rgba(255, 23, 68, 0.3);
+            border-radius: 8px;
+            padding: 12px;
+            margin-bottom: 20px;
+            color: #ff5252;
+            font-size: 0.9em;
+            display: none;
+        }
+        .login-error.show { display: block; }
+        .login-version {
+            text-align: center;
+            margin-top: 30px;
+            font-size: 0.8em;
+            color: #666;
+        }
+
+        /* Logout button */
+        .logout-btn {
+            background: rgba(255, 23, 68, 0.2);
+            border: 1px solid rgba(255, 23, 68, 0.3);
+            color: #ff5252;
+            padding: 8px 16px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 0.85em;
+            transition: all 0.2s;
+            margin-left: 15px;
+        }
+        .logout-btn:hover {
+            background: rgba(255, 23, 68, 0.3);
+        }
+        .user-info {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .user-name {
+            color: #888;
+            font-size: 0.9em;
+        }
     </style>
 </head>
 <body>
+    <!-- Login Form -->
+    <div id="login-view" class="login-container" style="display: none;">
+        <div class="login-box">
+            <div class="login-logo">
+                <div class="icon">🚀</div>
+                <h1>O-GMIT Control Center</h1>
+                <p>Monitoring unifié des briques</p>
+            </div>
+            <form class="login-form" id="login-form">
+                <div id="login-error" class="login-error"></div>
+                <div class="form-group">
+                    <label for="token">Token d'accès</label>
+                    <input type="password" id="token" placeholder="Entrez votre token..." autofocus>
+                </div>
+                <button type="submit" id="login-btn">Se connecter</button>
+            </form>
+            <div class="login-version">Control Center v__VERSION__</div>
+        </div>
+    </div>
+
+    <!-- Dashboard -->
+    <div id="dashboard-view" style="display: none;">
     <div class="container">
         <header class="header">
             <h1>O-GMIT <span>Control Center</span></h1>
-            <div id="global-status" class="status-badge">Chargement...</div>
+            <div style="display: flex; align-items: center;">
+                <div id="global-status" class="status-badge">Chargement...</div>
+                <div class="user-info">
+                    <span class="user-name" id="user-name"></span>
+                    <button class="logout-btn" onclick="logout()">Déconnexion</button>
+                </div>
+            </div>
         </header>
 
         <section class="metrics-bar" id="metrics">
@@ -1008,8 +1154,178 @@ async def root():
             O-GMIT Control Center v__VERSION__ | Rafraichissement automatique toutes les 5s
         </footer>
     </div>
+    </div><!-- End dashboard-view -->
 
     <script>
+        // ==========================================
+        // AUTHENTICATION (SSO via cookies)
+        // ==========================================
+        // v12.7: Clés de cookie partagées entre toutes les briques O-GMIT
+        const COOKIE_TOKEN_KEY = 'ogmit_token';
+        const COOKIE_USER_KEY = 'ogmit_user';
+        // Fallback localStorage (migration)
+        const LEGACY_TOKEN_KEY = 'ogmit_hub_token';
+        const LEGACY_USER_KEY = 'ogmit_hub_user';
+
+        // Variable pour auto-refresh (doit être déclarée avant les fonctions)
+        let autoRefreshInterval = null;
+
+        // SSO: Extraire le domaine racine pour partager les cookies entre sous-domaines
+        function getRootDomain() {
+            const parts = window.location.hostname.split('.');
+            // Ex: dashboard-backup.example.com -> .example.com
+            if (parts.length >= 2) {
+                return '.' + parts.slice(-2).join('.');
+            }
+            return ''; // IP ou localhost
+        }
+        const SSO_DOMAIN = getRootDomain();
+        console.log('[SSO] Root domain for cookies:', SSO_DOMAIN || '(none - IP/localhost)');
+
+        // Cookie helpers (SSO avec domain partagé)
+        function setCookie(name, value, days = 7) {
+            const expires = new Date(Date.now() + days * 864e5).toUTCString();
+            const domain = SSO_DOMAIN ? `; domain=${SSO_DOMAIN}` : '';
+            const cookieStr = `${name}=${encodeURIComponent(value)}; expires=${expires}; path=/${domain}; SameSite=Lax`;
+            document.cookie = cookieStr;
+            console.log('[SSO] Cookie SET:', name, 'domain:', SSO_DOMAIN || 'default');
+        }
+
+        function getCookie(name) {
+            const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
+            return match ? decodeURIComponent(match[2]) : null;
+        }
+
+        function deleteCookie(name) {
+            const domain = SSO_DOMAIN ? `; domain=${SSO_DOMAIN}` : '';
+            document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/${domain}`;
+            console.log('[SSO] Cookie DELETED:', name);
+        }
+
+        // Token management (SSO)
+        function getToken() {
+            // Priorité: cookie SSO
+            const cookieToken = getCookie(COOKIE_TOKEN_KEY);
+            if (cookieToken) return cookieToken;
+            // Migration depuis localStorage
+            const legacyToken = localStorage.getItem(LEGACY_TOKEN_KEY);
+            if (legacyToken) {
+                setCookie(COOKIE_TOKEN_KEY, legacyToken);
+                localStorage.removeItem(LEGACY_TOKEN_KEY);
+                localStorage.removeItem(LEGACY_USER_KEY);
+                return legacyToken;
+            }
+            return null;
+        }
+
+        function setToken(token, userName) {
+            setCookie(COOKIE_TOKEN_KEY, token);
+            setCookie(COOKIE_USER_KEY, userName);
+            // Nettoyer legacy
+            localStorage.removeItem(LEGACY_TOKEN_KEY);
+            localStorage.removeItem(LEGACY_USER_KEY);
+        }
+
+        function clearToken() {
+            deleteCookie(COOKIE_TOKEN_KEY);
+            deleteCookie(COOKIE_USER_KEY);
+            // Nettoyer legacy aussi
+            localStorage.removeItem(LEGACY_TOKEN_KEY);
+            localStorage.removeItem(LEGACY_USER_KEY);
+        }
+
+        function isAuthenticated() {
+            return !!getToken();
+        }
+
+        function showLogin() {
+            document.getElementById('login-view').style.display = 'flex';
+            document.getElementById('dashboard-view').style.display = 'none';
+        }
+
+        function showDashboard() {
+            document.getElementById('login-view').style.display = 'none';
+            document.getElementById('dashboard-view').style.display = 'block';
+            // SSO: récupérer le nom depuis le cookie partagé
+            const userName = getCookie(COOKIE_USER_KEY) || 'Utilisateur';
+            document.getElementById('user-name').textContent = userName;
+            fetchOverview();
+            startAutoRefresh();
+        }
+
+        async function validateToken(token) {
+            try {
+                const response = await fetch('/api/auth/validate', {
+                    headers: { 'X-API-Token': token }
+                });
+                if (response.ok) {
+                    return await response.json();
+                }
+                return { valid: false, message: 'Token invalide' };
+            } catch (e) {
+                return { valid: false, message: 'Erreur de connexion' };
+            }
+        }
+
+        async function login(event) {
+            event.preventDefault();
+            const tokenInput = document.getElementById('token');
+            const errorDiv = document.getElementById('login-error');
+            const loginBtn = document.getElementById('login-btn');
+
+            const token = tokenInput.value.trim();
+            if (!token) {
+                errorDiv.textContent = 'Veuillez entrer un token';
+                errorDiv.classList.add('show');
+                return;
+            }
+
+            loginBtn.disabled = true;
+            loginBtn.textContent = 'Connexion...';
+            errorDiv.classList.remove('show');
+
+            const result = await validateToken(token);
+            if (result.valid) {
+                setToken(token, result.name || 'Utilisateur');
+                showDashboard();
+            } else {
+                errorDiv.textContent = result.message || 'Token invalide';
+                errorDiv.classList.add('show');
+            }
+
+            loginBtn.disabled = false;
+            loginBtn.textContent = 'Se connecter';
+        }
+
+        function logout() {
+            console.log('[SSO] Logout appelé');
+            try {
+                clearToken();
+                console.log('[SSO] Cookies après clear:', document.cookie);
+                stopAutoRefresh();
+                showLogin();
+            } catch (e) {
+                console.error('[SSO] Erreur logout:', e);
+                alert('Erreur lors de la déconnexion: ' + e.message);
+            }
+        }
+
+        // Initialize auth
+        document.getElementById('login-form').addEventListener('submit', login);
+
+        if (isAuthenticated()) {
+            showDashboard();
+        } else {
+            showLogin();
+        }
+
+        function startAutoRefresh() {
+            if (autoRefreshInterval) clearInterval(autoRefreshInterval);
+            autoRefreshInterval = setInterval(fetchOverview, 5000);
+        }
+        function stopAutoRefresh() {
+            if (autoRefreshInterval) clearInterval(autoRefreshInterval);
+        }
         // ==========================================
         // TABS MANAGEMENT
         // ==========================================
@@ -1285,14 +1601,11 @@ async def root():
         }
 
         // ==========================================
-        // INITIALIZATION
+        // CONTAINERS AUTO-REFRESH
         // ==========================================
-        fetchOverview();
-        setInterval(fetchOverview, 5000);
-
-        // Refresh containers if tab is active
+        // Refresh containers if tab is active (every 15s)
         setInterval(() => {
-            if (document.querySelector('.tab[data-tab="containers"]').classList.contains('active')) {
+            if (isAuthenticated() && document.querySelector('.tab[data-tab="containers"]').classList.contains('active')) {
                 fetchContainers();
             }
         }, 15000);
@@ -1300,6 +1613,17 @@ async def root():
 </body>
 </html>
 """.replace("__VERSION__", VERSION)
+
+    # Retourner avec headers anti-cache pour forcer le rechargement
+    return Response(
+        content=html_content,
+        media_type="text/html",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0"
+        }
+    )
 
 
 if __name__ == "__main__":

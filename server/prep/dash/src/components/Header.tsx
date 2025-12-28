@@ -1,5 +1,6 @@
 // Header du dashboard
-import { Film, RefreshCw, LogOut, Menu, Circle } from 'lucide-react';
+// v13.3: Film retiré (remplacé par emoji)
+import { RefreshCw, LogOut, Menu, Circle } from 'lucide-react';
 
 interface HeaderProps {
   userName: string;
@@ -23,7 +24,7 @@ export function Header({
   showMenuButton = false,
 }: HeaderProps) {
   return (
-    <header className="bg-ogmit-card border-b border-ogmit-border px-4 py-3">
+    <header className="sticky top-0 z-10 bg-ogmit-card/95 backdrop-blur border-b border-ogmit-border px-4 py-3">
       <div className="flex items-center justify-between">
         {/* Left: Menu button (mobile) + Logo */}
         <div className="flex items-center gap-3">
@@ -36,12 +37,10 @@ export function Header({
             </button>
           )}
 
+          {/* v13.3: Charte graphique unifiee */}
           <div className="flex items-center gap-3">
-            <Film className="w-7 h-7 text-ogmit-accent" />
-            <div>
-              <h1 className="text-lg font-bold text-ogmit-text">O-GMIT Prep</h1>
-              <p className="text-xs text-ogmit-text-muted hidden sm:block">Préparation Rushes</p>
-            </div>
+            <span className="text-2xl">🎬</span>
+            <h1 className="text-lg font-bold text-ogmit-text">Preparation des fichiers</h1>
           </div>
         </div>
 

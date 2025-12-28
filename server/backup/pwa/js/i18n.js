@@ -87,6 +87,18 @@ const I18N = {
             'complete.verified': 'Tous les fichiers ont ete verifies et certifies sans corruption',
             'complete.summary': '{count} fichiers transferes ({size})',
 
+            // --- v13.6.0: Collecte email invite ---
+            'email.prompt': 'Recevoir les rushs apres l\'evenement ?',
+            'email.register': 'Renseigner mon email',
+            'email.placeholder': 'votre@email.com',
+            'email.submit': 'Envoyer',
+            'email.success': 'Email enregistre ! Vous recevrez un lien de telechargement.',
+            'email.error.empty': 'Veuillez entrer votre email',
+            'email.error.invalid': 'Format d\'email invalide',
+            'email.error.server': 'Erreur serveur, reessayez plus tard',
+            'email.error.network': 'Erreur reseau, verifiez votre connexion',
+            'email.error.missing': 'Parametres manquants',
+
             // --- Messages corrupted ---
             'corrupted.message': 'Certains fichiers n\'ont pas ete transferes correctement.',
             'corrupted.repairInfo': 'La carte source doit etre inseree pour reparer les fichiers.',
@@ -357,6 +369,18 @@ const I18N = {
             // --- Complete messages ---
             'complete.verified': 'All files have been verified and certified without corruption',
             'complete.summary': '{count} files transferred ({size})',
+
+            // --- v13.6.0: Guest email collection ---
+            'email.prompt': 'Receive the footage after the event?',
+            'email.register': 'Enter my email',
+            'email.placeholder': 'your@email.com',
+            'email.submit': 'Send',
+            'email.success': 'Email registered! You will receive a download link.',
+            'email.error.empty': 'Please enter your email',
+            'email.error.invalid': 'Invalid email format',
+            'email.error.server': 'Server error, try again later',
+            'email.error.network': 'Network error, check your connection',
+            'email.error.missing': 'Missing parameters',
 
             // --- Corrupted messages ---
             'corrupted.message': 'Some files were not transferred correctly.',

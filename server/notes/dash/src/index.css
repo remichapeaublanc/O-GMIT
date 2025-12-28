@@ -8,27 +8,27 @@ body {
     'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  background-color: #0f172a;
+  background-color: #1E1E1F;  /* ogmit-bg B3 bleu */
   color: #e2e8f0;
 }
 
-/* Custom scrollbar */
+/* Custom scrollbar - B3 bleu */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #1e293b;
+  background: #1F252E;  /* ogmit-card B3 */
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #475569;
+  background: #1C3253;  /* ogmit-accent B3 */
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #64748b;
+  background: #2C4575;
 }
 
 /* Star rating display */

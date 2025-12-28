@@ -1,9 +1,11 @@
 // Barre latérale avec statut système - v11.1 sessions PWA avec heartbeat
 import { useState } from 'react';
-import type { SystemStats, DashboardSession, PwaSession } from '../types/api';
+// v13.2: DashboardSession déplacé dans App.tsx
+import type { SystemStats, PwaSession } from '../types/api';
 import { formatBytesRound, formatSpeedRound } from '../types/api';
-import { getSessionId } from '../services/api';
-import { Activity, HardDrive, Users, Wifi, WifiOff, Monitor, Menu, X, LayoutDashboard, Globe } from 'lucide-react';
+// v13.2: getSessionId retiré (session info déplacée dans App.tsx)
+// v13.2: Wifi, WifiOff, LayoutDashboard retirés (déplacés dans App.tsx)
+import { Activity, HardDrive, Users, Monitor, Menu, X, Globe } from 'lucide-react';
 import { AdminPanel } from './AdminPanel';
 
 interface Agent {
@@ -16,10 +18,9 @@ interface SidebarProps {
   systemStats: SystemStats | null;
   runningJobsCount: number;
   totalSpeed: number;
-  isConnected: boolean;
   heartbeats: Record<string, number>;
   pwaSessions?: PwaSession[];
-  dashboardSessions?: DashboardSession[];
+  // v13.2: isConnected et dashboardSessions déplacés dans App.tsx (top-bar)
   onBlockedDevicesChange?: () => void;  // v12.4: Callback pour synchroniser blockedDeviceIds
 }
 
@@ -30,22 +31,17 @@ export function Sidebar({
   systemStats,
   runningJobsCount,
   totalSpeed,
-  isConnected,
   heartbeats,
   pwaSessions = [],
-  dashboardSessions = [],
   onBlockedDevicesChange,
 }: SidebarProps) {
   const [isOpen, setIsOpen] = useState(false);
   const now = Date.now() / 1000;
-  const mySessionId = getSessionId();
 
   // Filtrer les agents macOS actifs
   const activeAgents = agents.filter(
     (a) => now - a.lastHeartbeat < AGENT_TIMEOUT
   );
-
-  // pwaSessions: agents web connectés via heartbeat (remplace pwaClients)
 
   // Formater le nom de l'agent
   const formatAgentName = (id: string) => {
@@ -56,10 +52,6 @@ export function Sidebar({
   const storagePercent = systemStats?.storage?.percent_used ?? 0;
   const storageColor =
     storagePercent >= 90 ? 'text-red-400' : storagePercent >= 75 ? 'text-yellow-400' : 'text-emerald-400';
-
-  // Séparer ma session des autres
-  const otherSessions = dashboardSessions.filter(s => s.session_id !== mySessionId);
-  const mySession = dashboardSessions.find(s => s.session_id === mySessionId);
 
   // Contenu de la sidebar
   const sidebarContent = (
@@ -74,58 +66,7 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Statut connexion + Sessions Dashboard */}
-      <div className="p-4 border-b border-ogmit-border">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            {isConnected ? (
-              <>
-                <Wifi className="w-4 h-4 text-emerald-400" />
-                <span className="text-sm text-emerald-400">Connecté</span>
-              </>
-            ) : (
-              <>
-                <WifiOff className="w-4 h-4 text-red-400" />
-                <span className="text-sm text-red-400">Déconnecté</span>
-              </>
-            )}
-          </div>
-          {/* Indicateur sessions */}
-          <div className="flex items-center gap-1.5">
-            <LayoutDashboard className="w-3.5 h-3.5 text-ogmit-text-muted" />
-            <span className={`text-xs font-medium ${otherSessions.length > 0 ? 'text-yellow-400' : 'text-ogmit-text-muted'}`}>
-              {dashboardSessions.length} {dashboardSessions.length > 1 ? 'sessions' : 'session'}
-            </span>
-          </div>
-        </div>
-
-        {/* Ma session */}
-        {mySession && (
-          <div className="mt-2 text-xs">
-            <span className="text-ogmit-text-muted">Vous : </span>
-            <span className="text-ogmit-accent">{mySession.token_name}</span>
-            <span className="text-ogmit-text-muted ml-1">({mySession.role})</span>
-          </div>
-        )}
-
-        {/* Autres sessions (si présentes) */}
-        {otherSessions.length > 0 && (
-          <div className="mt-2 pt-2 border-t border-ogmit-border/50">
-            <p className="text-xs text-yellow-400 mb-1">
-              ⚠️ {otherSessions.length} autre{otherSessions.length > 1 ? 's' : ''} utilisateur{otherSessions.length > 1 ? 's' : ''} :
-            </p>
-            <div className="space-y-0.5">
-              {otherSessions.map((session) => (
-                <div key={session.session_id} className="text-xs flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 bg-yellow-500 rounded-full" />
-                  <span className="text-ogmit-text">{session.token_name}</span>
-                  <span className="text-ogmit-text-muted">({session.role})</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+      {/* v13.2: Section connexion déplacée dans la top-bar (App.tsx) */}
 
       {/* Agents connectés */}
       <div className="p-4 border-b border-ogmit-border">
@@ -151,19 +92,16 @@ export function Sidebar({
                 </span>
               </div>
             ))}
-            {/* Agents Web (PWA) via heartbeat */}
-            {pwaSessions.map((session) => (
-              <div key={session.session_id} className="flex items-center gap-2">
+            {/* v13.2: Agents Web regroupés en une seule ligne */}
+            {pwaSessions.length > 0 && (
+              <div className="flex items-center gap-2">
                 <span className="w-2 h-2 bg-blue-500 rounded-full animate-pulse" />
                 <Globe className="w-3 h-3 text-blue-400" />
-                <span className="text-sm text-ogmit-text truncate">
-                  {session.token_name}
-                </span>
-                <span className="text-xs text-ogmit-text-muted">
-                  ({session.role})
+                <span className="text-sm text-ogmit-text">
+                  Agents Web ({pwaSessions.length})
                 </span>
               </div>
-            ))}
+            )}
           </div>
         )}
       </div>
@@ -274,7 +212,7 @@ export function Sidebar({
       {/* Footer */}
       <div className="p-4 border-t border-ogmit-border">
         <p className="text-xs text-ogmit-text-muted text-center">
-          Dashboard React v11.1
+          Backup Dashboard v13.3
         </p>
       </div>
     </>

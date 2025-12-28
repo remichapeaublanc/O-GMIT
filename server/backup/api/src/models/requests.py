@@ -135,6 +135,13 @@ class AddEntryRequest(BaseModel):
     official: bool = False
 
 
+class GuestEmailRequest(BaseModel):
+    """v13.6.0: Requête pour enregistrer l'email d'un invité."""
+    email: str
+    cadreur_nom: Optional[str] = None
+    camera: Optional[str] = None
+
+
 # ============================================================
 # MODÈLES METADATA UPDATE
 # ============================================================

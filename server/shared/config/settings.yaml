@@ -22,7 +22,7 @@ urls:
   # URL de l'API (utilisée par PWA et agents pour les appels API)
   api: "https://api-ingest.example.com"
   # URL de la PWA (pour les liens dans les emails, QR codes, etc.)
-  pwa: "https://ingest.example.com"
+  pwa: "https://upload.example.com"
   # URL du Dashboard (pour les admins)
   dashboard: "https://dashboard-ingest.example.com"
 

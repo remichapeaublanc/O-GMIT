@@ -305,6 +305,24 @@ function setupEventListeners() {
         btnNewUpload.addEventListener('click', resetUploader);  // v12.8.0
     }
 
+    // --- v13.6.0: Email invite ---
+    const btnShowEmailForm = document.getElementById('btnShowEmailForm');
+    if (btnShowEmailForm) {
+        btnShowEmailForm.addEventListener('click', showEmailForm);
+    }
+
+    const btnSubmitEmail = document.getElementById('btnSubmitEmail');
+    if (btnSubmitEmail) {
+        btnSubmitEmail.addEventListener('click', submitGuestEmail);
+    }
+
+    const guestEmailInput = document.getElementById('guestEmailInput');
+    if (guestEmailInput) {
+        guestEmailInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') submitGuestEmail();
+        });
+    }
+
     // --- Corrupted section ---
     const btnAbandon = document.getElementById('btnAbandon');
     if (btnAbandon) {
@@ -320,6 +338,99 @@ function setupEventListeners() {
     const wakeLockToggle = document.getElementById('wakeLockToggle');
     if (wakeLockToggle) {
         wakeLockToggle.addEventListener('change', handleWakeLockToggle);
+    }
+}
+
+// ============================================================
+// v13.6.0: COLLECTE EMAIL INVITE
+// ============================================================
+
+/**
+ * Affiche le formulaire de saisie d'email.
+ */
+function showEmailForm() {
+    const btn = document.getElementById('btnShowEmailForm');
+    const form = document.getElementById('emailFormContainer');
+
+    if (btn) btn.style.display = 'none';
+    if (form) form.style.display = 'block';
+
+    // Focus sur l'input
+    const input = document.getElementById('guestEmailInput');
+    if (input) input.focus();
+}
+
+/**
+ * Soumet l'email de l'invite.
+ */
+async function submitGuestEmail() {
+    const input = document.getElementById('guestEmailInput');
+    const errorEl = document.getElementById('emailError');
+    const successEl = document.getElementById('emailSuccess');
+    const formContainer = document.getElementById('emailFormContainer');
+    const btn = document.getElementById('btnSubmitEmail');
+
+    if (!input) return;
+
+    const email = input.value.trim();
+
+    // Validation basique cote client
+    if (!email) {
+        if (errorEl) {
+            errorEl.textContent = t('email.error.empty');
+            errorEl.style.display = 'block';
+        }
+        return;
+    }
+
+    // Regex simple pour validation
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(email)) {
+        if (errorEl) {
+            errorEl.textContent = t('email.error.invalid');
+            errorEl.style.display = 'block';
+        }
+        return;
+    }
+
+    // Cacher l'erreur precedente
+    if (errorEl) errorEl.style.display = 'none';
+
+    // Desactiver le bouton pendant l'envoi
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = '...';
+    }
+
+    try {
+        const result = await OGMIT.registerGuestEmail(email);
+
+        if (result.success) {
+            // Succes: cacher le formulaire, afficher confirmation
+            if (formContainer) formContainer.style.display = 'none';
+            if (successEl) successEl.style.display = 'block';
+        } else {
+            // Erreur serveur
+            if (errorEl) {
+                errorEl.textContent = result.message || t('email.error.server');
+                errorEl.style.display = 'block';
+            }
+            // Reactiver le bouton
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = t('email.submit');
+            }
+        }
+    } catch (e) {
+        console.error('[PWA] Erreur soumission email:', e);
+        if (errorEl) {
+            errorEl.textContent = t('email.error.network');
+            errorEl.style.display = 'block';
+        }
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = t('email.submit');
+        }
     }
 }
 

@@ -2,25 +2,28 @@
  * O-GMIT Notes - Application PWA
  * ==============================
  * Interface mobile-first optimisée pour usage à une main
- * 
- * v1.1.0 - FIXES:
- * - GPS cleanup on page unload/visibility change
- * - Proper event listener cleanup
+ *
+ * v1.2.0 - Configuration serveur avec fallback
+ * - Modal de configuration au 1er lancement
+ * - Bouton Settings dans le header
+ * - Opérateur et caméra par défaut
  */
 
-// Configuration par défaut
+// Configuration par défaut (fallback si API indisponible)
 const DEFAULT_CONFIG = {
-    operators: ['REMI', 'SANDRO', 'JULES', 'XAVIER', 'LUCAS', 'PIERRE'],
-    cameras: ['FX3', 'A7S3', 'Ronin4D', 'Mavic3Pro', 'OsmoAction5', 'GoPro12'],
+    operators: ['REMI', 'SANDRO', 'JULES', 'ABDELGHANI', 'JAVIER', 'TOM', 'SYLVAIN', 'ETIENNE', 'SEB', 'BENOIT'],
+    cameras: ['FX3', 'FX6', 'A7S3', 'Ronin4D', 'A7M4', 'A7M3', 'A6700', 'OsmoAction5', 'OsmoAction4', 'OsmoAction3', 'Mavic3Pro', 'Mavic2Pro'],
     location_tags: ['désert', 'dunes', 'piste', 'route', 'mer', 'plage', 'montagne', 'ville', 'bivouac', 'forêt'],
-    time_of_day: ['matin', 'midi', 'après-midi', 'soir', 'lever-soleil', 'coucher-soleil']
+    time_of_day: ['lever-soleil', 'matin', 'midi', 'apres-midi', 'soir', 'coucher-soleil']
 };
 
 let appConfig = { ...DEFAULT_CONFIG };
 let currentNote = null;
-let currentFilter = 'all';
+let currentFilter = 'pending';
 let gpsWatchId = null;
 let isGPSActive = false;
+let defaultOperator = null;
+let defaultCamera = null;
 
 // ============================================
 // INITIALISATION
@@ -36,16 +39,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadConfig();
 
     // Initialiser l'UI
-    initOperatorButtons();
-    initCameraButtons();
+    initOperatorSelect();
+    initCameraSelect();
     initOtherOperatorsButtons();
     initStarRating();
-    initTimeButtons();
-    initLocationButtons();
+    initCompetitorInput();
     initEventListeners();
+
+    // Charger les préférences par défaut
+    await loadDefaultPreferences();
 
     // Afficher les notes
     await refreshNotesList();
+
+    // Vérifier si la configuration serveur est faite
+    await checkServerConfiguration();
 
     // Vérifier iOS install prompt
     checkIOSInstallPrompt();
@@ -53,13 +61,39 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Vérifier iOS warning banner (rappel éviction 7 jours)
     checkIOSWarningBanner();
 
-    // Démarrer la capture GPS (seulement si page visible)
-    if (document.visibilityState === 'visible') {
-        startGPSCapture();
-    }
+    // GPS désactivé pour l'instant
+    // if (document.visibilityState === 'visible') {
+    //     startGPSCapture();
+    // }
 
     console.log('[App] Ready');
 });
+
+/**
+ * Vérifie si la configuration serveur est faite, sinon affiche le modal
+ */
+async function checkServerConfiguration() {
+    // Attendre que syncManager soit initialisé
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    if (!window.syncManager?.checkConfigured()) {
+        console.log('[App] Server not configured, showing config modal');
+        showConfigModal(true); // true = premier lancement
+    }
+}
+
+/**
+ * Charge les préférences par défaut (opérateur, caméra)
+ */
+async function loadDefaultPreferences() {
+    try {
+        defaultOperator = await notesDB.getPreference('default_operator');
+        defaultCamera = await notesDB.getPreference('default_camera');
+        console.log('[App] Default preferences loaded:', { defaultOperator, defaultCamera });
+    } catch (e) {
+        console.log('[App] Could not load default preferences');
+    }
+}
 
 /**
  * Setup cleanup handlers pour éviter les fuites de ressources
@@ -74,11 +108,11 @@ function setupCleanupHandlers() {
         if (document.visibilityState === 'hidden') {
             stopGPSCapture();
         } else if (document.visibilityState === 'visible') {
-            // Redémarrer GPS seulement si on est sur le formulaire
-            const formSection = document.getElementById('note-form-section');
-            if (formSection && !formSection.classList.contains('hidden')) {
-                startGPSCapture();
-            }
+            // GPS désactivé pour l'instant
+            // const formSection = document.getElementById('note-form-section');
+            // if (formSection && !formSection.classList.contains('hidden')) {
+            //     startGPSCapture();
+            // }
         }
     });
 }
@@ -123,41 +157,52 @@ async function loadConfig() {
 // INITIALISATION DES BOUTONS
 // ============================================
 
-function initOperatorButtons() {
-    const container = document.getElementById('operator-buttons');
-    container.innerHTML = '';
+function initOperatorSelect() {
+    const select = document.getElementById('operator-select');
+    select.innerHTML = '<option value="">Cadreur</option>';
 
     appConfig.operators.forEach(op => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'operator-btn';
-        btn.textContent = op;
-        btn.dataset.value = op;
-        btn.onclick = () => selectOperator(op);
-        container.appendChild(btn);
+        const option = document.createElement('option');
+        option.value = op;
+        option.textContent = op;
+        select.appendChild(option);
+    });
+
+    // Listener pour mettre à jour la liste "autres cadreurs" quand on change d'opérateur
+    select.addEventListener('change', (e) => {
+        const selectedOperator = e.target.value;
+        updateOtherOperatorsButtons(selectedOperator);
+        window.syncManager?.setOperator(selectedOperator);
     });
 }
 
-function initCameraButtons() {
-    const container = document.getElementById('camera-buttons');
-    container.innerHTML = '';
+function initCameraSelect() {
+    const select = document.getElementById('camera-select');
+    select.innerHTML = '<option value="">Caméra</option>';
 
     appConfig.cameras.forEach(cam => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'camera-btn';
-        btn.textContent = cam;
-        btn.dataset.value = cam;
-        btn.onclick = () => selectCamera(cam);
-        container.appendChild(btn);
+        const option = document.createElement('option');
+        option.value = cam;
+        option.textContent = cam;
+        select.appendChild(option);
     });
 }
 
 function initOtherOperatorsButtons() {
+    updateOtherOperatorsButtons('');
+}
+
+/**
+ * Met à jour la liste des "autres cadreurs" en excluant l'opérateur principal
+ */
+function updateOtherOperatorsButtons(excludeOperator) {
     const container = document.getElementById('other-operators-buttons');
     container.innerHTML = '';
 
     appConfig.operators.forEach(op => {
+        // Exclure l'opérateur principal sélectionné
+        if (op === excludeOperator) return;
+
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'operator-btn';
@@ -175,18 +220,135 @@ function initStarRating() {
     });
 }
 
-function initTimeButtons() {
-    const buttons = document.querySelectorAll('#time-buttons .tag-btn');
-    buttons.forEach(btn => {
-        btn.onclick = () => selectTimeOfDay(btn.dataset.value);
+/**
+ * Initialise le champ de saisie des numéros de concurrent
+ * Auto-tag quand l'utilisateur tape 2 chiffres
+ */
+function initCompetitorInput() {
+    const input = document.getElementById('competitor-input');
+    if (!input) return;
+
+    input.addEventListener('input', (e) => {
+        let value = e.target.value.replace(/\D/g, ''); // Garder que les chiffres
+
+        // Si on a 2 chiffres ou plus, créer un tag
+        if (value.length >= 2) {
+            const number = value.substring(0, 2); // Prendre les 2 premiers chiffres
+            addCompetitorTag(number);
+            e.target.value = ''; // Vider le champ
+        } else {
+            e.target.value = value;
+        }
+    });
+
+    // Permettre aussi d'ajouter avec Enter (pour nombres à 3 chiffres)
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            const value = input.value.replace(/\D/g, '');
+            if (value.length >= 1) {
+                addCompetitorTag(value);
+                input.value = '';
+            }
+        }
     });
 }
 
-function initLocationButtons() {
-    const buttons = document.querySelectorAll('#location-buttons .tag-btn');
-    buttons.forEach(btn => {
-        btn.onclick = () => toggleLocationTag(btn.dataset.value);
-    });
+/**
+ * Ajoute un tag de numéro de concurrent
+ */
+function addCompetitorTag(number) {
+    const container = document.getElementById('competitor-tags');
+    const hiddenInput = document.getElementById('note-competitors');
+
+    // Récupérer les numéros existants
+    let competitors = [];
+    try {
+        competitors = JSON.parse(hiddenInput.value || '[]');
+    } catch (e) {
+        competitors = [];
+    }
+
+    // Éviter les doublons
+    if (competitors.includes(number)) {
+        return;
+    }
+
+    // Ajouter au tableau
+    competitors.push(number);
+    hiddenInput.value = JSON.stringify(competitors);
+
+    // Créer l'élément tag
+    const tag = document.createElement('span');
+    tag.className = 'competitor-tag';
+    tag.dataset.number = number;
+    tag.innerHTML = `
+        <span class="tag-number">#${number}</span>
+        <button type="button" class="tag-remove" aria-label="Supprimer">×</button>
+    `;
+
+    // Handler pour supprimer le tag
+    tag.querySelector('.tag-remove').onclick = () => removeCompetitorTag(number);
+
+    container.appendChild(tag);
+}
+
+/**
+ * Supprime un tag de numéro de concurrent
+ */
+function removeCompetitorTag(number) {
+    const container = document.getElementById('competitor-tags');
+    const hiddenInput = document.getElementById('note-competitors');
+
+    // Retirer du tableau
+    let competitors = [];
+    try {
+        competitors = JSON.parse(hiddenInput.value || '[]');
+    } catch (e) {
+        competitors = [];
+    }
+    competitors = competitors.filter(n => n !== number);
+    hiddenInput.value = JSON.stringify(competitors);
+
+    // Retirer l'élément du DOM
+    const tag = container.querySelector(`.competitor-tag[data-number="${number}"]`);
+    if (tag) tag.remove();
+}
+
+/**
+ * Efface tous les tags de concurrent
+ */
+function clearCompetitorTags() {
+    const container = document.getElementById('competitor-tags');
+    const hiddenInput = document.getElementById('note-competitors');
+    const input = document.getElementById('competitor-input');
+
+    if (container) container.innerHTML = '';
+    if (hiddenInput) hiddenInput.value = '[]';
+    if (input) input.value = '';
+}
+
+/**
+ * Définit les tags de concurrent depuis un tableau
+ */
+function setCompetitorTags(competitors) {
+    clearCompetitorTags();
+    if (Array.isArray(competitors)) {
+        competitors.forEach(num => addCompetitorTag(num));
+    }
+}
+
+/**
+ * Pré-remplit le champ heure avec l'heure actuelle
+ */
+function setCurrentTime() {
+    const timeInput = document.getElementById('note-time');
+    if (!timeInput) return;
+
+    const now = new Date();
+    const hours = String(now.getHours()).padStart(2, '0');
+    const minutes = String(now.getMinutes()).padStart(2, '0');
+    timeInput.value = `${hours}:${minutes}`;
 }
 
 // ============================================
@@ -194,32 +356,18 @@ function initLocationButtons() {
 // ============================================
 
 function selectOperator(operator) {
-    document.querySelectorAll('#operator-buttons .operator-btn').forEach(btn => {
-        btn.classList.remove('selected');
-    });
+    const select = document.getElementById('operator-select');
+    if (select) select.value = operator || '';
 
-    const btn = document.querySelector(\`#operator-buttons .operator-btn[data-value="\${operator}"]\`);
-    if (btn) btn.classList.add('selected');
-
-    document.querySelectorAll('#other-operators-buttons .operator-btn').forEach(btn => {
-        if (btn.dataset.value === operator) {
-            btn.classList.add('disabled');
-            btn.classList.remove('selected');
-        } else {
-            btn.classList.remove('disabled');
-        }
-    });
+    // Mettre à jour la liste des autres cadreurs
+    updateOtherOperatorsButtons(operator);
 
     window.syncManager?.setOperator(operator);
 }
 
 function selectCamera(camera) {
-    document.querySelectorAll('#camera-buttons .camera-btn').forEach(btn => {
-        btn.classList.remove('selected');
-    });
-
-    const btn = document.querySelector(\`#camera-buttons .camera-btn[data-value="\${camera}"]\`);
-    if (btn) btn.classList.add('selected');
+    const select = document.getElementById('camera-select');
+    if (select) select.value = camera || '';
 }
 
 function setRating(value) {
@@ -231,27 +379,9 @@ function setRating(value) {
     });
 }
 
-function selectTimeOfDay(time) {
-    document.querySelectorAll('#time-buttons .tag-btn').forEach(btn => {
-        btn.classList.remove('selected');
-    });
-
-    const btn = document.querySelector(\`#time-buttons .tag-btn[data-value="\${time}"]\`);
-    if (btn) btn.classList.add('selected');
-
-    document.getElementById('note-time-of-day').value = time;
-}
-
 function toggleOtherOperator(operator) {
-    const btn = document.querySelector(\`#other-operators-buttons .operator-btn[data-value="\${operator}"]\`);
+    const btn = document.querySelector(`#other-operators-buttons .operator-btn[data-value="${operator}"]`);
     if (btn && !btn.classList.contains('disabled')) {
-        btn.classList.toggle('selected');
-    }
-}
-
-function toggleLocationTag(tag) {
-    const btn = document.querySelector(\`#location-buttons .tag-btn[data-value="\${tag}"]\`);
-    if (btn) {
         btn.classList.toggle('selected');
     }
 }
@@ -261,19 +391,18 @@ function toggleLocationTag(tag) {
 // ============================================
 
 function getFormData() {
-    const operatorBtn = document.querySelector('#operator-buttons .operator-btn.selected');
-    const operator = operatorBtn?.dataset.value || '';
-
-    const cameraBtn = document.querySelector('#camera-buttons .camera-btn.selected');
-    const camera = cameraBtn?.dataset.value || null;
-
+    const operator = document.getElementById('operator-select').value || '';
+    const camera = document.getElementById('camera-select').value || null;
     const rating = parseInt(document.getElementById('note-rating').value) || 0;
-    const time_of_day = document.getElementById('note-time-of-day').value || null;
+    const time = document.getElementById('note-time').value || null;
 
-    const location_tags = [];
-    document.querySelectorAll('#location-buttons .tag-btn.selected').forEach(btn => {
-        location_tags.push(btn.dataset.value);
-    });
+    // Récupérer les numéros de concurrent
+    let competitors = [];
+    try {
+        competitors = JSON.parse(document.getElementById('note-competitors').value || '[]');
+    } catch (e) {
+        competitors = [];
+    }
 
     const other_operators = [];
     document.querySelectorAll('#other-operators-buttons .operator-btn.selected').forEach(btn => {
@@ -281,9 +410,6 @@ function getFormData() {
     });
 
     const content = document.getElementById('note-content').value.trim();
-    const latitude = parseFloat(document.getElementById('note-latitude').value) || null;
-    const longitude = parseFloat(document.getElementById('note-longitude').value) || null;
-    const gps_accuracy = parseFloat(document.getElementById('note-gps-accuracy').value) || null;
 
     return {
         id: document.getElementById('note-id').value || null,
@@ -291,12 +417,9 @@ function getFormData() {
         operator,
         camera,
         rating,
-        time_of_day,
-        location_tags,
+        time,
+        competitors,
         other_operators,
-        latitude,
-        longitude,
-        gps_accuracy,
         day: new Date().toISOString().split('T')[0]
     };
 }
@@ -330,7 +453,7 @@ function startGPSCapture() {
             document.getElementById('note-gps-accuracy').value = position.coords.accuracy;
 
             const accuracy = Math.round(position.coords.accuracy);
-            updateGPSStatus(\`GPS: ±\${accuracy}m\`, 'active');
+            updateGPSStatus(`GPS: ±${accuracy}m`, 'active');
         },
         (error) => {
             console.log('[GPS] Error:', error.message);
@@ -383,9 +506,18 @@ function initEventListeners() {
         performSync();
     });
 
+    document.getElementById('btn-settings').addEventListener('click', () => {
+        showConfigModal(false);
+    });
+
     document.getElementById('note-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         await saveCurrentNote();
+    });
+
+    document.getElementById('config-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await saveConfig();
     });
 
     document.getElementById('btn-delete-note').addEventListener('click', async () => {
@@ -418,8 +550,8 @@ function showNoteForm(note = null) {
         if (note.operator) selectOperator(note.operator);
         if (note.camera) selectCamera(note.camera);
         if (note.rating) setRating(note.rating);
-        if (note.time_of_day) selectTimeOfDay(note.time_of_day);
-        if (note.location_tags) note.location_tags.forEach(tag => toggleLocationTag(tag));
+        if (note.time) document.getElementById('note-time').value = note.time;
+        if (note.competitors) setCompetitorTags(note.competitors);
         if (note.other_operators) note.other_operators.forEach(op => toggleOtherOperator(op));
 
         document.getElementById('btn-delete-note').classList.remove('hidden');
@@ -427,17 +559,21 @@ function showNoteForm(note = null) {
         document.getElementById('header-title').textContent = 'Nouvelle note';
         document.getElementById('btn-delete-note').classList.add('hidden');
 
-        const savedOperator = window.syncManager?.operator;
+        // Pré-sélectionner l'opérateur (priorité: syncManager > default)
+        const savedOperator = window.syncManager?.operator || defaultOperator;
         if (savedOperator) selectOperator(savedOperator);
+
+        // Pré-sélectionner la caméra par défaut
+        if (defaultCamera) selectCamera(defaultCamera);
+
+        // Pré-remplir avec l'heure actuelle
+        setCurrentTime();
     }
 
     document.getElementById('notes-list-section').classList.add('hidden');
     document.getElementById('note-form-section').classList.remove('hidden');
     document.getElementById('btn-new-note').classList.add('hidden');
     document.getElementById('btn-back').classList.remove('hidden');
-
-    // Start GPS when showing form
-    startGPSCapture();
 }
 
 function hideNoteForm() {
@@ -459,12 +595,23 @@ function resetForm() {
     document.getElementById('note-id').value = '';
     document.getElementById('note-content').value = '';
     document.getElementById('note-rating').value = '0';
-    document.getElementById('note-time-of-day').value = '';
 
-    document.querySelectorAll('.operator-btn').forEach(btn => btn.classList.remove('selected', 'disabled'));
-    document.querySelectorAll('.camera-btn').forEach(btn => btn.classList.remove('selected'));
+    // Reset les selects
+    document.getElementById('operator-select').value = '';
+    document.getElementById('camera-select').value = '';
+
+    // Reset l'heure (sera pré-remplie après)
+    document.getElementById('note-time').value = '';
+
+    // Reset les tags de concurrent
+    clearCompetitorTags();
+
+    // Reset les boutons
+    document.querySelectorAll('.operator-btn').forEach(btn => btn.classList.remove('selected'));
     document.querySelectorAll('.star').forEach(btn => btn.classList.remove('active'));
-    document.querySelectorAll('.tag-btn').forEach(btn => btn.classList.remove('selected'));
+
+    // Réinitialiser la liste des autres cadreurs
+    updateOtherOperatorsButtons('');
 }
 
 // ============================================
@@ -536,47 +683,33 @@ function createNoteCard(note) {
 
     const stars = '★'.repeat(note.rating || 0) + '☆'.repeat(5 - (note.rating || 0));
 
-    const tags = [];
-    if (note.time_of_day) tags.push(getTimeEmoji(note.time_of_day));
-    if (note.location_tags?.length) {
-        note.location_tags.forEach(t => tags.push(getLocationEmoji(t)));
-    }
+    // Afficher l'heure si disponible
+    const timeDisplay = note.time ? `🕐 ${note.time}` : '';
 
-    card.innerHTML = \`
+    // Afficher les numéros de concurrent
+    const competitorTags = note.competitors?.length
+        ? note.competitors.map(n => `#${n}`).join(' ')
+        : '';
+
+    card.innerHTML = `
         <div class="note-card-header">
             <div class="note-card-meta">
-                <span class="note-meta-tag">\${note.operator || '?'}</span>
-                \${note.camera ? \`<span class="note-meta-tag">\${note.camera}</span>\` : ''}
+                <span class="note-meta-tag">${note.operator || '?'}</span>
+                ${note.camera ? `<span class="note-meta-tag">${note.camera}</span>` : ''}
+                ${timeDisplay ? `<span class="note-meta-tag">${timeDisplay}</span>` : ''}
             </div>
-            <span class="note-card-stars">\${stars}</span>
+            <span class="note-card-stars">${stars}</span>
         </div>
-        <div class="note-card-content">\${escapeHtml(note.content) || '<em>Pas de description</em>'}</div>
-        \${tags.length ? \`<div class="note-card-tags">\${tags.map(t => \`<span class="tag">\${t}</span>\`).join('')}</div>\` : ''}
+        ${competitorTags ? `<div class="note-card-competitors">${competitorTags}</div>` : ''}
+        <div class="note-card-content">${escapeHtml(note.content) || '<em>Pas de description</em>'}</div>
         <div class="note-card-footer">
-            <span>\${formatDate(note.created_at)}</span>
-            <span>\${note.synced ? '✓ Sync' : 'En attente'}</span>
+            <span>${formatDate(note.created_at)}</span>
+            <span>${note.synced ? '✓ Sync' : 'En attente'}</span>
         </div>
-    \`;
+    `;
 
     card.onclick = () => showNoteForm(note);
     return card;
-}
-
-function getTimeEmoji(time) {
-    const map = {
-        'matin': '🌅', 'midi': '☀️', 'après-midi': '🌤️',
-        'soir': '🌆', 'lever-soleil': '🌄', 'coucher-soleil': '🌇'
-    };
-    return map[time] || time;
-}
-
-function getLocationEmoji(loc) {
-    const map = {
-        'désert': '🏜️', 'dunes': '🏝️', 'piste': '🛤️', 'route': '🛣️',
-        'mer': '🌊', 'plage': '🏖️', 'montagne': '🏔️', 'ville': '🏙️',
-        'bivouac': '⛺', 'forêt': '🌲'
-    };
-    return map[loc] || loc;
 }
 
 // ============================================
@@ -601,7 +734,7 @@ function formatDate(isoString) {
 function showToast(message, type = 'info') {
     const container = document.getElementById('toast-container');
     const toast = document.createElement('div');
-    toast.className = \`toast \${type}\`;
+    toast.className = `toast ${type}`;
     toast.textContent = message;
     container.appendChild(toast);
     setTimeout(() => toast.remove(), 3000);
@@ -777,6 +910,219 @@ async function exportNotes(format) {
     }
 }
 
+// ============================================
+// CONFIGURATION MODAL
+// ============================================
+
+/**
+ * Affiche le modal de configuration
+ * @param {boolean} isFirstLaunch - true si c'est le premier lancement (masque le bouton Annuler)
+ */
+function showConfigModal(isFirstLaunch = false) {
+    const modal = document.getElementById('config-modal');
+    const cancelBtn = document.getElementById('btn-config-cancel');
+    const serverIpGroup = document.getElementById('config-server-ip-group');
+    const httpsNotice = document.getElementById('config-https-notice');
+
+    // Remplir les selects avec les opérateurs et caméras
+    populateConfigSelects();
+
+    // Pré-remplir avec les valeurs actuelles
+    const serverUrl = window.syncManager?.serverUrl || '';
+    const apiToken = window.syncManager?.apiToken || '';
+
+    // Détecter le mode HTTPS
+    const isHttps = window.location.protocol === 'https:';
+
+    if (isHttps) {
+        // En HTTPS, masquer le champ IP et afficher la notice
+        if (serverIpGroup) serverIpGroup.classList.add('hidden');
+        if (httpsNotice) httpsNotice.classList.remove('hidden');
+    } else {
+        // En HTTP, afficher le champ IP normalement
+        if (serverIpGroup) serverIpGroup.classList.remove('hidden');
+        if (httpsNotice) httpsNotice.classList.add('hidden');
+
+        // Extraire l'IP de l'URL stockée (ex: "http://192.168.1.200:8030" -> "192.168.1.200")
+        let serverIp = '192.168.1.1'; // valeur par défaut
+        if (serverUrl) {
+            try {
+                const url = new URL(serverUrl);
+                serverIp = url.hostname;
+            } catch (e) {
+                // Si l'URL n'est pas valide, garder la valeur par défaut
+            }
+        }
+        document.getElementById('config-server-ip').value = serverIp;
+    }
+
+    document.getElementById('config-api-token').value = apiToken;
+    document.getElementById('config-default-operator').value = defaultOperator || '';
+    document.getElementById('config-default-camera').value = defaultCamera || '';
+
+    // Masquer le bouton Annuler si c'est le premier lancement
+    if (isFirstLaunch) {
+        cancelBtn.classList.add('hidden');
+    } else {
+        cancelBtn.classList.remove('hidden');
+    }
+
+    // Cacher le statut
+    const statusEl = document.getElementById('config-status');
+    statusEl.classList.add('hidden');
+
+    modal.classList.remove('hidden');
+    document.body.classList.add('modal-open');
+}
+
+/**
+ * Ferme le modal de configuration
+ */
+function closeConfigModal() {
+    const modal = document.getElementById('config-modal');
+    modal.classList.add('hidden');
+    document.body.classList.remove('modal-open');
+}
+
+/**
+ * Remplit les selects du modal de configuration
+ */
+function populateConfigSelects() {
+    const operatorSelect = document.getElementById('config-default-operator');
+    const cameraSelect = document.getElementById('config-default-camera');
+
+    // Vider et remplir opérateurs
+    operatorSelect.innerHTML = '<option value="">-- Aucun --</option>';
+    appConfig.operators.forEach(op => {
+        const option = document.createElement('option');
+        option.value = op;
+        option.textContent = op;
+        operatorSelect.appendChild(option);
+    });
+
+    // Vider et remplir caméras
+    cameraSelect.innerHTML = '<option value="">-- Aucune --</option>';
+    appConfig.cameras.forEach(cam => {
+        const option = document.createElement('option');
+        option.value = cam;
+        option.textContent = cam;
+        cameraSelect.appendChild(option);
+    });
+}
+
+/**
+ * Affiche le statut dans le modal de configuration
+ */
+function showConfigStatus(message, isSuccess) {
+    const statusEl = document.getElementById('config-status');
+    const iconEl = statusEl.querySelector('.config-status-icon');
+    const textEl = statusEl.querySelector('.config-status-text');
+
+    iconEl.textContent = isSuccess ? '✓' : '✗';
+    iconEl.style.color = isSuccess ? 'var(--success)' : 'var(--danger)';
+    textEl.textContent = message;
+
+    statusEl.classList.remove('hidden');
+}
+
+/**
+ * Sauvegarde la configuration
+ */
+async function saveConfig() {
+    const apiToken = document.getElementById('config-api-token').value.trim();
+    const newDefaultOperator = document.getElementById('config-default-operator').value;
+    const newDefaultCamera = document.getElementById('config-default-camera').value;
+
+    // Détecter le mode HTTPS
+    const isHttps = window.location.protocol === 'https:';
+
+    let serverUrl;
+
+    if (isHttps) {
+        // En HTTPS, utiliser automatiquement le même domaine
+        serverUrl = window.location.origin;
+        console.log('[Config] HTTPS mode - using same origin:', serverUrl);
+    } else {
+        // En HTTP, valider et utiliser l'IP configurée
+        const serverIp = document.getElementById('config-server-ip').value.trim();
+
+        // Validation de l'IP
+        if (!serverIp) {
+            showConfigStatus('Adresse IP requise', false);
+            return;
+        }
+
+        // Vérifier le format de l'IP (simple validation)
+        const ipPattern = /^(\d{1,3}\.){3}\d{1,3}$/;
+        if (!ipPattern.test(serverIp)) {
+            showConfigStatus('Format IP invalide (ex: 192.168.1.1)', false);
+            return;
+        }
+
+        // Construire l'URL complète (HTTP + port 8030)
+        serverUrl = `http://${serverIp}:8030`;
+    }
+
+    if (!apiToken) {
+        showConfigStatus('Token API requis', false);
+        return;
+    }
+
+    // Afficher le statut de test
+    showConfigStatus('Test de connexion...', true);
+
+    // Tester la connexion au serveur
+    const isReachable = await window.syncManager.testServerConnection(serverUrl);
+
+    if (!isReachable) {
+        if (isHttps) {
+            showConfigStatus('Serveur non accessible. Vérifiez votre connexion.', false);
+            // On sauvegarde quand même pour permettre l'utilisation offline
+        } else {
+            // Essayer le fallback silencieusement (HTTP uniquement)
+            const fallbackReachable = await window.syncManager.testServerConnection('http://192.168.1.1:8030');
+            if (fallbackReachable) {
+                showConfigStatus('Serveur configuré non accessible, mais fallback OK', true);
+            } else {
+                showConfigStatus('Serveur non accessible. Vérifiez l\'IP et le WiFi.', false);
+                // On sauvegarde quand même pour permettre l'utilisation offline
+            }
+        }
+    }
+
+    // Sauvegarder la configuration
+    try {
+        await window.syncManager.setServerUrl(serverUrl);
+        await window.syncManager.setApiToken(apiToken);
+
+        // Sauvegarder les préférences par défaut
+        await notesDB.savePreference('default_operator', newDefaultOperator || null);
+        await notesDB.savePreference('default_camera', newDefaultCamera || null);
+
+        // Mettre à jour les variables locales
+        defaultOperator = newDefaultOperator || null;
+        defaultCamera = newDefaultCamera || null;
+
+        // Si opérateur par défaut, le définir aussi comme opérateur actuel
+        if (newDefaultOperator) {
+            await window.syncManager.setOperator(newDefaultOperator);
+        }
+
+        console.log('[App] Configuration saved');
+        showConfigStatus('Configuration enregistrée', true);
+
+        // Fermer le modal après un court délai
+        setTimeout(() => {
+            closeConfigModal();
+            showToast('Configuration enregistrée', 'success');
+        }, 1000);
+
+    } catch (error) {
+        console.error('[App] Config save error:', error);
+        showConfigStatus('Erreur lors de la sauvegarde', false);
+    }
+}
+
 // Export pour accès global
 window.refreshNotesList = refreshNotesList;
 window.showToast = showToast;
@@ -786,3 +1132,5 @@ window.showExportModal = showExportModal;
 window.closeExportModal = closeExportModal;
 window.exportNotes = exportNotes;
 window.cleanup = cleanup;
+window.showConfigModal = showConfigModal;
+window.closeConfigModal = closeConfigModal;

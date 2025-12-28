@@ -6,19 +6,22 @@
  */
 
 :root {
-    --primary: #e94560;
-    --primary-dark: #c73e54;
-    --secondary: #4facfe;
-    --bg-dark: #1a1a2e;
-    --bg-card: #16213e;
-    --bg-input: #0f3460;
-    --text: #e8e8e8;
-    --text-muted: #888;
-    --success: #00c853;
-    --warning: #ffab00;
-    --danger: #ff1744;
+    /* v2.1.0: B3 Notes PWA - Bleu (inversé avec B2) (2025-12-23) */
+    --primary: #3B82F6;          /* Bleu vif signature B3 PWA */
+    --primary-dark: #2563EB;     /* Accent hover (-15%) */
+    --secondary: #3B82F6;        /* Même que primary */
+    --bg-dark: #1E1E1F;          /* Fond global bleu-noir */
+    --bg-card: #1F252E;          /* Cartes bleu sombre */
+    --bg-input: #2A3039;         /* Inputs (border +10%) */
+    --text: #e2e8f0;
+    --text-muted: #9ca3af;
+    /* Couleurs sémantiques communes */
+    --success: #10b981;
+    --warning: #f59e0b;
+    --danger: #ef4444;
+    --info: #3b82f6;
     --radius: 12px;
-    --shadow: 0 4px 20px rgba(0,0,0,0.3);
+    --shadow: 0 4px 20px rgba(0,0,0,0.4);
 
     /* Safe areas for iOS */
     --safe-top: env(safe-area-inset-top);
@@ -103,6 +106,11 @@ body {
     animation: pulse 0.5s infinite;
 }
 
+.sync-status .dot.checking {
+    background: var(--secondary);
+    animation: pulse 1s infinite;
+}
+
 @keyframes pulse {
     0%, 100% { opacity: 1; transform: scale(1); }
     50% { opacity: 0.6; transform: scale(0.9); }
@@ -152,6 +160,15 @@ body {
     justify-content: center;
     transition: background 0.2s;
     color: var(--text);
+    /* Fix pour mobile - zone tactile minimum 44x44px */
+    min-width: 44px;
+    min-height: 44px;
+    /* Empêcher le blocage des événements tactiles */
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: rgba(255,255,255,0.1);
+    /* S'assurer que le bouton est cliquable */
+    position: relative;
+    z-index: 10;
 }
 
 .btn-icon:active {
@@ -161,6 +178,8 @@ body {
 .btn-icon svg {
     width: 24px;
     height: 24px;
+    /* Empêcher le SVG de bloquer les événements */
+    pointer-events: none;
 }
 
 /* =================================
@@ -270,15 +289,11 @@ body {
     margin-bottom: 10px;
 }
 
-.note-card-tags {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
+.note-card-competitors {
+    color: var(--secondary);
+    font-weight: 600;
+    font-size: 0.9rem;
     margin-bottom: 8px;
-}
-
-.note-card-tags .tag {
-    font-size: 0.8rem;
 }
 
 .note-card-footer {
@@ -359,10 +374,68 @@ body {
     gap: 24px;
 }
 
+/* =================================
+   FORM ROW (2 colonnes)
+   ================================= */
+.form-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+
+.form-row-compact {
+    gap: 8px;
+}
+
+.form-col {
+    min-width: 0; /* Évite overflow sur mobile */
+}
+
 .form-group {
     display: flex;
     flex-direction: column;
     gap: 10px;
+}
+
+/* =================================
+   FORM SELECTS
+   ================================= */
+.form-select {
+    width: 100%;
+    padding: 14px 16px;
+    font-size: 1rem;
+    background: var(--bg-input);
+    border: 2px solid rgba(255,255,255,0.1);
+    border-radius: var(--radius);
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color 0.2s, box-shadow 0.2s;
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23888' d='M6 8L1 3h10z'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 16px center;
+    padding-right: 40px;
+}
+
+.form-select:focus {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(233, 69, 96, 0.2);
+}
+
+.form-select option {
+    background: var(--bg-card);
+    color: var(--text);
+    padding: 12px;
+}
+
+/* Compact versions */
+.form-select-compact {
+    padding: 10px 12px;
+    font-size: 0.9rem;
+    padding-right: 32px;
+    background-position: right 10px center;
 }
 
 .form-label {
@@ -378,6 +451,109 @@ body {
 }
 
 /* =================================
+   FORM INPUTS (Time, Text)
+   ================================= */
+.form-input {
+    width: 100%;
+    padding: 14px 16px;
+    font-size: 1rem;
+    background: var(--bg-input);
+    border: 2px solid rgba(255,255,255,0.1);
+    border-radius: var(--radius);
+    color: var(--text);
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.form-input:focus {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(233, 69, 96, 0.2);
+}
+
+.form-input::placeholder {
+    color: var(--text-muted);
+}
+
+/* Time input specific styling */
+input[type="time"].form-input {
+    font-family: inherit;
+    -webkit-appearance: none;
+}
+
+/* Compact versions */
+.form-input-compact {
+    padding: 10px 12px;
+    font-size: 0.9rem;
+}
+
+input[type="time"].form-input::-webkit-calendar-picker-indicator {
+    filter: invert(0.7);
+    cursor: pointer;
+}
+
+/* =================================
+   COMPETITOR NUMBER TAGS
+   ================================= */
+.competitor-input-wrapper {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.competitor-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 0;
+}
+
+.competitor-tags:empty {
+    display: none;
+}
+
+.competitor-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    background: var(--secondary);
+    border-radius: 20px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: white;
+    animation: tagPop 0.2s ease;
+}
+
+@keyframes tagPop {
+    0% { transform: scale(0.8); opacity: 0; }
+    100% { transform: scale(1); opacity: 1; }
+}
+
+.competitor-tag .tag-number {
+    font-weight: 700;
+}
+
+.competitor-tag .tag-remove {
+    background: rgba(255,255,255,0.2);
+    border: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    color: white;
+    font-size: 0.8rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    padding: 0;
+}
+
+.competitor-tag .tag-remove:active {
+    background: rgba(255,255,255,0.3);
+}
+
+/* =================================
    BUTTON GRID (Operators, Cameras, Tags)
    ================================= */
 .button-grid {
@@ -386,9 +562,18 @@ body {
     gap: 10px;
 }
 
-.button-grid.operators,
-.button-grid.other-operators {
+.button-grid.operators {
     grid-template-columns: repeat(2, 1fr);
+}
+
+.button-grid.other-operators {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+}
+
+.button-grid.other-operators .operator-btn {
+    padding: 10px 6px;
+    font-size: 0.8rem;
 }
 
 .button-grid.cameras {
@@ -482,6 +667,18 @@ body {
     color: var(--warning);
     border-color: var(--warning);
     background: rgba(255, 171, 0, 0.15);
+}
+
+/* Compact star rating */
+.star-rating-compact {
+    gap: 4px;
+}
+
+.star-rating-compact .star {
+    width: 36px;
+    height: 36px;
+    font-size: 1.4rem;
+    border-radius: 8px;
 }
 
 /* =================================
@@ -747,13 +944,12 @@ body.modal-open {
    RESPONSIVE
    ================================= */
 @media (max-width: 380px) {
-    .button-grid.operators,
-    .button-grid.other-operators {
+    .button-grid.operators {
         grid-template-columns: 1fr 1fr;
     }
 
-    .button-grid.times {
-        grid-template-columns: repeat(2, 1fr);
+    .button-grid.other-operators {
+        grid-template-columns: repeat(4, 1fr);
     }
 
     .star-rating .star {
@@ -966,4 +1162,116 @@ body.modal-open {
     line-height: 24px;
     border-radius: 6px;
     font-size: 0.9rem;
+}
+
+/* =================================
+   CONFIGURATION MODAL
+   ================================= */
+.config-modal-content {
+    max-width: 400px;
+}
+
+.config-description {
+    color: var(--text-muted);
+    font-size: 0.9rem;
+    margin-bottom: 20px;
+}
+
+.config-group {
+    margin-bottom: 20px;
+    text-align: left;
+}
+
+.config-group label {
+    display: block;
+    font-size: 0.9rem;
+    font-weight: 500;
+    color: var(--text);
+    margin-bottom: 8px;
+}
+
+.config-group input,
+.config-group select {
+    width: 100%;
+    padding: 14px 16px;
+    font-size: 1rem;
+    background: var(--bg-input);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: var(--radius);
+    color: var(--text);
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.config-group input:focus,
+.config-group select:focus {
+    outline: none;
+    border-color: var(--secondary);
+    box-shadow: 0 0 0 3px rgba(79, 172, 254, 0.2);
+}
+
+.config-group input::placeholder {
+    color: var(--text-muted);
+}
+
+.config-hint {
+    display: block;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    margin-top: 6px;
+}
+
+.config-notice {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    background: rgba(76, 175, 80, 0.15);
+    border: 1px solid var(--success);
+    border-radius: var(--radius);
+    margin-bottom: 20px;
+}
+
+.config-notice .notice-icon {
+    font-size: 1.2rem;
+}
+
+.config-notice .notice-text {
+    font-size: 0.85rem;
+    color: var(--success);
+    font-weight: 500;
+}
+
+.config-status {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    background: var(--bg-input);
+    border-radius: var(--radius);
+    margin-bottom: 20px;
+}
+
+.config-status-icon {
+    font-size: 1.2rem;
+    font-weight: bold;
+}
+
+.config-status-text {
+    font-size: 0.9rem;
+    color: var(--text);
+}
+
+.config-actions {
+    display: flex;
+    gap: 12px;
+    margin-top: 24px;
+}
+
+.config-actions .btn {
+    flex: 1;
+    padding: 14px 20px;
+}
+
+.config-actions .btn.hidden {
+    display: none;
 }

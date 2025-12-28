@@ -46,7 +46,8 @@ function createNote(data) {
 
         // Nouveaux champs
         rating: data.rating || 0,
-        time_of_day: data.time_of_day || null,
+        time: data.time || null,
+        competitors: data.competitors || [],
         other_operators: data.other_operators || [],
         location_tags: data.location_tags || [],
         custom_tags: data.custom_tags || [],
@@ -77,12 +78,13 @@ function createNote(data) {
 async function saveNote(noteData) {
     const note = createNote(noteData);
 
-    // Si c'est une mise à jour, incrémenter la version
+    // Si c'est une mise à jour, préserver les champs originaux
     if (noteData.id) {
         const existing = await db.notes.get(noteData.id);
         if (existing) {
             note.version = (existing.version || 0) + 1;
             note.created_at = existing.created_at;
+            note.day = existing.day;  // Préserver la date du tournage originale
         }
     }
 

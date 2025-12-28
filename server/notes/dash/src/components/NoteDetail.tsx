@@ -37,7 +37,7 @@ function StarRating({ rating }: { rating: number }) {
       {[1, 2, 3, 4, 5].map(i => (
         <Star
           key={i}
-          className={`w-5 h-5 ${i <= rating ? 'fill-amber-400 text-amber-400' : 'text-slate-600'}`}
+          className={`w-5 h-5 ${i <= rating ? 'fill-amber-400 text-amber-400' : 'text-ogmit-text-muted'}`}
         />
       ))}
     </div>
@@ -52,9 +52,9 @@ function InfoRow({ icon: Icon, label, value, className = '' }: {
 }) {
   return (
     <div className="flex items-start gap-3">
-      <Icon className={`w-4 h-4 mt-0.5 ${className || 'text-slate-400'}`} />
+      <Icon className={`w-4 h-4 mt-0.5 ${className || 'text-ogmit-text-muted'}`} />
       <div>
-        <div className="text-xs text-slate-500">{label}</div>
+        <div className="text-xs text-ogmit-text-muted">{label}</div>
         <div className="text-sm text-white">{value}</div>
       </div>
     </div>
@@ -65,22 +65,22 @@ export default function NoteDetail({ note, onClose, onLink }: NoteDetailProps) {
   const isLinked = note.linked_task_id || note.linked_file_id
 
   return (
-    <div className="bg-slate-800 rounded-lg border border-slate-700 overflow-hidden">
+    <div className="bg-ogmit-card rounded-lg border border-ogmit-border overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 bg-slate-700/50 border-b border-slate-700">
+      <div className="flex items-center justify-between px-4 py-3 bg-ogmit-border/50 border-b border-ogmit-border">
         <h3 className="font-medium text-white">Détail de la note</h3>
         <button
           onClick={onClose}
-          className="p-1 hover:bg-slate-600 rounded transition"
+          className="p-1 hover:bg-ogmit-card-hover rounded transition"
         >
-          <X className="w-4 h-4 text-slate-400" />
+          <X className="w-4 h-4 text-ogmit-text-muted" />
         </button>
       </div>
 
       <div className="p-4 space-y-6">
         {/* Rating */}
         <div className="flex items-center justify-between">
-          <span className="text-sm text-slate-400">Importance</span>
+          <span className="text-sm text-ogmit-text-muted">Importance</span>
           <StarRating rating={note.rating} />
         </div>
 
@@ -105,16 +105,16 @@ export default function NoteDetail({ note, onClose, onLink }: NoteDetailProps) {
 
         {/* Contenu */}
         <div>
-          <div className="text-xs text-slate-500 mb-1">Description</div>
-          <p className="text-sm text-slate-300 bg-slate-900/50 rounded-lg p-3">
-            {note.content || <span className="italic text-slate-500">Pas de description</span>}
+          <div className="text-xs text-ogmit-text-muted mb-1">Description</div>
+          <p className="text-sm text-ogmit-text bg-ogmit-bg/50 rounded-lg p-3">
+            {note.content || <span className="italic text-ogmit-text-muted">Pas de description</span>}
           </p>
         </div>
 
         {/* Tags de lieu */}
         {note.location_tags.length > 0 && (
           <div>
-            <div className="text-xs text-slate-500 mb-2">Lieux</div>
+            <div className="text-xs text-ogmit-text-muted mb-2">Lieux</div>
             <div className="flex flex-wrap gap-2">
               {note.location_tags.map(tag => (
                 <span key={tag} className="tag-pill tag-location text-sm">
@@ -128,7 +128,7 @@ export default function NoteDetail({ note, onClose, onLink }: NoteDetailProps) {
         {/* Autres opérateurs */}
         {note.other_operators.length > 0 && (
           <div>
-            <div className="text-xs text-slate-500 mb-2">Autres cadreurs présents</div>
+            <div className="text-xs text-ogmit-text-muted mb-2">Autres cadreurs présents</div>
             <div className="flex flex-wrap gap-2">
               {note.other_operators.map(op => (
                 <span key={op} className="tag-pill tag-operator text-sm">
@@ -139,17 +139,31 @@ export default function NoteDetail({ note, onClose, onLink }: NoteDetailProps) {
           </div>
         )}
 
+        {/* Pilotes/Concurrents */}
+        {note.competitors && note.competitors.length > 0 && (
+          <div>
+            <div className="text-xs text-ogmit-text-muted mb-2">Pilotes</div>
+            <div className="flex flex-wrap gap-2">
+              {note.competitors.map(pilot => (
+                <span key={pilot} className="tag-pill bg-rose-900/50 text-rose-300 border border-rose-700 text-sm">
+                  🏁 #{pilot}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* GPS */}
         {note.latitude && note.longitude && (
           <div>
-            <div className="text-xs text-slate-500 mb-2">Position GPS</div>
+            <div className="text-xs text-ogmit-text-muted mb-2">Position GPS</div>
             <div className="flex items-center gap-2">
               <MapPin className="w-4 h-4 text-emerald-400" />
-              <span className="text-sm text-slate-300 font-mono">
+              <span className="text-sm text-ogmit-text font-mono">
                 {note.latitude.toFixed(6)}, {note.longitude.toFixed(6)}
               </span>
               {note.gps_accuracy && (
-                <span className="text-xs text-slate-500">
+                <span className="text-xs text-ogmit-text-muted">
                   (±{Math.round(note.gps_accuracy)}m)
                 </span>
               )}
@@ -166,10 +180,10 @@ export default function NoteDetail({ note, onClose, onLink }: NoteDetailProps) {
         )}
 
         {/* Liaison */}
-        <div className="pt-4 border-t border-slate-700">
-          <div className="text-xs text-slate-500 mb-2">Liaison</div>
+        <div className="pt-4 border-t border-ogmit-border">
+          <div className="text-xs text-ogmit-text-muted mb-2">Liaison</div>
           {isLinked ? (
-            <div className="bg-slate-900/50 rounded-lg p-3">
+            <div className="bg-ogmit-bg/50 rounded-lg p-3">
               <div className="flex items-center gap-2 mb-2">
                 <Link2 className="w-4 h-4 text-emerald-400" />
                 <span className="text-sm text-white font-medium">
@@ -184,7 +198,7 @@ export default function NoteDetail({ note, onClose, onLink }: NoteDetailProps) {
                   {note.match_confidence || 'MANUAL'}
                 </span>
               </div>
-              <div className="text-xs text-slate-400 font-mono">
+              <div className="text-xs text-ogmit-text-muted font-mono">
                 ID: {note.linked_task_id || note.linked_file_id}
               </div>
             </div>
@@ -200,7 +214,7 @@ export default function NoteDetail({ note, onClose, onLink }: NoteDetailProps) {
         </div>
 
         {/* Métadonnées */}
-        <div className="pt-4 border-t border-slate-700 text-xs text-slate-500 space-y-1">
+        <div className="pt-4 border-t border-ogmit-border text-xs text-ogmit-text-muted space-y-1">
           <div className="flex justify-between">
             <span>ID</span>
             <span className="font-mono">{note.id.substring(0, 8)}...</span>

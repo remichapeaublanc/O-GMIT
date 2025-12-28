@@ -100,8 +100,10 @@ class NoteCreate(BaseModel):
 
     # Nouveaux champs
     rating: int = Field(0, ge=0, le=5, description="Notation 0-5 étoiles")
+    time: Optional[str] = Field(None, description="Heure du rush HH:MM")
     time_of_day: Optional[str] = Field(None, description="Moment: matin, midi, soir...")
     other_operators: Optional[List[str]] = Field(None, description="Autres cadreurs présents")
+    competitors: Optional[List[str]] = Field(None, description="Numéros de pilotes/concurrents")
     location_tags: Optional[List[str]] = Field(None, description="Tags de lieu: désert, mer, route...")
     custom_tags: Optional[List[str]] = Field(None, description="Tags personnalisés")
 
@@ -128,8 +130,10 @@ class NoteResponse(BaseModel):
     camera: Optional[str]
     day: Optional[str]
     rating: int
+    time: Optional[str]
     time_of_day: Optional[str]
     other_operators: List[str]
+    competitors: List[str]
     location_tags: List[str]
     custom_tags: List[str]
     latitude: Optional[float]
@@ -211,8 +215,10 @@ def init_db():
 
                 -- Nouveaux champs
                 rating INTEGER DEFAULT 0,
+                time TEXT,
                 time_of_day TEXT,
                 other_operators TEXT,
+                competitors TEXT,
                 location_tags TEXT,
                 custom_tags TEXT,
 
@@ -320,6 +326,20 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_task_links_task ON notes_task_links(task_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_file_links_note ON notes_file_links(note_id)")
 
+        # Migration: ajouter colonne competitors si elle n'existe pas
+        try:
+            cursor.execute("SELECT competitors FROM notes LIMIT 1")
+        except sqlite3.OperationalError:
+            logger.info("Migration: ajout de la colonne 'competitors'")
+            cursor.execute("ALTER TABLE notes ADD COLUMN competitors TEXT")
+
+        # Migration: ajouter colonne time si elle n'existe pas
+        try:
+            cursor.execute("SELECT time FROM notes LIMIT 1")
+        except sqlite3.OperationalError:
+            logger.info("Migration: ajout de la colonne 'time'")
+            cursor.execute("ALTER TABLE notes ADD COLUMN time TEXT")
+
         conn.commit()
 
     logger.info(f"Base de données initialisée: {DB_PATH}")
@@ -334,8 +354,10 @@ def row_to_note(row: sqlite3.Row, linked_tasks: List[str] = None, linked_files: 
         "camera": row["camera"],
         "day": row["day"],
         "rating": row["rating"] or 0,
+        "time": row["time"],
         "time_of_day": row["time_of_day"],
         "other_operators": json.loads(row["other_operators"]) if row["other_operators"] else [],
+        "competitors": json.loads(row["competitors"]) if row["competitors"] else [],
         "location_tags": json.loads(row["location_tags"]) if row["location_tags"] else [],
         "custom_tags": json.loads(row["custom_tags"]) if row["custom_tags"] else [],
         "latitude": row["latitude"],
@@ -638,21 +660,23 @@ async def sync_notes(
             cursor.execute("""
                 INSERT INTO notes (
                     id, content, operator, camera, day,
-                    rating, time_of_day, other_operators, location_tags, custom_tags,
+                    rating, time, time_of_day, other_operators, competitors, location_tags, custom_tags,
                     latitude, longitude, gps_accuracy,
                     scene, shot,
                     created_at, updated_at, synced_at,
                     version, device_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     content = excluded.content,
                     operator = excluded.operator,
                     camera = excluded.camera,
                     day = excluded.day,
                     rating = excluded.rating,
+                    time = excluded.time,
                     time_of_day = excluded.time_of_day,
                     other_operators = excluded.other_operators,
+                    competitors = excluded.competitors,
                     location_tags = excluded.location_tags,
                     custom_tags = excluded.custom_tags,
                     latitude = excluded.latitude,
@@ -670,8 +694,10 @@ async def sync_notes(
                 note.camera,
                 note.day,
                 note.rating,
+                note.time,
                 note.time_of_day,
                 json.dumps(note.other_operators) if note.other_operators else None,
+                json.dumps(note.competitors) if note.competitors else None,
                 json.dumps(note.location_tags) if note.location_tags else None,
                 json.dumps(note.custom_tags) if note.custom_tags else None,
                 note.latitude,
@@ -894,8 +920,10 @@ async def update_note(
                 camera = ?,
                 day = ?,
                 rating = ?,
+                time = ?,
                 time_of_day = ?,
                 other_operators = ?,
+                competitors = ?,
                 location_tags = ?,
                 custom_tags = ?,
                 latitude = ?,
@@ -912,8 +940,10 @@ async def update_note(
             note.camera,
             note.day,
             note.rating,
+            note.time,
             note.time_of_day,
             json.dumps(note.other_operators) if note.other_operators else None,
+            json.dumps(note.competitors) if note.competitors else None,
             json.dumps(note.location_tags) if note.location_tags else None,
             json.dumps(note.custom_tags) if note.custom_tags else None,
             note.latitude,

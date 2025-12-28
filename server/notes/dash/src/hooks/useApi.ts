@@ -1,8 +1,8 @@
 import { useCallback } from 'react'
 import type { Note, Task, Stats } from '../App'
+import { getToken } from '../services/api'
 
 const API_BASE = '/api'
-const API_TOKEN = 'demo_admin_xxxxxxxxxxxxxxxx' // Token partagé avec B1/B2
 
 interface FetchNotesParams {
   filter?: string
@@ -12,11 +12,16 @@ interface FetchNotesParams {
   offset?: number
 }
 
-export function useApi() {
-  const headers = {
+// Fonction pour obtenir les headers avec le token dynamique
+const getHeaders = (): HeadersInit => {
+  const token = getToken()
+  return {
     'Content-Type': 'application/json',
-    'X-API-Token': API_TOKEN
+    ...(token && { 'X-API-Token': token })
   }
+}
+
+export function useApi() {
 
   const fetchNotes = useCallback(async (params: FetchNotesParams = {}): Promise<Note[]> => {
     const queryParams = new URLSearchParams()
@@ -27,7 +32,7 @@ export function useApi() {
     if (params.offset) queryParams.set('offset', params.offset.toString())
 
     const url = `${API_BASE}/notes${queryParams.toString() ? '?' + queryParams.toString() : ''}`
-    const response = await fetch(url, { headers })
+    const response = await fetch(url, { headers: getHeaders() })
 
     if (!response.ok) {
       throw new Error(`Erreur API: ${response.status}`)
@@ -38,7 +43,7 @@ export function useApi() {
   }, [])
 
   const fetchStats = useCallback(async (): Promise<Stats> => {
-    const response = await fetch(`${API_BASE}/stats`, { headers })
+    const response = await fetch(`${API_BASE}/stats`, { headers: getHeaders() })
 
     if (!response.ok) {
       throw new Error(`Erreur API: ${response.status}`)
@@ -48,7 +53,7 @@ export function useApi() {
   }, [])
 
   const fetchTasks = useCallback(async (): Promise<Task[]> => {
-    const response = await fetch(`${API_BASE}/tasks`, { headers })
+    const response = await fetch(`${API_BASE}/tasks`, { headers: getHeaders() })
 
     if (!response.ok) {
       throw new Error(`Erreur API: ${response.status}`)
@@ -61,7 +66,7 @@ export function useApi() {
   const linkNoteToTask = useCallback(async (noteId: string, taskId: string): Promise<void> => {
     const response = await fetch(`${API_BASE}/notes/${noteId}/link`, {
       method: 'POST',
-      headers,
+      headers: getHeaders(),
       body: JSON.stringify({ task_id: taskId, link_type: 'task' })
     })
 
@@ -73,7 +78,7 @@ export function useApi() {
   const unlinkNote = useCallback(async (noteId: string): Promise<void> => {
     const response = await fetch(`${API_BASE}/notes/${noteId}/unlink`, {
       method: 'POST',
-      headers
+      headers: getHeaders()
     })
 
     if (!response.ok) {
@@ -84,7 +89,7 @@ export function useApi() {
   const autoMatch = useCallback(async (): Promise<{ matched: number; failed: number }> => {
     const response = await fetch(`${API_BASE}/notes/auto-match`, {
       method: 'POST',
-      headers
+      headers: getHeaders()
     })
 
     if (!response.ok) {
@@ -97,7 +102,7 @@ export function useApi() {
   const updateNote = useCallback(async (noteId: string, updates: Partial<Note>): Promise<Note> => {
     const response = await fetch(`${API_BASE}/notes/${noteId}`, {
       method: 'PUT',
-      headers,
+      headers: getHeaders(),
       body: JSON.stringify(updates)
     })
 
@@ -111,7 +116,7 @@ export function useApi() {
   const deleteNote = useCallback(async (noteId: string): Promise<void> => {
     const response = await fetch(`${API_BASE}/notes/${noteId}`, {
       method: 'DELETE',
-      headers
+      headers: getHeaders()
     })
 
     if (!response.ok) {

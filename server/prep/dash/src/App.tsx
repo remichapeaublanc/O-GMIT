@@ -11,6 +11,8 @@ import { AlertCircle, X } from 'lucide-react';
 import {
   isAuthenticated,
   logout,
+  getUserName,
+  setUserName as setUserNameCookie,
   fetchTasks,
   fetchStats,
   fetchWorkerStatus,
@@ -55,9 +57,9 @@ const POLL_INTERVAL = 5000;
 function Dashboard() {
   const toast = useToast();
 
-  // Auth state
+  // Auth state - SSO: récupérer le nom depuis le cookie partagé
   const [authenticated, setAuthenticated] = useState(isAuthenticated());
-  const [userName, setUserName] = useState(isAuthenticated() ? 'Utilisateur' : '');
+  const [userName, setUserNameState] = useState(getUserName() || (isAuthenticated() ? 'Utilisateur' : ''));
 
   // Data state
   const [tasks, setTasks] = useState<PrepTask[]>([]);
@@ -154,15 +156,18 @@ function Dashboard() {
   }, [authenticated, loadData, loadProfiles]);
 
   // Handlers
+  // Login handler - SSO: stocker le nom dans le cookie partagé
   const handleLoginSuccess = (name: string) => {
-    setUserName(name);
+    setUserNameCookie(name);  // Cookie SSO
+    setUserNameState(name);   // State local
     setAuthenticated(true);
   };
 
+  // Logout handler - SSO: supprime les cookies partagés
   const handleLogout = () => {
-    logout();
+    logout();  // Supprime cookies SSO
     setAuthenticated(false);
-    setUserName('');
+    setUserNameState('');
     setTasks([]);
     setStats(null);
   };
@@ -432,8 +437,8 @@ function Dashboard() {
 
   // Dashboard
   return (
-    <div className="min-h-screen bg-ogmit-bg flex">
-      {/* Sidebar - Desktop */}
+    <div className="h-screen bg-ogmit-bg flex overflow-hidden">
+      {/* Sidebar - Desktop (fixe) */}
       <div className={`hidden lg:block ${showSidebar ? '' : 'lg:hidden'}`}>
         <Sidebar
           stats={stats}
@@ -499,7 +504,7 @@ function Dashboard() {
       )}
 
       {/* Main content */}
-      <div className="flex-1 flex flex-col min-h-screen">
+      <div className="flex-1 flex flex-col overflow-hidden">
         <Header
           userName={userName}
           lastUpdate={lastUpdate}

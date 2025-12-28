@@ -197,6 +197,35 @@
                         Nouvel upload
                     </button>
                 </div>
+
+                <!-- v13.6.0: Collecte email invite -->
+                <div class="email-collect-section" style="margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--border);">
+                    <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 12px;">
+                        📧 <span data-i18n="email.prompt">Recevoir les rushs de l'evenement ?</span>
+                    </p>
+
+                    <!-- Bouton pour afficher le formulaire -->
+                    <button id="btnShowEmailForm" class="btn btn-secondary" style="margin-bottom: 16px;" data-i18n="email.register">
+                        Renseigner mon email
+                    </button>
+
+                    <!-- Formulaire email (cache par defaut) -->
+                    <div id="emailFormContainer" style="display: none;">
+                        <div style="display: flex; gap: 8px; justify-content: center; align-items: center; flex-wrap: wrap;">
+                            <input type="email" id="guestEmailInput" placeholder="votre@email.com" data-i18n-placeholder="email.placeholder"
+                                   style="padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-secondary); color: var(--text); width: 240px;">
+                            <button id="btnSubmitEmail" class="btn btn-primary" data-i18n="email.submit">
+                                Envoyer
+                            </button>
+                        </div>
+                        <p id="emailError" style="color: var(--error); font-size: 0.85rem; margin-top: 8px; display: none;"></p>
+                    </div>
+
+                    <!-- Message de confirmation (cache par defaut) -->
+                    <p id="emailSuccess" style="color: var(--success); font-size: 0.9rem; margin-top: 12px; display: none;">
+                        ✓ <span data-i18n="email.success">Email enregistre ! Vous recevrez un lien de telechargement.</span>
+                    </p>
+                </div>
             </div>
         </section>
 

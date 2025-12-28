@@ -45,9 +45,12 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       # Configuration partagée
       - ./shared/config:/app/shared/config:ro
+      # Tokens d'authentification (partagé avec B1 - même source de vérité)
+      - ./backup/api/tokens.yaml:/app/tokens.yaml:ro
     environment:
       - TZ=Europe/Paris
       - NAS_HOST=${NAS_LOCAL_IP:-192.168.1.1}
+      - TOKENS_FILE=/app/tokens.yaml
       # URLs des briques pour health checks
       - BACKUP_API_URL=http://ogmit-backup-api:9001
       - BACKUP_DASH_URL=http://ogmit-backup-dash:80
@@ -376,6 +379,11 @@ services:
         target: /app/data
         bind:
           create_host_path: true
+      # Configuration partagée (operators.json, cameras.json)
+      - type: bind
+        source: ./shared/config
+        target: /app/config
+        read_only: true
       # Volume de données NAS (chemin configurable via .env)
       - ${NAS_DATA_VOLUME}:/app/mnt_data:rw
       # Code source (hot-reload en dev)

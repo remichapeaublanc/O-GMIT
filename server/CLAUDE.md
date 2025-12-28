@@ -137,6 +137,28 @@ ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
 | Dashboard | 850X | 8501, 8502, 8504 |
 | PWA | 80X0 | 8010, 8030 |
 
+### URLs Publiques (Reverse Proxy Synology)
+
+Toutes les briques sont accessibles en HTTPS via le reverse proxy Synology :
+
+| Brique | Service | URL HTTPS | Port local |
+|--------|---------|-----------|------------|
+| **B0 Hub** | Dashboard | `dashboard.example.com` | 8000 |
+| **B1 Backup** | PWA | `upload.example.com` | 8010 |
+| | Dashboard | `dashboard-backup.example.com` | 8501 |
+| | API | `api-backup.example.com` | 9001 |
+| | API (alias) | `api-ingest.example.com` | 9001 |
+| **B2 Prep** | Dashboard | `dashboard-prep.example.com` | 8502 |
+| | API | `api-prep.example.com` | 9002 |
+| **B3 Notes** | PWA | `notes.example.com` | 8030 |
+| | Dashboard | `dashboard-notes.example.com` | 8503 |
+| | API | `api-notes.example.com` | 9003 |
+| **B4 Edit** | Dashboard | `dashboard-edit.example.com` | 8504 |
+| | API | `api-edit.example.com` | 9004 |
+
+> **Note PWA** : Les PWA (B1 et B3) nécessitent HTTPS pour être installables sur mobile.
+> Utiliser les URLs publiques ci-dessus, pas les IPs locales.
+
 ### Containers Docker
 
 | Container | Brique | Ports | Statut |

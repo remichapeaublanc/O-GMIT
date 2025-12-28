@@ -15,7 +15,7 @@ import { DeltaDialog } from './components/dialogs/DeltaDialog';
 import { ArchiveDialog } from './components/dialogs/ArchiveDialog';
 import { DeleteJobDialog } from './components/dialogs/DeleteJobDialog';
 import { EditMetadataDialog } from './components/dialogs/EditMetadataDialog';
-import { RefreshCw, LogOut, AlertCircle, Download } from 'lucide-react';
+import { RefreshCw, LogOut, AlertCircle, Download, Circle, LayoutDashboard } from 'lucide-react';
 
 // Type pour les params de création de job
 interface CreateJobParams {
@@ -34,7 +34,7 @@ function Dashboard({ userName, userRole, onLogout }: {
   onLogout: (message?: string) => void;
 }) {
   // Hook API - ne s'exécute que quand le Dashboard est monté (donc authentifié)
-  const { jobs, agents, drives, heartbeats, pwaSessions, dashboardSessions, isLoading, error, systemStats, authError, refresh } = useApi();
+  const { jobs, agents, drives, heartbeats, pwaSessions, dashboardSessions, isLoading, error, systemStats, authError, sseConnected, refresh } = useApi();
 
   // v11.5.3: Liste des device IDs bloqués
   const [blockedDeviceIds, setBlockedDeviceIds] = useState<Set<string>>(new Set());
@@ -87,14 +87,15 @@ function Dashboard({ userName, userRole, onLogout }: {
       const speedStr = job.speed || '';
       // v12.4: CORRECTION D-09 - Regex avec unité obligatoire
       // Évite de parser des nombres parasites (ex: "Déconnecté (il y a 45s)" → 45)
-      // Seuls les formats "XXX Mo/s", "XXX Ko/s", "XXX Go/s" sont acceptés
-      const match = speedStr.match(/(\d+(?:[.,]\d+)?)\s*(Ko|Mo|Go)/i);
+      // v13.3.5: Accepte FR (Ko/Mo/Go) ET EN (KB/MB/GB) pour compatibilité PWA
+      const match = speedStr.match(/(\d+(?:[.,]\d+)?)\s*(Ko|Mo|Go|KB|MB|GB)/i);
       if (match) {
         // Supporter virgule ou point comme séparateur décimal
         let speed = parseFloat(match[1].replace(',', '.'));
         const unit = match[2].toLowerCase();
-        if (unit === 'go') speed *= 1000;
-        if (unit === 'ko') speed /= 1000;
+        // Conversion vers Mo (base): go/gb=*1000, ko/kb=/1000, mo/mb=inchangé
+        if (unit === 'go' || unit === 'gb') speed *= 1000;
+        if (unit === 'ko' || unit === 'kb') speed /= 1000;
         return acc + speed;
       }
       return acc;
@@ -103,38 +104,73 @@ function Dashboard({ userName, userRole, onLogout }: {
 
   return (
     <div className="flex h-screen bg-ogmit-bg">
-      {/* Sidebar */}
+      {/* Sidebar - v13.2: isConnected et dashboardSessions déplacés dans le header */}
       <Sidebar
         agents={agents}
         systemStats={systemStats}
         runningJobsCount={runningJobs.length}
         totalSpeed={totalSpeed}
-        isConnected={!error}
         heartbeats={heartbeats}
         pwaSessions={pwaSessions}
-        dashboardSessions={dashboardSessions}
         onBlockedDevicesChange={loadBlockedDevices}
       />
 
       {/* Contenu principal */}
       <main className="flex-1 overflow-auto">
-        {/* Header */}
+        {/* Header - v13.2: Indicateurs de connexion dans la top-bar */}
         <header className="sticky top-0 z-10 bg-ogmit-bg/95 backdrop-blur border-b border-ogmit-border">
           <div className="px-6 py-4 flex items-center justify-between">
-            <div>
-              <h1 className="text-xl font-semibold text-ogmit-text flex items-center gap-2">
-                <span>🚀</span>
-                O-GMIT Backup Orchestrator
-              </h1>
-              {userName && (
-                <p className="text-sm text-ogmit-text-muted">
-                  Connecté en tant que <span className="text-ogmit-accent">{userName}</span>
-                  {userRole && <span className="ml-1 opacity-60">({userRole})</span>}
-                </p>
-              )}
-            </div>
+            {/* Titre - v13.3: Charte graphique unifiee */}
+            <h1 className="text-xl font-semibold text-ogmit-text flex items-center gap-2">
+              <span>💾</span>
+              Backup Dashboard
+            </h1>
 
-            <div className="flex items-center gap-2">
+            {/* Indicateurs + Actions */}
+            <div className="flex items-center gap-4">
+              {/* Indicateurs de connexion (style B2) */}
+              <div className="hidden sm:flex items-center gap-3 text-xs">
+                {/* API B1 */}
+                <div
+                  className="flex items-center gap-1"
+                  title={!error ? 'API B1 connectée' : 'API B1 déconnectée'}
+                >
+                  <Circle className={`w-2 h-2 ${!error ? 'fill-emerald-400 text-emerald-400' : 'fill-red-400 text-red-400'}`} />
+                  <span className="text-ogmit-text-muted">API</span>
+                </div>
+
+                {/* SSE (temps réel) */}
+                <div
+                  className="flex items-center gap-1"
+                  title={sseConnected ? 'Temps réel actif' : 'Temps réel inactif'}
+                >
+                  <Circle className={`w-2 h-2 ${sseConnected ? 'fill-emerald-400 text-emerald-400' : 'fill-orange-400 text-orange-400'}`} />
+                  <span className="text-ogmit-text-muted">SSE</span>
+                </div>
+
+                {/* Séparateur */}
+                <span className="text-ogmit-border">|</span>
+
+                {/* Sessions dashboard */}
+                <div className="flex items-center gap-1" title={`${dashboardSessions.length} session(s) dashboard active(s)`}>
+                  <LayoutDashboard className="w-3 h-3 text-ogmit-text-muted" />
+                  <span className={dashboardSessions.length > 1 ? 'text-yellow-400' : 'text-ogmit-text-muted'}>
+                    {dashboardSessions.length}
+                  </span>
+                </div>
+
+                {/* Séparateur */}
+                <span className="text-ogmit-border">|</span>
+
+                {/* Utilisateur */}
+                {userName && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-ogmit-accent font-medium">{userName}</span>
+                    {userRole && <span className="text-ogmit-text-muted">({userRole})</span>}
+                  </div>
+                )}
+              </div>
+
               {/* Bouton refresh */}
               <button
                 onClick={refresh}

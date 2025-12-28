@@ -19,6 +19,7 @@ from .requests import (
     PWAStatusUpdate,
     # Config
     AddEntryRequest,
+    GuestEmailRequest,
     # Metadata
     MetadataUpdateRequest,
     MetadataPreviewRequest,
@@ -49,6 +50,7 @@ __all__ = [
     "UploadErrorRequest",
     "PWAStatusUpdate",
     "AddEntryRequest",
+    "GuestEmailRequest",
     "MetadataUpdateRequest",
     "MetadataPreviewRequest",
     "ActivityLogQuery",
