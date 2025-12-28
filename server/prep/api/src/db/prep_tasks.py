@@ -70,7 +70,8 @@ class PrepTasksDB:
         # Liste des colonnes attendues dans la table tasks avec leur définition
         expected_columns = {
             "files_unknown": "INTEGER DEFAULT 0",
-            # Ajouter ici les futures colonnes si nécessaire
+            "photos_organized": "INTEGER DEFAULT 0",
+            "sounds_organized": "INTEGER DEFAULT 0",
         }
 
         with self._get_conn() as conn:
@@ -231,7 +232,9 @@ class PrepTasksDB:
         task_id: int,
         new_status: TaskStatus,
         changed_by: str = "api",
-        message: Optional[str] = None
+        message: Optional[str] = None,
+        proxy_error: Optional[str] = None,
+        scan_error: Optional[str] = None
     ) -> bool:
         """
         Met à jour le statut d'une tâche.
@@ -241,6 +244,8 @@ class PrepTasksDB:
             new_status: Nouveau statut
             changed_by: Qui effectue le changement ('user', 'worker_1', etc.)
             message: Message optionnel pour l'historique
+            proxy_error: Message d'erreur proxy (optionnel)
+            scan_error: Message d'erreur scan (optionnel)
 
         Returns:
             True si mise à jour réussie
@@ -257,10 +262,23 @@ class PrepTasksDB:
 
             old_status = row["status"]
 
-            # Mettre à jour
+            # Construire la requête de mise à jour
+            updates = ["status = ?"]
+            params = [new_status.value]
+
+            if proxy_error is not None:
+                updates.append("proxy_error = ?")
+                params.append(proxy_error)
+
+            if scan_error is not None:
+                updates.append("scan_error = ?")
+                params.append(scan_error)
+
+            params.append(task_id)
+
             conn.execute(
-                "UPDATE tasks SET status = ? WHERE id = ?",
-                (new_status.value, task_id)
+                f"UPDATE tasks SET {', '.join(updates)} WHERE id = ?",
+                params
             )
 
             # Historique
@@ -506,6 +524,25 @@ class PrepTasksDB:
             conn.commit()
             return result.rowcount > 0
 
+    def set_scan_error(self, task_id: int, error: str) -> bool:
+        """
+        Enregistre une erreur de scan sur une tâche.
+
+        Args:
+            task_id: ID de la tâche
+            error: Message d'erreur
+
+        Returns:
+            True si mise à jour réussie
+        """
+        with self._get_conn() as conn:
+            result = conn.execute(
+                "UPDATE tasks SET scan_error = ? WHERE id = ?",
+                (error, task_id)
+            )
+            conn.commit()
+            return result.rowcount > 0
+
     def update_proxy_progress(
         self,
         task_id: int,
@@ -524,6 +561,43 @@ class PrepTasksDB:
                 WHERE id = ?
                 """,
                 (proxies_completed, proxies_failed, proxies_skipped, task_id)
+            )
+            conn.commit()
+
+    def update_organization_progress(
+        self,
+        task_id: int,
+        photos_organized: int = 0,
+        sounds_organized: int = 0
+    ):
+        """Met à jour la progression de l'organisation photos/sons."""
+        with self._get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE tasks SET
+                    photos_organized = ?,
+                    sounds_organized = ?
+                WHERE id = ?
+                """,
+                (photos_organized, sounds_organized, task_id)
+            )
+            conn.commit()
+
+    def update_source_path(self, task_id: int, new_path: str):
+        """
+        Met à jour le chemin source d'une tâche.
+
+        Utilisé quand B1 renomme/déplace un job (JOB_PATH_CHANGED).
+        """
+        with self._get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE tasks SET
+                    source_path = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (new_path, datetime.utcnow().isoformat(), task_id)
             )
             conn.commit()
 

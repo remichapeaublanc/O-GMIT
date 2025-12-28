@@ -61,9 +61,11 @@ date_validation:
 
 # --- Brique 2 : Preparation ---
 prep:
-  # Dossier racine des proxies (structure miroir des originaux)
-  # Note: Chemin dans le container, mappé vers /volume1/O-GMIT_Data/Proxies sur le NAS
-  proxy_root: "/app/mnt_data/Proxies"
+  # Dossiers racine (structure miroir des originaux)
+  # Note: Chemins dans le container, mappés vers /volume1/O-GMIT_Data/* sur le NAS
+  proxy_root: "/app/mnt_data/PROXIES"    # Proxies vidéo générés
+  photos_root: "/app/mnt_data/PHOTOS"    # Photos dupliquées
+  sounds_root: "/app/mnt_data/SOUNDS"    # Sons dupliqués
 
   # Paramètres FFmpeg
   ffmpeg:

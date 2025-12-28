@@ -273,13 +273,28 @@ class PipelineOrchestratorV3:
     async def _process_scanned_tasks(self):
         """
         Traite les tâches après scan:
-        - Si files_video_master > 0 → met en queue pour proxy (QUEUED)
-        - Si files_video_master = 0 → DONE directement
+        1. Organise les photos/sons (copie vers PHOTOS/ et SOUNDS/)
+        2. Si files_video_master > 0 → met en queue pour proxy (QUEUED)
+        3. Si files_video_master = 0 → DONE directement
         """
         # Récupérer les tâches SCANNED
         tasks = self.db.tasks.get_tasks_by_status(TaskStatus.SCANNED)
 
         for task in tasks:
+            # Etape 1: Organiser photos et sons (si presents)
+            if task.files_photo > 0 or task.files_audio > 0:
+                try:
+                    from organizer_service import organize_task_files
+                    result = organize_task_files(task.id)
+                    logger.info(
+                        f"[Task {task.id}] Organisation: "
+                        f"{result.photos_organized}/{result.photos_total} photos, "
+                        f"{result.sounds_organized}/{result.sounds_total} sons"
+                    )
+                except Exception as e:
+                    logger.error(f"[Task {task.id}] Erreur organisation: {e}")
+
+            # Etape 2: Traiter les videos
             if task.files_video_master == 0:
                 # Pas de rushes à traiter → DONE
                 self.db.tasks.update_status(task.id, TaskStatus.DONE)

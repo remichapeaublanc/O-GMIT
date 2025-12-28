@@ -745,6 +745,52 @@ async def list_task_proxies(task_id: int, token_info: Dict = Depends(verify_toke
     }
 
 
+@router.get("/tasks/{task_id}/organization")
+async def get_task_organization(task_id: int, token_info: Dict = Depends(verify_token)):
+    """
+    Recupere le statut d'organisation photos/sons d'une tache.
+
+    Retourne les compteurs de photos et sons organises,
+    ainsi que les chemins de destination.
+    """
+    from organizer_service import get_organization_status
+    return get_organization_status(task_id)
+
+
+@router.post("/tasks/{task_id}/organize")
+async def organize_task(task_id: int, token_info: Dict = Depends(verify_token)):
+    """
+    Declenche l'organisation des photos/sons d'une tache.
+
+    Cette action copie les fichiers photos vers PHOTOS/ et
+    les fichiers audio vers SOUNDS/ avec structure miroir.
+    """
+    from organizer_service import organize_task_files, OrganizationResult
+    db = get_db()
+
+    task = db.tasks.get_task(task_id)
+    if not task:
+        raise HTTPException(404, f"Task not found: {task_id}")
+
+    result = organize_task_files(task_id)
+
+    return {
+        "status": "organized",
+        "task_id": task_id,
+        "photos": {
+            "total": result.photos_total,
+            "organized": result.photos_organized,
+            "errors": result.photos_errors,
+        },
+        "sounds": {
+            "total": result.sounds_total,
+            "organized": result.sounds_organized,
+            "errors": result.sounds_errors,
+        },
+        "errors": result.errors[:10] if result.errors else [],
+    }
+
+
 # =============================================================================
 # WORKER-META (Scan)
 # =============================================================================
@@ -1880,6 +1926,102 @@ async def patch_pipeline_config(
             "updated_at": None,
             "updated_by": None,
         }
+    }
+
+
+# =============================================================================
+# DÉDUPLICATION (v3.3.0 - Optimisation proxies)
+# =============================================================================
+
+class DedupAddRequest(BaseModel):
+    """Requête d'ajout au cache de déduplication."""
+    source_hash: str
+    proxy_id: int
+    proxy_path: str
+    source_size: int
+    source_duration_ms: Optional[int] = None
+
+
+@router.get("/dedup/check")
+async def check_dedup_cache(
+    hash: str = Query(..., description="Hash SHA256 du fichier source")
+):
+    """
+    Vérifie si un proxy existe déjà pour ce hash source.
+
+    Endpoint PUBLIC (appelé par workers internes).
+
+    Returns:
+        - found: true si proxy existe
+        - proxy_path: chemin du proxy existant (si trouvé)
+        - proxy_id: ID du proxy (si trouvé)
+    """
+    db = get_db()
+
+    result = db.files.check_deduplication(hash)
+
+    if result:
+        logger.debug(f"Dedup cache HIT: {hash[:16]}... -> {result['proxy_path']}")
+        return {
+            "found": True,
+            "proxy_id": result["proxy_id"],
+            "proxy_path": result["proxy_path"]
+        }
+
+    logger.debug(f"Dedup cache MISS: {hash[:16]}...")
+    return {"found": False}
+
+
+@router.post("/dedup/add")
+async def add_to_dedup_cache(request: DedupAddRequest):
+    """
+    Ajoute un proxy au cache de déduplication après génération réussie.
+
+    Endpoint PUBLIC (appelé par workers internes).
+
+    Args:
+        source_hash: Hash SHA256 du fichier source
+        proxy_id: ID du proxy généré
+        proxy_path: Chemin du proxy
+        source_size: Taille du fichier source en bytes
+        source_duration_ms: Durée du fichier source en ms (optionnel)
+    """
+    db = get_db()
+
+    try:
+        db.files.add_to_dedup_cache(
+            source_hash=request.source_hash,
+            proxy_id=request.proxy_id,
+            proxy_path=request.proxy_path,
+            source_size=request.source_size,
+            source_duration_ms=request.source_duration_ms
+        )
+
+        logger.info(f"Dedup cache ADD: {request.source_hash[:16]}... -> {request.proxy_path}")
+
+        return {
+            "status": "added",
+            "source_hash": request.source_hash,
+            "proxy_id": request.proxy_id
+        }
+
+    except Exception as e:
+        logger.error(f"Erreur ajout cache dedup: {e}")
+        raise HTTPException(500, f"Failed to add to dedup cache: {e}")
+
+
+@router.get("/dedup/stats")
+async def get_dedup_stats(token_info: Dict = Depends(verify_token)):
+    """
+    Retourne les statistiques de déduplication. Nécessite authentification.
+    """
+    db = get_db()
+    stats = db.files.get_global_stats()
+
+    return {
+        "cached_entries": stats.get("deduplication", {}).get("cached_entries", 0),
+        "total_uses": stats.get("deduplication", {}).get("total_uses", 0),
+        "estimated_savings": stats.get("deduplication", {}).get("total_uses", 0)  # Chaque use = 1 proxy évité
     }
 
 

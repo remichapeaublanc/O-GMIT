@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     proxies_failed INTEGER DEFAULT 0,
     proxies_skipped INTEGER DEFAULT 0,        -- Déjà existants/dédupliqués
 
+    -- Progression organisation photos/sons
+    photos_organized INTEGER DEFAULT 0,       -- Photos copiées vers PHOTOS/
+    sounds_organized INTEGER DEFAULT 0,       -- Sons copiés vers SOUNDS/
+
     -- Worker assigné (NULL si aucun)
     assigned_worker_id INTEGER,
     assigned_at TEXT,

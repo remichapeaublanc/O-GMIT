@@ -51,6 +51,14 @@ class WorkerStatus(str, Enum):
     PAUSED = "PAUSED"                   # Mis en pause
 
 
+class WorkerMetaStatus(str, Enum):
+    """Statuts des workers metadata/scan."""
+    DISABLED = "DISABLED"               # Worker désactivé
+    STANDBY = "STANDBY"                 # En attente de travail
+    SCANNING = "SCANNING"               # En train de scanner
+    PAUSED = "PAUSED"                   # Mis en pause
+
+
 class ProxyStatus(str, Enum):
     """Statuts de génération proxy."""
     PENDING = "PENDING"                 # En attente
@@ -126,6 +134,10 @@ class Task:
     proxies_completed: int = 0
     proxies_failed: int = 0
     proxies_skipped: int = 0
+
+    # Compteurs organisation photos/sons
+    photos_organized: int = 0
+    sounds_organized: int = 0
 
     # Worker
     assigned_worker_id: Optional[int] = None
@@ -242,6 +254,30 @@ class Worker:
 
 
 @dataclass
+class WorkerMeta:
+    """État d'un worker metadata/scan."""
+    id: int
+    enabled: bool
+    status: WorkerMetaStatus
+    paused: bool
+
+    # Tâche en cours
+    current_task_id: Optional[int] = None
+    current_folder: Optional[str] = None
+
+    # Stats
+    tasks_scanned: int = 0
+    files_found: int = 0
+    scan_errors: int = 0
+
+    # Heartbeat
+    last_heartbeat: Optional[str] = None
+    last_error: Optional[str] = None
+    started_at: Optional[str] = None
+    updated_at: str = ""
+
+
+@dataclass
 class GlobalConfig:
     """Configuration globale."""
     pipeline_mode: PipelineMode = PipelineMode.MANUAL
@@ -328,6 +364,8 @@ def task_from_row(row: dict) -> Task:
         proxies_completed=row.get("proxies_completed", 0),
         proxies_failed=row.get("proxies_failed", 0),
         proxies_skipped=row.get("proxies_skipped", 0),
+        photos_organized=row.get("photos_organized", 0),
+        sounds_organized=row.get("sounds_organized", 0),
         assigned_worker_id=row.get("assigned_worker_id"),
         assigned_at=row.get("assigned_at"),
         created_at=row.get("created_at", ""),
@@ -452,4 +490,23 @@ def profile_from_row(row: dict) -> FFmpegProfile:
         container=row.get("container", "mov"),
         is_default=bool(row.get("is_default", 0)),
         created_at=row.get("created_at", ""),
+    )
+
+
+def worker_meta_from_row(row: dict) -> WorkerMeta:
+    """Convertit une ligne SQLite en WorkerMeta."""
+    return WorkerMeta(
+        id=row["id"],
+        enabled=bool(row.get("enabled", 0)),
+        status=WorkerMetaStatus(row["status"]),
+        paused=bool(row.get("paused", 0)),
+        current_task_id=row.get("current_task_id"),
+        current_folder=row.get("current_folder"),
+        tasks_scanned=row.get("tasks_scanned", 0),
+        files_found=row.get("files_found", 0),
+        scan_errors=row.get("scan_errors", 0),
+        last_heartbeat=row.get("last_heartbeat"),
+        last_error=row.get("last_error"),
+        started_at=row.get("started_at"),
+        updated_at=row.get("updated_at", ""),
     )

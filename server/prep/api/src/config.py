@@ -112,7 +112,9 @@ class PrepConfig:
 
     # Chemins
     data_mount: str = "/app/mnt_data"
-    proxy_root: str = "/app/mnt_data/Proxies"
+    proxy_root: str = "/app/mnt_data/PROXIES"
+    photos_root: str = "/app/mnt_data/PHOTOS"
+    sounds_root: str = "/app/mnt_data/SOUNDS"
     data_dir: str = "/app/data"
 
     # API Backup (B1)
@@ -169,6 +171,16 @@ def load_prep_config() -> PrepConfig:
     config.proxy_root = os.environ.get(
         "PROXY_ROOT",
         prep_config.get("proxy_root", config.proxy_root)
+    )
+
+    config.photos_root = os.environ.get(
+        "PHOTOS_ROOT",
+        prep_config.get("photos_root", config.photos_root)
+    )
+
+    config.sounds_root = os.environ.get(
+        "SOUNDS_ROOT",
+        prep_config.get("sounds_root", config.sounds_root)
     )
 
     config.default_priority = prep_config.get("default_priority", config.default_priority)
@@ -246,6 +258,8 @@ def get_prep_config() -> PrepConfig:
         logger.info(f"Configuration Prep chargée:")
         logger.info(f"  - data_mount: {PREP_CONFIG.data_mount}")
         logger.info(f"  - proxy_root: {PREP_CONFIG.proxy_root}")
+        logger.info(f"  - photos_root: {PREP_CONFIG.photos_root}")
+        logger.info(f"  - sounds_root: {PREP_CONFIG.sounds_root}")
         logger.info(f"  - backup_api_url: {PREP_CONFIG.backup_api_url}")
         logger.info(f"  - ffmpeg_hwaccel: {PREP_CONFIG.ffmpeg_hwaccel}")
     return PREP_CONFIG
