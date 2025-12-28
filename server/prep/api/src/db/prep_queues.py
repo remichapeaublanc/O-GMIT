@@ -15,7 +15,8 @@ from datetime import datetime
 
 from .models import (
     Worker, WorkerStatus, GlobalConfig, FFmpegProfile, PipelineMode,
-    worker_from_row, config_from_row, profile_from_row
+    WorkerMeta, WorkerMetaStatus,
+    worker_from_row, config_from_row, profile_from_row, worker_meta_from_row
 )
 
 logger = logging.getLogger(__name__)
@@ -699,6 +700,191 @@ class PrepQueuesDB:
         with self._get_conn() as conn:
             conn.execute("DELETE FROM file_queue WHERE task_id = ?", (task_id,))
             conn.commit()
+
+    # =========================================================================
+    # WORKERS META (Scan)
+    # =========================================================================
+
+    def get_meta_worker(self, worker_id: int) -> Optional[WorkerMeta]:
+        """Récupère l'état d'un worker-meta."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM workers_meta_state WHERE id = ?", (worker_id,)
+            ).fetchone()
+            return worker_meta_from_row(dict(row)) if row else None
+
+    def get_all_meta_workers(self) -> List[WorkerMeta]:
+        """Récupère tous les workers-meta."""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM workers_meta_state ORDER BY id"
+            ).fetchall()
+            return [worker_meta_from_row(dict(row)) for row in rows]
+
+    def meta_worker_heartbeat(self, worker_id: int) -> Optional[WorkerMeta]:
+        """
+        Enregistre un heartbeat de worker-meta.
+
+        Returns:
+            L'état du worker pour permettre les contrôles
+        """
+        with self._get_conn() as conn:
+            now = datetime.utcnow().isoformat()
+            conn.execute(
+                "UPDATE workers_meta_state SET last_heartbeat = ? WHERE id = ?",
+                (now, worker_id)
+            )
+            conn.commit()
+        return self.get_meta_worker(worker_id)
+
+    def claim_scan_task(self, worker_id: int, task_id: int, folder_path: str) -> bool:
+        """
+        Un worker-meta réclame une tâche pour le scan.
+
+        Args:
+            worker_id: ID du worker-meta (1 ou 2)
+            task_id: ID de la tâche à scanner
+            folder_path: Chemin du dossier à scanner
+
+        Returns:
+            True si le claim a réussi
+        """
+        with self._get_conn() as conn:
+            now = datetime.utcnow().isoformat()
+
+            # Vérifier que le worker est enabled et disponible
+            worker = self.get_meta_worker(worker_id)
+            if not worker or not worker.enabled:
+                return False
+            if worker.current_task_id is not None:
+                return False
+
+            # Assigner la tâche au worker
+            conn.execute(
+                """
+                UPDATE workers_meta_state SET
+                    current_task_id = ?,
+                    current_folder = ?,
+                    status = 'SCANNING',
+                    started_at = ?
+                WHERE id = ? AND enabled = 1 AND current_task_id IS NULL
+                """,
+                (task_id, folder_path, now, worker_id)
+            )
+            conn.commit()
+
+            # Vérifier que le claim a réussi
+            updated = self.get_meta_worker(worker_id)
+            return updated is not None and updated.current_task_id == task_id
+
+    def release_scan_task(
+        self,
+        worker_id: int,
+        success: bool,
+        files_found: int = 0,
+        error: Optional[str] = None
+    ) -> bool:
+        """
+        Un worker-meta libère sa tâche actuelle.
+
+        Args:
+            worker_id: ID du worker-meta
+            success: True si le scan a réussi
+            files_found: Nombre de fichiers trouvés
+            error: Message d'erreur si échec
+
+        Returns:
+            True si la libération a réussi
+        """
+        worker = self.get_meta_worker(worker_id)
+        if not worker or not worker.current_task_id:
+            return False
+
+        with self._get_conn() as conn:
+            # Mettre à jour les stats
+            if success:
+                conn.execute(
+                    """
+                    UPDATE workers_meta_state SET
+                        current_task_id = NULL,
+                        current_folder = NULL,
+                        status = CASE WHEN paused = 1 THEN 'PAUSED' ELSE 'STANDBY' END,
+                        tasks_scanned = tasks_scanned + 1,
+                        files_found = files_found + ?,
+                        started_at = NULL
+                    WHERE id = ?
+                    """,
+                    (files_found, worker_id)
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE workers_meta_state SET
+                        current_task_id = NULL,
+                        current_folder = NULL,
+                        status = CASE WHEN paused = 1 THEN 'PAUSED' ELSE 'STANDBY' END,
+                        scan_errors = scan_errors + 1,
+                        last_error = ?,
+                        started_at = NULL
+                    WHERE id = ?
+                    """,
+                    (error, worker_id)
+                )
+            conn.commit()
+
+        logger.info(f"Worker-meta {worker_id} released task (success={success})")
+        return True
+
+    def set_meta_worker_enabled(self, worker_id: int, enabled: bool) -> bool:
+        """Active/désactive un worker-meta."""
+        with self._get_conn() as conn:
+            status = "STANDBY" if enabled else "DISABLED"
+            result = conn.execute(
+                """
+                UPDATE workers_meta_state SET
+                    enabled = ?,
+                    status = CASE
+                        WHEN ? = 0 THEN 'DISABLED'
+                        WHEN status = 'DISABLED' THEN 'STANDBY'
+                        ELSE status
+                    END
+                WHERE id = ?
+                """,
+                (1 if enabled else 0, 1 if enabled else 0, worker_id)
+            )
+            conn.commit()
+            return result.rowcount > 0
+
+    def get_meta_workers_summary(self) -> Dict[str, Any]:
+        """Retourne un résumé de l'état des workers-meta."""
+        workers = self.get_all_meta_workers()
+        config = self.get_config()
+
+        scanning = [w for w in workers if w.status == WorkerMetaStatus.SCANNING]
+        standby = [w for w in workers if w.status == WorkerMetaStatus.STANDBY]
+
+        return {
+            "global_pause": config.global_pause,
+            "workers": [
+                {
+                    "id": w.id,
+                    "enabled": w.enabled,
+                    "status": w.status.value,
+                    "paused": w.paused,
+                    "current_task_id": w.current_task_id,
+                    "current_folder": w.current_folder,
+                    "tasks_scanned": w.tasks_scanned,
+                    "files_found": w.files_found,
+                    "scan_errors": w.scan_errors,
+                    "last_heartbeat": w.last_heartbeat,
+                }
+                for w in workers
+            ],
+            "counts": {
+                "scanning": len(scanning),
+                "standby": len(standby),
+            },
+        }
 
     # =========================================================================
     # HELPERS

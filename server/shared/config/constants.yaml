@@ -222,3 +222,16 @@ pwa:
   # Intervalle heartbeat PWA (millisecondes)
   # Signale la présence au serveur
   heartbeat_interval_ms: 10000
+
+# -----------------------------------------------------------------------------
+# WORKERS B2 - Configuration des workers Prep (v3.2.1)
+# -----------------------------------------------------------------------------
+workers:
+  # Timeout global FFmpeg (secondes) - 2h par défaut
+  # Augmenter pour les très gros fichiers (8K, long-métrage)
+  ffmpeg_timeout_seconds: 7200
+
+  # Device Intel QSV pour l'encodage matériel
+  # /dev/dri/renderD128 sur la plupart des systèmes Linux
+  # Peut varier selon le hardware (renderD129, etc.)
+  qsv_device: "/dev/dri/renderD128"

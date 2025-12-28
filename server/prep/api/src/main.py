@@ -9,8 +9,8 @@ Architecture:
 - Endpoints sous /api/*
 - Authentification par token (partagée avec B1)
 
-Version: 3.1.0
-Date: 2025-12-15
+Version: voir version.py
+Date: 2025-12-28
 """
 
 import os
@@ -25,6 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from config import get_prep_config
 from db import get_db
 from auth import verify_token, reload_tokens
+from version import __version__
 
 # Configuration du logging
 logging.basicConfig(
@@ -66,6 +67,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await orchestrator.start()
     logger.info("Orchestrateur démarré")
 
+    # v3.2.0: Démarrer l'OutboxRelay pour envoi fiable des événements inter-briques
+    outbox_relay = None
+    try:
+        import sys
+        shared_path = "/app/mnt_shared"
+        if shared_path not in sys.path:
+            sys.path.insert(0, shared_path)
+        from messaging import start_outbox_relay
+        outbox_relay = start_outbox_relay()
+        logger.info("📡 OutboxRelay démarré pour communication inter-briques")
+    except ImportError as e:
+        logger.debug(f"Module messaging non disponible: {e}")
+    except Exception as e:
+        logger.warning(f"⚠️ OutboxRelay non démarré: {e}")
+
     logger.info("=" * 60)
     logger.info("API prête - http://0.0.0.0:9002")
     logger.info("=" * 60)
@@ -74,6 +90,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Shutdown
     logger.info("Arrêt de l'API...")
+
+    # v3.2.0: Arrêter l'OutboxRelay proprement
+    if outbox_relay:
+        try:
+            from messaging import stop_outbox_relay
+            stop_outbox_relay()
+            logger.info("OutboxRelay arrêté")
+        except Exception as e:
+            logger.warning(f"Erreur arrêt OutboxRelay: {e}")
+
     await orchestrator.stop()
     logger.info("Orchestrateur arrêté")
 
@@ -85,7 +111,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 app = FastAPI(
     title="O-GMIT B2 Prep API",
     description="API de préparation des rushes (génération proxies)",
-    version="3.0.0",
+    version=__version__,
     lifespan=lifespan,
 )
 
@@ -130,7 +156,7 @@ async def root_health():
     from datetime import datetime
     return {
         "status": "ok",
-        "version": "3.1.0",
+        "version": __version__,
         "timestamp": datetime.utcnow().isoformat(),
         "auth_enabled": True
     }

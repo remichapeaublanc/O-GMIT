@@ -92,6 +92,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 import yaml
 
+# Import local pour déduplication (v3.3.0)
+from deep_hash import compute_deep_hash
+
 # =============================================================================
 # Variables globales pour contrôle FFmpeg
 # =============================================================================
@@ -362,6 +365,39 @@ CONFIG_DIR = os.environ.get("CONFIG_DIR", "/app/config")
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "5"))  # secondes
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "1"))  # proxies simultanés par fichier
 
+# -----------------------------------------------------------------------------
+# Configuration Workers depuis constants.yaml (v3.2.1)
+# -----------------------------------------------------------------------------
+def _load_workers_config() -> dict:
+    """Charge la configuration workers depuis constants.yaml."""
+    constants_path = os.path.join(CONFIG_DIR, "constants.yaml")
+    defaults = {
+        "ffmpeg_timeout_seconds": 7200,
+        "qsv_device": "/dev/dri/renderD128"
+    }
+    try:
+        if os.path.exists(constants_path):
+            with open(constants_path, "r") as f:
+                data = yaml.safe_load(f) or {}
+                return data.get("workers", defaults)
+    except Exception as e:
+        logging.warning(f"Erreur lecture constants.yaml: {e}, utilisation des défauts")
+    return defaults
+
+_WORKERS_CONFIG = _load_workers_config()
+
+# Timeout FFmpeg configurable (défaut 2h = 7200s)
+FFMPEG_TIMEOUT = int(os.environ.get(
+    "FFMPEG_TIMEOUT",
+    _WORKERS_CONFIG.get("ffmpeg_timeout_seconds", 7200)
+))
+
+# Device QSV configurable (défaut /dev/dri/renderD128)
+QSV_DEVICE = os.environ.get(
+    "QSV_DEVICE",
+    _WORKERS_CONFIG.get("qsv_device", "/dev/dri/renderD128")
+)
+
 # =============================================================================
 # Architecture Multi-Workers v1.0 (2025-12-12)
 # =============================================================================
@@ -565,11 +601,12 @@ class PrepAPIClient:
 
     def get_proxy_for_hash(self, deep_hash: str) -> Optional[Dict[str, Any]]:
         """
-        Récupère le proxy existant pour un hash (si existe).
+        DEPRECATED: Utilisez check_dedup() à la place.
 
-        En v3, la déduplication n'est pas encore implémentée.
+        En v3.3.0, la déduplication utilise l'endpoint /api/dedup/check
+        via la méthode check_dedup() de api_client_v3.py.
         """
-        # Pas de déduplication en v3
+        # Utiliser check_dedup() via l'API principale
         return None
 
     def update_rush_proxy_status(
@@ -905,8 +942,8 @@ def build_ffmpeg_command(
     # MODE QSV (Intel Quick Sync Video)
     # -------------------------------------------------------------------------
     if is_qsv:
-        # Vérifier que le device existe (sinon erreur claire)
-        qsv_device = "/dev/dri/renderD128"
+        # Device QSV configurable via env/config (v3.2.1)
+        qsv_device = QSV_DEVICE
 
         # Initialisation hardware
         cmd.extend([
@@ -1254,14 +1291,15 @@ def generate_proxy(
 
             time.sleep(CHECK_INTERVAL)
 
-            # Timeout global de 2 heures (augmenté car pause possible)
+            # Timeout global configurable via FFMPEG_TIMEOUT (v3.2.1)
             now = time.time()
-            if not is_paused and (now - start_time) > 7200:
+            if not is_paused and (now - start_time) > FFMPEG_TIMEOUT:
                 stop_reader.set()
                 process.kill()
+                process.wait()  # Nettoyer le processus zombie (v3.2.1)
                 _current_ffmpeg_process = None
                 unregister_progress(rush_id)
-                return False, "Timeout FFmpeg (2h)", None
+                return False, f"Timeout FFmpeg ({FFMPEG_TIMEOUT}s)", None
 
         # Arrêter le thread de lecture
         stop_reader.set()
@@ -1376,9 +1414,11 @@ def process_rush(
     """
     Traite un rush: génère ou copie son proxy.
 
-    Logique de déduplication:
-    1. Si is_duplicate ET proxy original existe -> COPIER le proxy
-    2. Sinon -> GÉNÉRER le proxy
+    Logique de déduplication (v3.3.0):
+    1. Calculer le deep_hash du fichier source (~100ms sur SSD)
+    2. Vérifier le cache de déduplication via API
+    3. Si proxy existe pour ce hash -> COPIER le proxy (~50ms)
+    4. Sinon -> GÉNÉRER le proxy puis l'ajouter au cache
 
     Returns:
         Tuple[bool, bool]: (success, task_killed)
@@ -1391,26 +1431,41 @@ def process_rush(
     rush_id = rush["id"]
     task_id = rush["task_id"]
     filename = rush["filename"]
-    deep_hash = rush["deep_hash"]
-    is_duplicate = rush.get("is_duplicate", False)
     # Durée source pour calcul de progression (peut être None/0)
     source_duration_ms = rush.get("duration_ms", 0) or 0
+    source_size = rush.get("file_size", 0) or 0
 
-    logger.info(f"Traitement: {filename} (duplicate={is_duplicate}, duration={source_duration_ms}ms)")
+    # Calculer le chemin source
+    source_path = transform_path_for_worker(rush["source_path"])
+
+    # ==========================================================================
+    # ÉTAPE 1: Calculer le deep_hash du fichier source
+    # ==========================================================================
+    logger.info(f"Traitement: {filename} - calcul du hash...")
+
+    source_hash = compute_deep_hash(source_path)
+    if not source_hash:
+        logger.warning(f"Impossible de calculer le hash pour {filename}")
+        # Continuer sans déduplication
+    else:
+        logger.debug(f"Hash calculé: {source_hash[:16]}... pour {filename}")
 
     # Marquer comme en cours
     api.update_rush_proxy_status(rush_id, "PROCESSING")
 
     # Calculer le chemin de sortie
-    source_path = transform_path_for_worker(rush["source_path"])
     output_path = get_proxy_output_path(source_path, NAS_ROOT, config)
 
-    # Si doublon, vérifier si le proxy original existe
-    if is_duplicate:
-        existing_proxy = api.get_proxy_for_hash(deep_hash)
+    # ==========================================================================
+    # ÉTAPE 2: Vérifier le cache de déduplication
+    # ==========================================================================
+    if source_hash:
+        existing_proxy = api.check_dedup(source_hash)
         if existing_proxy and existing_proxy.get("proxy_path"):
+            logger.info(f"DEDUP HIT: {filename} -> copie depuis cache")
+
             # Copier le proxy existant
-            success, error, duration_ms = copy_proxy(
+            success, error, copy_duration_ms = copy_proxy(
                 existing_proxy["proxy_path"],
                 output_path
             )
@@ -1424,20 +1479,24 @@ def process_rush(
                     proxy_path=proxy_path_for_api,
                     proxy_size=proxy_size,
                     generation_type="copied",
-                    copied_from_proxy_id=existing_proxy.get("id"),
-                    generation_duration_ms=duration_ms,
+                    copied_from_proxy_id=existing_proxy.get("proxy_id"),
+                    generation_duration_ms=copy_duration_ms,
                 )
 
                 api.update_rush_proxy_status(rush_id, "COPIED", proxy_id=proxy_id)
-                logger.info(f"OK COPIÉ: {filename}")
+                logger.info(f"OK COPIÉ (dedup): {filename} ({copy_duration_ms}ms)")
                 api.check_task_completion(task_id)
                 return True, False
             else:
-                logger.warning(f"Copie échouée pour {filename}: {error}")
+                logger.warning(f"Copie échouée pour {filename}: {error} - fallback génération")
                 # Fallback: générer le proxy
 
-    # Générer le proxy (avec support pause/resume/kill et progression)
-    success, error, duration_ms = generate_proxy(
+    # ==========================================================================
+    # ÉTAPE 3: Générer le proxy (avec support pause/resume/kill et progression)
+    # ==========================================================================
+    logger.info(f"Génération proxy: {filename} (duration={source_duration_ms}ms)")
+
+    success, error, gen_duration_ms = generate_proxy(
         source_path, output_path, config, api=api, task_id=task_id,
         rush_id=rush_id, current_filename=filename, source_duration_ms=source_duration_ms
     )
@@ -1451,11 +1510,27 @@ def process_rush(
             proxy_path=proxy_path_for_api,
             proxy_size=proxy_size,
             generation_type="generated",
-            generation_duration_ms=duration_ms,
+            generation_duration_ms=gen_duration_ms,
         )
 
         api.update_rush_proxy_status(rush_id, "SUCCESS", proxy_id=proxy_id)
         logger.info(f"OK GÉNÉRÉ: {filename}")
+
+        # ==========================================================================
+        # ÉTAPE 4: Ajouter au cache de déduplication
+        # ==========================================================================
+        if source_hash and proxy_id:
+            if api.add_to_dedup_cache(
+                source_hash=source_hash,
+                proxy_id=proxy_id,
+                proxy_path=proxy_path_for_api,
+                source_size=source_size,
+                source_duration_ms=source_duration_ms
+            ):
+                logger.debug(f"Ajouté au cache dedup: {source_hash[:16]}...")
+            else:
+                logger.warning(f"Échec ajout cache dedup pour {filename}")
+
         # Vérifier si la tâche est complète
         api.check_task_completion(task_id)
         return True, False

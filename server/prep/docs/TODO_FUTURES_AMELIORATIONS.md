@@ -1,8 +1,9 @@
 # B2 PREP - TODO Améliorations Futures
 
 **Date de création:** 15 décembre 2025
-**Version actuelle:** v3.1.0
-**Statut:** Fonctionnel (~90%)
+**Dernière MAJ:** 28 décembre 2025
+**Version actuelle:** v3.2.1
+**Statut:** Fonctionnel (~97%)
 
 Ce document liste les améliorations à implémenter après la mise en production.
 
@@ -10,147 +11,109 @@ Ce document liste les améliorations à implémenter après la mise en productio
 
 ## P1 - HAUTE PRIORITÉ (Robustesse)
 
-### 1.1 Portabilité SIGSTOP/SIGCONT (Windows)
+### 1.1 Portabilité SIGSTOP/SIGCONT (Windows) - IGNORÉ
+
+**Statut:** ⏭️ IGNORÉ (O-GMIT n'est pas prévu pour Windows)
 
 **Problème:** `signal.SIGSTOP` n'existe pas sur Windows.
 
-**Fichier:** `worker/src/worker.py` lignes 1228-1234
-
-**Solution:**
-```python
-import sys
-
-if sys.platform != 'win32':
-    process.send_signal(signal.SIGSTOP)
-else:
-    logger.warning("Pause FFmpeg non supportée sur Windows")
-    # Alternative: utiliser psutil.Process.suspend()
-```
-
-**Effort:** 15 min
+**Décision:** Cette amélioration n'est pas nécessaire car O-GMIT est conçu pour Linux/macOS uniquement.
 
 ---
 
-### 1.2 Externaliser device QSV
+### 1.2 Externaliser device QSV ✅ FAIT (v3.2.1)
 
-**Problème:** Device QSV hardcodé `/dev/dri/renderD128`.
+**Statut:** ✅ FAIT
 
-**Fichier:** `worker/src/worker.py` ligne 909
+**Solution implémentée:**
+- Variable `QSV_DEVICE` dans `constants.yaml` section `workers`
+- Fallback sur variable d'environnement `QSV_DEVICE`
+- Défaut: `/dev/dri/renderD128`
 
-**Solution:**
-```python
-# Depuis profil FFmpeg ou variable d'environnement
-qsv_device = profile.get("qsv_device") or os.environ.get("QSV_DEVICE", "/dev/dri/renderD128")
-```
-
-**Effort:** 10 min
-
----
-
-### 1.3 Timeout FFmpeg configurable
-
-**Problème:** Timeout 2h (7200s) hardcodé.
-
-**Fichier:** `worker/src/worker.py` ligne 1259
-
-**Solution:**
-```python
-FFMPEG_TIMEOUT = int(os.environ.get("FFMPEG_TIMEOUT", "7200"))
-```
-
-**Configuration:** Ajouter dans `constants.yaml`:
-```yaml
-workers:
-  ffmpeg_timeout_seconds: 7200
-```
-
-**Effort:** 10 min
+**Fichiers modifiés:**
+- `shared/config/constants.yaml` - Ajout section `workers`
+- `worker/src/worker.py` - Lecture config + variable globale
 
 ---
 
-### 1.4 process.wait() après kill timeout
+### 1.3 Timeout FFmpeg configurable ✅ FAIT (v3.2.1)
 
-**Problème:** Processus FFmpeg zombie possible après timeout.
+**Statut:** ✅ FAIT
 
-**Fichier:** `worker/src/worker.py` lignes 1259-1264
+**Solution implémentée:**
+- Variable `ffmpeg_timeout_seconds` dans `constants.yaml` section `workers`
+- Fallback sur variable d'environnement `FFMPEG_TIMEOUT`
+- Défaut: 7200 secondes (2h)
 
-**Solution:**
+**Fichiers modifiés:**
+- `shared/config/constants.yaml` - Ajout `ffmpeg_timeout_seconds`
+- `worker/src/worker.py` - Lecture config + variable globale `FFMPEG_TIMEOUT`
+
+---
+
+### 1.4 process.wait() après kill timeout ✅ FAIT (v3.2.1)
+
+**Statut:** ✅ FAIT
+
+**Solution implémentée:**
 ```python
-if not is_paused and (now - start_time) > timeout:
-    stop_reader.set()
-    process.kill()
-    process.wait()  # AJOUTER
-    _current_ffmpeg_process = None
+process.kill()
+process.wait()  # Nettoyer le processus zombie
 ```
 
-**Effort:** 5 min
+**Fichier modifié:** `worker/src/worker.py`
 
 ---
 
 ## P2 - MOYENNE PRIORITÉ (Qualité Code)
 
-### 2.1 Supprimer TasksList.tsx (code mort)
+### 2.1 Supprimer TasksList.tsx (code mort) ✅ DÉJÀ FAIT
 
-**Problème:** Composant remplacé par SmartSorter, non utilisé.
+**Statut:** ✅ DÉJÀ FAIT (fichier supprimé précédemment)
 
-**Fichier:** `dash/src/components/TasksList.tsx`
-
-**Action:** Supprimer le fichier.
-
-**Effort:** 2 min
+Le composant `TasksList.tsx` a été remplacé par `SmartSorter.tsx` et supprimé.
 
 ---
 
-### 2.2 Centraliser les versions
+### 2.2 Centraliser les versions ✅ FAIT (v3.2.1)
 
-**Problème:** Versions hardcodées à plusieurs endroits.
+**Statut:** ✅ FAIT
 
-**Fichiers concernés:**
-- `dash/src/components/LoginForm.tsx` ligne 92
-- `api/src/main.py` ligne 88, 131
-- `api/src/api_v3.py` ligne 146
+**Solution implémentée:**
+- Créé `api/src/version.py` avec `__version__ = "3.2.1"`
+- Imports dans `main.py` et `api_v3.py`
+- Utilisé dans FastAPI, health checks
 
-**Solution:** Créer `dash/src/constants.ts`:
-```typescript
-export const APP_VERSION = '3.1.0';
-```
-
-**Effort:** 15 min
+**Fichiers modifiés:**
+- `api/src/version.py` - NOUVEAU
+- `api/src/main.py` - Import + utilisation
+- `api/src/api_v3.py` - Import + utilisation
 
 ---
 
-### 2.3 Remplacer print() par logger
+### 2.3 Remplacer print() par logger ✅ FAIT (v3.2.1)
 
-**Problème:** Quelques `print()` restants dans l'API.
+**Statut:** ✅ FAIT
 
-**Fichiers:** `api/src/*.py`
+**Solution implémentée:**
+- Messages de migration dans `prep_tasks.py` convertis en `logger.info/warning`
+- Les `print()` dans `__main__` blocks (CLI) sont conservés (usage approprié)
 
-**Action:** Rechercher `print(` et remplacer par `logger.info/debug/warning`.
-
-**Effort:** 10 min
+**Fichier modifié:** `api/src/db/prep_tasks.py`
 
 ---
 
-### 2.4 Créer .env.example
+### 2.4 Créer .env.example ✅ FAIT (v3.2.1)
 
-**Problème:** Variables d'environnement non documentées.
+**Statut:** ✅ FAIT
 
-**Action:** Créer `/prep/.env.example`:
-```bash
-# B2 Prep - Variables d'environnement
-LOG_LEVEL=INFO
-DATA_DIR=/app/data
-CONFIG_DIR=/app/config
-NAS_ROOT_MOUNT_POINT=/app/mnt_data
-BACKUP_API_URL=http://ogmit-backup-api:9001
-BACKUP_API_TOKEN=your_token_here
+**Fichier créé:** `prep/.env.example`
 
-# Worker
-FFMPEG_TIMEOUT=7200
-QSV_DEVICE=/dev/dri/renderD128
-```
-
-**Effort:** 10 min
+Contient documentation de toutes les variables d'environnement:
+- `LOG_LEVEL`, `DATA_DIR`, `CONFIG_DIR`, `NAS_ROOT_MOUNT_POINT`
+- `BACKUP_API_URL`, `BACKUP_API_TOKEN`
+- `FFMPEG_TIMEOUT`, `QSV_DEVICE`
+- `CORS_ALLOW_ALL` (dev)
 
 ---
 
@@ -204,13 +167,23 @@ QSV_DEVICE=/dev/dri/renderD128
 
 ## P4 - FONCTIONNALITÉS FUTURES
 
-### 4.1 Files Organizer (symlinks)
+### 4.1 Files Organizer ✅ PARTIELLEMENT FAIT (v3.2.0)
 
-**Description:** Créer des symlinks organisés pour le monteur.
+**Description:** Organiser les fichiers pour le monteur.
+
+**Implémenté (v3.2.0):**
+- ✅ Photos dupliquées vers `/PROJECT/PHOTOS/` (structure miroir)
+- ✅ Sons dupliqués vers `/PROJECT/SOUNDS/` (structure miroir)
+- ✅ Endpoints `/api/tasks/{id}/organization` et `/organize`
+- ✅ Intégration automatique dans l'orchestrateur après scan
+
+**Restant (optionnel):**
+- [ ] Symlinks alternatifs (si demandé par l'utilisateur)
+- [ ] Option "move" vs "copy" configurable
 
 **Référence:** `docs/04_FILES_ORGANIZER.md`
 
-**Effort:** 1-2 jours
+**Effort restant:** ~2h (si symlinks souhaités)
 
 ---
 
@@ -279,28 +252,29 @@ QSV_DEVICE=/dev/dri/renderD128
 
 ## RÉSUMÉ PAR EFFORT
 
-| Priorité | Items | Effort total estimé |
-|----------|-------|---------------------|
-| P1 (Robustesse) | 4 items | ~40 min |
-| P2 (Qualité) | 4 items | ~40 min |
-| P3 (UX) | 5 items | ~10-14h |
-| P4 (Futures) | 8 items | ~7-12 jours |
+| Priorité | Items | Effort total estimé | Fait |
+|----------|-------|---------------------|------|
+| P1 (Robustesse) | 4 items | ~40 min | **3/4** (1 ignoré) |
+| P2 (Qualité) | 4 items | ~40 min | **4/4** |
+| P3 (UX) | 5 items | ~10-14h | 0/5 |
+| P4 (Futures) | 8 items | ~7-12 jours | **1/8** (Files Organizer) |
 
 ---
 
 ## CHECKLIST RAPIDE (P1+P2)
 
-- [ ] Vérifier plateforme pour SIGSTOP
-- [ ] Externaliser device QSV
-- [ ] Paramétrer timeout FFmpeg
-- [ ] Ajouter process.wait() après kill
-- [ ] Supprimer TasksList.tsx
-- [ ] Centraliser versions
-- [ ] Remplacer print() par logger
-- [ ] Créer .env.example
+- [x] ~~Vérifier plateforme pour SIGSTOP~~ (ignoré - pas de Windows)
+- [x] Externaliser device QSV ✅ v3.2.1
+- [x] Paramétrer timeout FFmpeg ✅ v3.2.1
+- [x] Ajouter process.wait() après kill ✅ v3.2.1
+- [x] Supprimer TasksList.tsx ✅ déjà fait
+- [x] Centraliser versions ✅ v3.2.1
+- [x] Remplacer print() par logger ✅ v3.2.1
+- [x] Créer .env.example ✅ v3.2.1
 
-**Effort total P1+P2:** ~1h20
+**P1+P2 : TERMINÉ** (v3.2.1 - 28 décembre 2025)
 
 ---
 
 *Document créé le 15 décembre 2025*
+*Dernière mise à jour: 28 décembre 2025 (v3.2.1)*

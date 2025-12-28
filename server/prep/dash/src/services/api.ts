@@ -231,6 +231,9 @@ interface ApiV3Task {
   proxies_failed: number;
   proxies_skipped: number;
   assigned_worker_id: number | null;
+  // Erreurs
+  scan_error: string | null;
+  proxy_error: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -276,6 +279,10 @@ function transformTask(apiTask: ApiV3Task): PrepTask {
     // Timestamps
     created_at: apiTask.created_at,
     updated_at: apiTask.updated_at,
+
+    // Messages d'erreur
+    scan_error_message: apiTask.scan_error || undefined,
+    proxy_error_message: apiTask.proxy_error || undefined,
   };
 }
 
@@ -295,8 +302,36 @@ export const fetchTask = async (taskId: string): Promise<PrepTask> => {
   return transformTask(response);
 };
 
-export const fetchTaskFiles = (taskId: string): Promise<{ files: PrepRush[] }> =>
+// Interface brute des fichiers depuis l'API
+interface ApiFile {
+  id: number;
+  task_id: number;
+  filename: string;
+  relative_path: string;
+  classification: string;
+  file_size: number;
+  duration_ms: number | null;
+  width: number | null;
+  height: number | null;
+  framerate: string | null;
+  codec_name: string | null;
+}
+
+// Interface brute des proxies depuis l'API
+interface ApiProxy {
+  id: number;
+  file_id: number;
+  task_id: number;
+  status: string;
+  proxy_filename: string | null;
+  proxy_path: string | null;
+}
+
+export const fetchTaskFiles = (taskId: string): Promise<{ files: ApiFile[]; total: number }> =>
   apiFetch(`/tasks/${taskId}/files`);
+
+export const fetchTaskProxies = (taskId: string): Promise<{ proxies: ApiProxy[]; total: number }> =>
+  apiFetch(`/tasks/${taskId}/proxies`);
 
 // Alias pour compatibilité
 export const fetchTaskRushes = fetchTaskFiles;

@@ -102,8 +102,10 @@ export interface PrepTask {
   completed_at?: string;
   updated_at?: string;
 
-  // Erreur
+  // Erreurs
   error_message?: string;
+  scan_error_message?: string;    // Message d'erreur du scan
+  proxy_error_message?: string;   // Message d'erreur proxy
 
   // Étape actuelle (pour affichage)
   current_step?: 'sync' | 'scan' | 'extract' | 'proxy';

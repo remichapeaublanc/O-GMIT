@@ -1,8 +1,8 @@
 # B2 PREP - Contexte Claude Code
 
-**Version brique:** v3.2.0
+**Version brique:** v3.2.1
 **Version globale:** v12.5.0
-**Statut:** FONCTIONNEL (~95% complet)
+**Statut:** FONCTIONNEL (~97% complet)
 **Date:** 2025-12-28
 **Audit:** [AUDIT_B2_FINAL_2025-12-15.md](docs/AUDIT_B2_FINAL_2025-12-15.md)
 
@@ -314,7 +314,8 @@ curl -s http://192.168.1.200:9002/health | python3 -m json.tool
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-28 | **v3.2.0** | Organisation photos/sons (duplication vers PHOTOS/ et SOUNDS/) |
+| 2025-12-28 | **v3.2.1** | P1+P2 améliorations: QSV/timeout configurables, version centralisée, .env.example |
+| 2025-12-28 | v3.2.0 | Organisation photos/sons (duplication vers PHOTOS/ et SOUNDS/) |
 | 2025-12-15 | v3.1.0 | Authentification token (identique B1), routes admin protégées |
 | 2025-12-15 | v3.0.0 | Architecture v3 (3 bases SQLite), multi-workers, pipeline 3 modes |
 | 2025-12-13 | v2.5.0 | Tests parallélisation workers |

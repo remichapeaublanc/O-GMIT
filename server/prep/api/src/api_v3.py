@@ -29,6 +29,8 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel, Field
 
+from version import __version__
+
 # =============================================================================
 # EVENTBUS INTEGRATION (v3.2.0)
 # =============================================================================
@@ -175,7 +177,7 @@ async def health():
     """Health check."""
     return {
         "status": "ok",
-        "version": "3.0.0",
+        "version": __version__,
         "timestamp": datetime.utcnow().isoformat()
     }
 

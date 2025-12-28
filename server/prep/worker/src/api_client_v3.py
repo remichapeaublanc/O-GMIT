@@ -425,3 +425,76 @@ class PrepAPIClient:
 
         except Exception:
             return False
+
+    # =========================================================================
+    # DÉDUPLICATION (v3.3.0)
+    # =========================================================================
+
+    def check_dedup(self, source_hash: str) -> Optional[Dict[str, Any]]:
+        """
+        Vérifie si un proxy existe déjà pour ce hash source.
+
+        Args:
+            source_hash: Hash SHA256 du fichier source
+
+        Returns:
+            Dict avec proxy_id et proxy_path si trouvé, None sinon
+        """
+        try:
+            resp = self.session.get(
+                f"{self.base_url}/api/dedup/check",
+                params={"hash": source_hash},
+                timeout=5
+            )
+
+            if resp.status_code == 200:
+                data = resp.json()
+                if data.get("found"):
+                    return {
+                        "proxy_id": data.get("proxy_id"),
+                        "proxy_path": data.get("proxy_path")
+                    }
+
+        except Exception as e:
+            logger.debug(f"Check dedup error: {e}")
+
+        return None
+
+    def add_to_dedup_cache(
+        self,
+        source_hash: str,
+        proxy_id: int,
+        proxy_path: str,
+        source_size: int,
+        source_duration_ms: Optional[int] = None
+    ) -> bool:
+        """
+        Ajoute un proxy au cache de déduplication.
+
+        Args:
+            source_hash: Hash SHA256 du fichier source
+            proxy_id: ID du proxy généré
+            proxy_path: Chemin du proxy
+            source_size: Taille du fichier source en bytes
+            source_duration_ms: Durée du fichier source en ms
+
+        Returns:
+            True si ajout réussi
+        """
+        try:
+            resp = self.session.post(
+                f"{self.base_url}/api/dedup/add",
+                json={
+                    "source_hash": source_hash,
+                    "proxy_id": proxy_id,
+                    "proxy_path": proxy_path,
+                    "source_size": source_size,
+                    "source_duration_ms": source_duration_ms
+                },
+                timeout=10
+            )
+            return resp.status_code == 200
+
+        except Exception as e:
+            logger.error(f"Add to dedup cache error: {e}")
+            return False

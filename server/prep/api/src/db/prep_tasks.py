@@ -85,9 +85,9 @@ class PrepTasksDB:
                     try:
                         conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
                         conn.commit()
-                        print(f"[Migration] Colonne '{col_name}' ajoutée à la table tasks")
+                        logger.info(f"[Migration] Colonne '{col_name}' ajoutée à la table tasks")
                     except Exception as e:
-                        print(f"[Migration] Erreur ajout colonne '{col_name}': {e}")
+                        logger.warning(f"[Migration] Erreur ajout colonne '{col_name}': {e}")
 
     # =========================================================================
     # CRUD TÂCHES

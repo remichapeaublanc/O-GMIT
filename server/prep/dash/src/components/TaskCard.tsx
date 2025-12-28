@@ -1,13 +1,14 @@
 // Carte de tâche avec workflow manuel/semi-auto/full-auto
-import { useState } from 'react';
-import { ChevronDown, ChevronUp, Play, Pause, RotateCcw, Archive, Trash2, User, Camera, Calendar, FileVideo, AlertCircle, Square, Zap } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { ChevronDown, ChevronUp, Play, Pause, RotateCcw, Archive, Trash2, User, Camera, Calendar, FileVideo, AlertCircle, Square, Zap, Check, Clock, XCircle, Loader2, FolderOpen } from 'lucide-react';
 import { StatusBadge } from './StatusBadge';
 import { StepProgress } from './StepProgress';
 import { ProgressBar } from './ProgressBar';
 import { GlobalProgress, EncodingProgressSection } from './EncodingProgress';
-import type { PrepTask, EncodingProgress } from '../types/api';
+import type { PrepTask, EncodingProgress, RushStatus } from '../types/api';
 import { formatBytes, formatDateShort, getNextStep, isRunningStatus, isCompletedStatus, getStepLabel, isPausedMidTranscode } from '../types/api';
 import type { PipelineMode } from '../services/api';
+import { fetchTaskFiles, fetchTaskProxies } from '../services/api';
 
 interface TaskCardProps {
   task: PrepTask;
@@ -41,6 +42,63 @@ export function TaskCard({
   onKillTask,
 }: TaskCardProps) {
   const [expanded, setExpanded] = useState(false);
+
+  // Type local pour fichier avec statut proxy
+  interface FileWithProxy {
+    id: number;
+    filename: string;
+    proxy_status: RushStatus;
+    proxy_error?: string;
+  }
+  const [files, setFiles] = useState<FileWithProxy[]>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+
+  // Charger les fichiers quand on ouvre les détails
+  useEffect(() => {
+    if (expanded && files.length === 0 && !filesLoading) {
+      setFilesLoading(true);
+
+      // Charger fichiers et proxies en parallèle
+      Promise.all([
+        fetchTaskFiles(task.id),
+        fetchTaskProxies(task.id).catch(() => ({ proxies: [], total: 0 }))
+      ])
+        .then(([filesResult, proxiesResult]) => {
+          // Créer un map des proxies par file_id
+          const proxyMap = new Map<number, { status: string }>();
+          proxiesResult.proxies.forEach(p => {
+            proxyMap.set(p.file_id, { status: p.status });
+          });
+
+          // Filtrer les VIDEO_MASTER et ajouter le statut proxy
+          const rushFiles = filesResult.files
+            .filter(f => f.classification === 'VIDEO_MASTER')
+            .map(f => {
+              const proxy = proxyMap.get(f.id);
+              let proxyStatus: RushStatus = 'PENDING';
+              if (proxy) {
+                // Mapper les statuts: DONE -> SUCCESS, FAILED -> ERROR, etc.
+                if (proxy.status === 'DONE') proxyStatus = 'SUCCESS';
+                else if (proxy.status === 'FAILED') proxyStatus = 'ERROR';
+                else if (proxy.status === 'GENERATING') proxyStatus = 'PROCESSING';
+                else if (proxy.status === 'PENDING') proxyStatus = 'PENDING';
+                else if (proxy.status === 'SKIPPED') proxyStatus = 'SKIPPED';
+              }
+              return {
+                id: f.id,
+                filename: f.filename,
+                proxy_status: proxyStatus,
+              };
+            });
+
+          setFiles(rushFiles);
+        })
+        .catch(err => {
+          console.error('Erreur chargement fichiers:', err);
+        })
+        .finally(() => setFilesLoading(false));
+    }
+  }, [expanded, task.id, files.length, filesLoading]);
 
   // Déterminer le prochain step (null si proxy mais pas de rushes)
   const rawNextStep = getNextStep(task.status);
@@ -309,10 +367,34 @@ export function TaskCard({
 
       {/* Détails expandables */}
       {expanded && (
-        <div className="border-t border-ogmit-border p-4 bg-ogmit-bg/50">
+        <div className="border-t border-ogmit-border p-4 bg-ogmit-bg/50 space-y-4">
+          {/* Section Erreurs (si présentes) */}
+          {(task.scan_error_message || task.proxy_error_message) && (
+            <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3 space-y-2">
+              {task.scan_error_message && (
+                <div className="flex items-start gap-2 text-red-400">
+                  <XCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+                  <div>
+                    <span className="font-medium text-sm">Erreur Scan :</span>
+                    <p className="text-xs mt-0.5">{task.scan_error_message}</p>
+                  </div>
+                </div>
+              )}
+              {task.proxy_error_message && (
+                <div className="flex items-start gap-2 text-red-400">
+                  <XCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+                  <div>
+                    <span className="font-medium text-sm">Erreur Proxy :</span>
+                    <p className="text-xs mt-0.5">{task.proxy_error_message}</p>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Progression d'encodage détaillée (PROXYING ou PAUSED_MID_TRANSCODE) */}
           {(isProxying || isFFmpegPaused) && (
-            <div className="mb-4">
+            <div>
               <h4 className="text-sm font-medium text-ogmit-text mb-2">Encodage en cours</h4>
               <EncodingProgressSection
                 task={task}
@@ -325,7 +407,7 @@ export function TaskCard({
 
           {/* Progression scan/autre (hors PROXYING) */}
           {isRunning && !isProxying && task.current_file && (
-            <div className="mb-4">
+            <div>
               <div className="text-xs text-ogmit-text-muted mb-2">
                 En cours : {task.current_file}
               </div>
@@ -340,26 +422,80 @@ export function TaskCard({
           )}
 
           {/* Step Progress détaillé */}
-          <div className="mb-4">
+          <div>
             <h4 className="text-sm font-medium text-ogmit-text mb-2">Progression workflow</h4>
             <StepProgress status={task.status} />
           </div>
 
+          {/* Liste des fichiers rushes (après scan) */}
+          {(task.rush_count ?? 0) > 0 && (
+            <div>
+              <h4 className="text-sm font-medium text-ogmit-text mb-2 flex items-center gap-2">
+                <FileVideo className="w-4 h-4" />
+                Fichiers rushes ({task.rush_count})
+              </h4>
+              {filesLoading ? (
+                <div className="flex items-center gap-2 text-xs text-ogmit-text-muted py-2">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Chargement...
+                </div>
+              ) : files.length > 0 ? (
+                <div className="max-h-48 overflow-y-auto space-y-1 text-xs">
+                  {files.map((file) => (
+                    <div
+                      key={file.id}
+                      className="flex items-center gap-2 py-1 px-2 rounded hover:bg-ogmit-card-hover"
+                    >
+                      {/* Icône selon statut proxy */}
+                      {file.proxy_status === 'SUCCESS' && (
+                        <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                      )}
+                      {file.proxy_status === 'PROCESSING' && (
+                        <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin flex-shrink-0" />
+                      )}
+                      {file.proxy_status === 'QUEUED' && (
+                        <Clock className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
+                      )}
+                      {file.proxy_status === 'PENDING' && (
+                        <Clock className="w-3.5 h-3.5 text-gray-400 flex-shrink-0" />
+                      )}
+                      {file.proxy_status === 'ERROR' && (
+                        <XCircle className="w-3.5 h-3.5 text-red-400 flex-shrink-0" />
+                      )}
+                      {file.proxy_status === 'SKIPPED' && (
+                        <Check className="w-3.5 h-3.5 text-gray-500 flex-shrink-0" />
+                      )}
+
+                      {/* Nom du fichier */}
+                      <span className={`font-mono truncate ${
+                        file.proxy_status === 'ERROR' ? 'text-red-400' :
+                        file.proxy_status === 'SUCCESS' ? 'text-ogmit-text' :
+                        'text-ogmit-text-muted'
+                      }`}>
+                        {file.filename}
+                      </span>
+
+                      {/* Message d'erreur si présent */}
+                      {file.proxy_status === 'ERROR' && file.proxy_error && (
+                        <span className="text-red-400/70 truncate ml-1">
+                          ({file.proxy_error})
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-xs text-ogmit-text-muted py-2">
+                  Aucun fichier disponible
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Infos source */}
-          <div className="text-xs text-ogmit-text-muted space-y-1">
-            <div>
-              <span className="font-medium">Source :</span>{' '}
-              <span className="font-mono">{task.source_path}</span>
-            </div>
-            {task.job_id && (
-              <div>
-                <span className="font-medium">Job B1 :</span>{' '}
-                <span className="font-mono">{task.job_id}</span>
-              </div>
-            )}
-            <div>
-              <span className="font-medium">Type :</span> {task.source_type}
-            </div>
+          <div className="text-xs text-ogmit-text-muted flex items-center gap-2">
+            <FolderOpen className="w-3.5 h-3.5 flex-shrink-0" />
+            <span className="font-mono truncate">{task.source_path}</span>
           </div>
 
         </div>

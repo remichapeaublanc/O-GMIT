@@ -38,6 +38,15 @@ API_URL = os.environ.get("PREP_API_URL", "http://ogmit-prep-api:9002")
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "5"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 FFPROBE_TIMEOUT = int(os.environ.get("FFPROBE_TIMEOUT", "30"))
+
+# =============================================================================
+# Architecture Multi-Workers Meta v1.0 (2025-12-28)
+# =============================================================================
+# WORKER_META_ID : Identifiant unique du worker-meta (1 ou 2)
+# Chaque worker Docker a son propre WORKER_META_ID défini dans docker-compose.yml
+# Le worker n'est actif que si enabled=True dans workers_meta_state
+# Si un worker tombe, l'autre peut continuer le traitement
+WORKER_META_ID = int(os.environ.get("WORKER_META_ID", "1"))
 # Chemin du fichier de configuration des catégories de fichiers
 # En Docker: /app/config/file_categories.yaml (monté depuis shared/config/)
 # Si le fichier n'existe pas, _get_default_config() sera utilisé (voir load_config())
@@ -734,7 +743,7 @@ class PrepAPIClient:
             return False
 
     def send_heartbeat(self, current_task: Optional[str] = None) -> Tuple[bool, bool]:
-        """Envoie un heartbeat à l'API."""
+        """Envoie un heartbeat à l'API (endpoint legacy)."""
         try:
             params = {"worker_type": "meta"}
             if current_task:
@@ -751,14 +760,117 @@ class PrepAPIClient:
         except Exception:
             return False, False
 
+    # =========================================================================
+    # Multi-Workers Meta API v1.0
+    # =========================================================================
+
+    def worker_heartbeat_v2(self, worker_id: int) -> Dict[str, Any]:
+        """
+        Envoie un heartbeat au serveur et récupère l'état du worker.
+
+        Returns:
+            Dict avec:
+            - worker_enabled: bool
+            - worker_paused: bool
+            - global_pause: bool
+            - current_task_id: int ou None
+            - status: str
+        """
+        try:
+            resp = self.session.post(
+                f"{self.base_url}/api/scan/workers/{worker_id}/heartbeat",
+                timeout=5
+            )
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception as e:
+            logger.debug(f"Erreur heartbeat v2: {e}")
+
+        # Fallback: retourner état par défaut (disabled pour éviter travail sans sync)
+        return {
+            "worker_enabled": False,
+            "worker_paused": False,
+            "global_pause": False,
+            "current_task_id": None,
+            "status": "DISABLED",
+        }
+
+    def claim_scan_task(self, worker_id: int) -> Optional[Dict[str, Any]]:
+        """
+        Réclame la prochaine tâche SCANNING disponible pour ce worker.
+
+        L'attribution est atomique (pas de race condition entre workers).
+
+        Returns:
+            La tâche assignée ou None si aucune disponible
+        """
+        try:
+            resp = self.session.post(
+                f"{self.base_url}/api/scan/workers/{worker_id}/claim",
+                timeout=10
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if data.get("status") == "claimed":
+                    return data.get("task")
+                else:
+                    # Pas de tâche disponible - log la raison
+                    reason = data.get("message", "Aucune tâche disponible")
+                    logger.debug(f"Claim-task: {reason}")
+        except Exception as e:
+            logger.error(f"Erreur claim_scan_task: {e}")
+        return None
+
+    def release_scan_task(
+        self,
+        worker_id: int,
+        success: bool = True,
+        files_found: int = 0,
+        error: Optional[str] = None
+    ) -> bool:
+        """
+        Libère la tâche actuelle (fin normale ou erreur).
+
+        Args:
+            worker_id: ID du worker
+            success: True si scan réussi, False si erreur
+            files_found: Nombre de fichiers trouvés
+            error: Message d'erreur si success=False
+
+        Returns:
+            True si libération réussie
+        """
+        try:
+            params = {
+                "success": success,
+                "files_found": files_found,
+            }
+            if error:
+                params["error"] = error
+
+            resp = self.session.post(
+                f"{self.base_url}/api/scan/workers/{worker_id}/release",
+                params=params,
+                timeout=10
+            )
+            return resp.status_code == 200
+        except Exception as e:
+            logger.error(f"Erreur release_scan_task: {e}")
+        return False
+
 
 # =============================================================================
 # Worker Loop
 # =============================================================================
 
-def process_scan_task(api: PrepAPIClient, task: Dict[str, Any]) -> bool:
-    """Traite une tâche de scan."""
-    task_id = task.get("task_id")
+def process_scan_task(api: PrepAPIClient, task: Dict[str, Any]) -> Tuple[bool, int, Optional[str]]:
+    """
+    Traite une tâche de scan.
+
+    Returns:
+        Tuple[success, files_found, error_message]
+    """
+    task_id = task.get("id") or task.get("task_id")
     source_path = task.get("source_path")
 
     logger.info(f"=== Début scan: {task_id} ===")
@@ -766,14 +878,16 @@ def process_scan_task(api: PrepAPIClient, task: Dict[str, Any]) -> bool:
 
     def progress_callback(current: int, total: int):
         if current % 10 == 0:  # Mise à jour tous les 10 fichiers
-            api.update_scan_progress(task_id, current, total)
+            api.update_scan_progress(str(task_id), current, total)
             logger.debug(f"Progression: {current}/{total}")
 
     try:
-        scan_result = scan_folder(source_path, task_id, progress_callback)
+        scan_result = scan_folder(source_path, str(task_id), progress_callback)
 
         # Envoyer les résultats
-        success = api.submit_scan_result(task_id, scan_result)
+        success = api.submit_scan_result(str(task_id), scan_result)
+
+        files_found = scan_result.total_scanned
 
         if success:
             logger.info(
@@ -787,23 +901,38 @@ def process_scan_task(api: PrepAPIClient, task: Dict[str, Any]) -> bool:
                 f"  System: {len(scan_result.system_files)}\n"
                 f"  Unknown: {len(scan_result.unknown_files)}"
             )
+            return True, files_found, None
         else:
-            logger.error(f"Échec envoi résultats pour {task_id}")
-
-        return success
+            error = f"Échec envoi résultats pour {task_id}"
+            logger.error(error)
+            return False, files_found, error
 
     except FileNotFoundError as e:
-        logger.error(f"Dossier non trouvé: {e}")
-        return False
+        error = f"Dossier non trouvé: {source_path}"
+        logger.error(error)
+        return False, 0, error
+
     except Exception as e:
+        error = f"Erreur scan: {str(e)}"
         logger.error(f"Erreur scan {task_id}: {e}")
-        return False
+        return False, 0, error
 
 
 def worker_loop():
-    """Boucle principale du worker."""
+    """
+    Boucle principale du worker - Architecture Multi-Workers Meta v1.0.
+
+    Chaque worker:
+    1. Envoie un heartbeat pour signaler sa présence
+    2. Vérifie s'il est enabled et pas en pause
+    3. Réclame atomiquement une tâche SCANNING disponible
+    4. Scanne le dossier et extrait les métadonnées
+    5. Libère la tâche (SUCCESS ou ERROR)
+    6. Recommence avec la tâche suivante
+    """
     logger.info("=" * 60)
-    logger.info("O-GMIT Prep Worker Meta v2.0 - Scan + Classification + Metadata")
+    logger.info("O-GMIT Prep Worker Meta v3.0 - Multi-Workers Architecture")
+    logger.info(f"WORKER_META_ID: {WORKER_META_ID}")
     logger.info(f"API URL: {API_URL}")
     logger.info(f"Poll interval: {POLL_INTERVAL}s")
     logger.info(f"FFprobe timeout: {FFPROBE_TIMEOUT}s")
@@ -815,6 +944,114 @@ def worker_loop():
     retry_count = 0
     while not api.health_check():
         retry_count += 1
+        logger.warning(f"[W{WORKER_META_ID}] API non disponible, tentative {retry_count}...")
+        time.sleep(5)
+        if retry_count > 60:
+            logger.error(f"[W{WORKER_META_ID}] API non disponible après 5 minutes, arrêt")
+            sys.exit(1)
+
+    logger.info(f"[W{WORKER_META_ID}] API connectée")
+
+    # Charger config au démarrage
+    load_config()
+
+    # État local
+    last_state_log = 0  # Pour limiter les logs de standby
+
+    # Boucle principale
+    while True:
+        try:
+            # 1. Heartbeat - signaler présence et récupérer état
+            state = api.worker_heartbeat_v2(WORKER_META_ID)
+
+            # 2. Vérifier si le worker est activé
+            if not state.get("worker_enabled", False):
+                # Worker désactivé - attendre silencieusement
+                now = time.time()
+                if now - last_state_log > 60:  # Log toutes les 60s max
+                    logger.info(f"[W{WORKER_META_ID}] Désactivé - en attente d'activation")
+                    last_state_log = now
+                time.sleep(POLL_INTERVAL)
+                continue
+
+            # 3. Vérifier pause (individuelle ou globale)
+            if state.get("worker_paused") or state.get("global_pause"):
+                now = time.time()
+                if now - last_state_log > 30:
+                    pause_type = "globale" if state.get("global_pause") else "individuelle"
+                    logger.info(f"[W{WORKER_META_ID}] Pause {pause_type} active - en attente")
+                    last_state_log = now
+                time.sleep(POLL_INTERVAL)
+                continue
+
+            # 4. Réclamer une tâche
+            task = api.claim_scan_task(WORKER_META_ID)
+
+            if not task:
+                # Pas de tâche disponible - standby
+                now = time.time()
+                if now - last_state_log > 60:
+                    logger.debug(f"[W{WORKER_META_ID}] Standby - aucune tâche SCANNING disponible")
+                    last_state_log = now
+                time.sleep(POLL_INTERVAL)
+                continue
+
+            # Reset du compteur de log (on a du travail)
+            last_state_log = 0
+
+            # 5. Traiter la tâche
+            task_id = task.get("id")
+            source_path = task.get("source_path")
+
+            logger.info(f"[W{WORKER_META_ID}] === TÂCHE RÉCLAMÉE: {task_id} ===")
+            logger.info(f"[W{WORKER_META_ID}] Source: {source_path}")
+
+            # Scanner le dossier
+            success, files_found, error = process_scan_task(api, task)
+
+            # 6. Libérer la tâche avec le bon statut
+            api.release_scan_task(
+                WORKER_META_ID,
+                success=success,
+                files_found=files_found,
+                error=error
+            )
+
+            if success:
+                logger.info(f"[W{WORKER_META_ID}] === TÂCHE TERMINÉE: {task_id} ({files_found} fichiers) ===")
+            else:
+                logger.error(f"[W{WORKER_META_ID}] === TÂCHE EN ERREUR: {task_id} - {error} ===")
+
+            # Petit délai avant de réclamer la prochaine tâche
+            time.sleep(1)
+
+        except KeyboardInterrupt:
+            logger.info(f"[W{WORKER_META_ID}] Arrêt demandé (Ctrl+C)")
+            break
+        except Exception as e:
+            logger.error(f"[W{WORKER_META_ID}] Erreur worker: {e}")
+            import traceback
+            traceback.print_exc()
+            time.sleep(10)
+
+
+# =============================================================================
+# Legacy Worker Loop (conservé pour rétrocompatibilité si besoin)
+# =============================================================================
+
+def worker_loop_legacy():
+    """Ancienne boucle principale du worker (sans multi-workers)."""
+    logger.info("=" * 60)
+    logger.info("O-GMIT Prep Worker Meta v2.0 (LEGACY)")
+    logger.info(f"API URL: {API_URL}")
+    logger.info(f"Poll interval: {POLL_INTERVAL}s")
+    logger.info("=" * 60)
+
+    api = PrepAPIClient(API_URL)
+
+    retry_count = 0
+    while not api.health_check():
+        retry_count += 1
         logger.warning(f"API non disponible, tentative {retry_count}...")
         time.sleep(5)
         if retry_count > 60:
@@ -822,11 +1059,8 @@ def worker_loop():
             sys.exit(1)
 
     logger.info("API connectée")
-
-    # Charger config au démarrage
     load_config()
 
-    # Boucle principale
     current_task = None
     while True:
         try:
@@ -836,7 +1070,6 @@ def worker_loop():
                 logger.warning("Arrêt demandé par l'API")
                 break
 
-            # Récupérer tâches de scan en attente
             queue = api.get_scan_queue(limit=1)
 
             if queue:
@@ -859,4 +1092,6 @@ def worker_loop():
 
 
 if __name__ == "__main__":
+    # Utiliser la nouvelle architecture multi-workers par défaut
+    # Pour revenir à l'ancien comportement: worker_loop_legacy()
     worker_loop()

@@ -201,3 +201,56 @@ CREATE TRIGGER IF NOT EXISTS workers_state_updated_at
 BEGIN
     UPDATE workers_state SET updated_at = datetime('now') WHERE id = OLD.id;
 END;
+
+-- -----------------------------------------------------------------------------
+-- Table: workers_meta_state
+-- -----------------------------------------------------------------------------
+-- État des workers metadata/scan (1 à 2 workers possibles).
+-- Architecture identique aux workers proxy pour redondance.
+-- Si un worker tombe, l'autre peut continuer.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS workers_meta_state (
+    -- Worker Meta ID (1 ou 2)
+    id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 2),
+
+    -- Activation
+    enabled INTEGER NOT NULL DEFAULT 0,       -- 0=désactivé, 1=activé
+
+    -- État opérationnel
+    status TEXT NOT NULL DEFAULT 'DISABLED'
+        CHECK(status IN ('DISABLED', 'STANDBY', 'SCANNING', 'PAUSED')),
+
+    -- Pause individuelle (indépendant de global_pause)
+    paused INTEGER NOT NULL DEFAULT 0,
+
+    -- Tâche en cours (NULL si idle)
+    current_task_id INTEGER,
+    current_folder TEXT,
+
+    -- Statistiques session
+    tasks_scanned INTEGER DEFAULT 0,
+    files_found INTEGER DEFAULT 0,
+    scan_errors INTEGER DEFAULT 0,
+
+    -- Heartbeat
+    last_heartbeat TEXT,
+    last_error TEXT,
+
+    -- Timestamps
+    started_at TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Initialiser les 2 workers-meta (worker 1 activé par défaut)
+INSERT OR IGNORE INTO workers_meta_state (id, enabled, status) VALUES (1, 1, 'STANDBY');
+INSERT OR IGNORE INTO workers_meta_state (id, enabled, status) VALUES (2, 0, 'DISABLED');
+
+-- -----------------------------------------------------------------------------
+-- Trigger: updated_at automatique pour workers_meta_state
+-- -----------------------------------------------------------------------------
+CREATE TRIGGER IF NOT EXISTS workers_meta_state_updated_at
+    AFTER UPDATE ON workers_meta_state
+    FOR EACH ROW
+BEGIN
+    UPDATE workers_meta_state SET updated_at = datetime('now') WHERE id = OLD.id;
+END;
