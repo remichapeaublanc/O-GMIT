@@ -2,7 +2,7 @@
 
 **Version brique:** v0.4.1
 **Version globale:** v12.5.0
-**Statut:** PROTOTYPE (fonctionnel)
+**Statut:** PRODUCTION
 **Date:** 2025-12-28
 
 ---

@@ -2,7 +2,7 @@
 
 **Version brique:** v3.2.2
 **Version globale:** v12.5.0
-**Statut:** FONCTIONNEL (~98% complet)
+**Statut:** PRODUCTION
 **Date:** 2025-12-28
 **Audit:** [AUDIT_B2_FINAL_2025-12-15.md](docs/AUDIT_B2_FINAL_2025-12-15.md)
 

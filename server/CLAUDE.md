@@ -17,8 +17,8 @@ O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les profess
 |--------|-----|--------|----------|----------|
 | **B0** | Hub | Prototype | 8000 | Control Center - Vue unifiée |
 | **B1** | Backup | **Production** | 9001 | Ingest sécurisé des cartes mémoire |
-| **B2** | Prep | Développement | 9002 | Génération de proxies et organisation |
-| **B3** | Notes | Prototype | 9003 | PWA de prise de notes terrain |
+| **B2** | Prep | **Production** | 9002 | Génération de proxies et organisation |
+| **B3** | Notes | **Production** | 9003 | PWA de prise de notes terrain |
 | **B4** | Edit | Prototype | 9004 | Assistant monteur (XML FCP7/Premiere) |
 
 ### Public cible
@@ -232,8 +232,8 @@ VERSION GLOBALE : v12.6.0 (tag release GitHub)
   │
   ├── B0 Hub    : v0.3.0 (prototype)
   ├── B1 Backup : v1.9.2 (production)
-  ├── B2 Prep   : v3.2.2 (développement)
-  ├── B3 Notes  : v0.4.1 (prototype)
+  ├── B2 Prep   : v3.2.2 (production)
+  ├── B3 Notes  : v0.4.1 (production)
   ├── B4 Edit   : v0.2.0 (prototype)
   └── Agent     : v1.2.0 (production)
 ```
