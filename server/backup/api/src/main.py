@@ -30,6 +30,7 @@ from routes.logs import router as logs_router
 from routes.pwa import router as pwa_router
 from routes.sse import router as sse_router
 from routes.auth import router as auth_router
+from routes.webhook import router as webhook_router  # v10.17.9: Réception events B2
 
 # Import du nettoyage upload (tâche de fond)
 from upload import cleanup_old_uploads
@@ -219,6 +220,7 @@ app.include_router(logs_router)
 app.include_router(pwa_router)
 app.include_router(sse_router)
 app.include_router(auth_router)
+app.include_router(webhook_router)  # v10.17.9: Réception events B2
 
 
 # --- TÂCHES DE FOND ---
@@ -236,6 +238,20 @@ def _upload_cleanup_loop():
 # Démarrer le thread de nettoyage
 upload_cleanup_thread = threading.Thread(target=_upload_cleanup_loop, daemon=True)
 upload_cleanup_thread.start()
+
+# v10.17.9: Démarrer l'OutboxRelay pour envoi fiable des événements inter-briques
+try:
+    import sys
+    shared_path = "/app/mnt_shared"
+    if shared_path not in sys.path:
+        sys.path.insert(0, shared_path)
+    from messaging import start_outbox_relay
+    start_outbox_relay()
+    logger.info("📡 OutboxRelay démarré pour communication inter-briques")
+except ImportError as e:
+    logger.debug(f"Module messaging non disponible: {e}")
+except Exception as e:
+    logger.warning(f"⚠️ OutboxRelay non démarré: {e}")
 
 # v10.17.1: Initialisation explicite de l'index SQLite (s'assurer qu'il est chargé)
 try:

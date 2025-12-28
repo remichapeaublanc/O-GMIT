@@ -50,13 +50,16 @@ app = FastAPI(
 # =============================================================================
 # CORS
 # =============================================================================
+# SEC: IP NAS externalisée via variable d'environnement
+NAS_IP = os.environ.get("NAS_IP", "192.168.1.200")
+
 CORS_ORIGINS = [
     "http://localhost:8030",
     "http://localhost:8503",
     "http://127.0.0.1:8030",
     "http://127.0.0.1:8503",
-    "http://192.168.1.200:8030",
-    "http://192.168.1.200:8503",
+    f"http://{NAS_IP}:8030",
+    f"http://{NAS_IP}:8503",
     "http://ogmit-notes-pwa",
     "http://ogmit-notes-pwa:80",
     "http://ogmit-notes-dash",

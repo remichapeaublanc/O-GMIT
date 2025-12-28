@@ -26,12 +26,27 @@ app = FastAPI(
     version="0.1.0"
 )
 
+# CORS - Origines autorisées (dashboard B4, API locale)
+CORS_ORIGINS = [
+    "http://localhost:8504",       # Dashboard B4 local
+    "http://127.0.0.1:8504",       # Dashboard B4 local
+    "http://192.168.1.200:8504",   # Dashboard B4 NAS
+    "http://ogmit-edit-dash",      # Dashboard B4 Docker interne
+    "http://ogmit-edit-dash:80",   # Dashboard B4 Docker interne
+    "http://localhost:9004",       # API elle-même (dev)
+    "http://192.168.1.200:9004",   # API NAS
+]
+
+# En dev, ajouter wildcard si variable d'environnement
+if os.environ.get("CORS_ALLOW_ALL", "").lower() == "true":
+    CORS_ORIGINS = ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Token", "Authorization"],
 )
 
 # Configuration
@@ -287,10 +302,20 @@ async def generate_xml(request: GenerateXMLRequest):
     filename = f"{request.project_name}_{timestamp}.xml"
     output_path = os.path.join(XML_OUTPUT_DIR, filename)
 
-    gen.write(output_path)
+    # SEC: Ensure output directory exists
+    try:
+        os.makedirs(XML_OUTPUT_DIR, exist_ok=True)
+        gen.write(output_path)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Erreur écriture fichier: {e}")
 
     # Enregistrer dans l'historique
-    media_index.log_export(request.project_name, output_path, len(clips))
+    try:
+        media_index.log_export(request.project_name, output_path, len(clips))
+    except Exception as e:
+        # Log l'erreur mais ne pas échouer - le fichier est déjà généré
+        import logging
+        logging.warning(f"Failed to log export: {e}")
 
     return {
         "success": True,
@@ -332,10 +357,18 @@ async def download_xml(filename: str):
     """
     Télécharge un fichier XML généré.
     """
-    file_path = os.path.join(XML_OUTPUT_DIR, filename)
+    # SEC: Sanitize filename to prevent path traversal
+    safe_filename = os.path.basename(filename)
+    file_path = os.path.join(XML_OUTPUT_DIR, safe_filename)
+
+    # SEC: Verify resolved path is within allowed directory
+    resolved_path = os.path.realpath(file_path)
+    allowed_dir = os.path.realpath(XML_OUTPUT_DIR)
+    if not resolved_path.startswith(allowed_dir + os.sep):
+        raise HTTPException(status_code=403, detail="Accès non autorisé")
 
     if not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail=f"Fichier non trouvé: {filename}")
+        raise HTTPException(status_code=404, detail=f"Fichier non trouvé: {safe_filename}")
 
     return FileResponse(
         file_path,
@@ -435,4 +468,4 @@ async def get_media_info_endpoint(file_path: str):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=9003)
+    uvicorn.run(app, host="0.0.0.0", port=9004)

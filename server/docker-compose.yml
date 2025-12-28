@@ -90,6 +90,12 @@ services:
         target: /app/data
         bind:
           create_host_path: true
+      # Shared complet pour messaging inter-briques
+      - type: bind
+        source: ./shared
+        target: /app/mnt_shared
+        bind:
+          create_host_path: true
       # Code source (hot-reload en dev)
       - ./backup/api/src:/app
       # Tokens d'authentification
@@ -186,6 +192,12 @@ services:
         target: /app/config
         bind:
           create_host_path: true
+      # Shared complet pour messaging inter-briques
+      - type: bind
+        source: ./shared
+        target: /app/mnt_shared
+        bind:
+          create_host_path: true
       # Code source (hot-reload en dev)
       - ./prep/api/src:/app
       # Tokens d'authentification (partagé avec B1 - même source de vérité)
@@ -231,14 +243,25 @@ services:
       - ogmit-network
 
   # ============================================================
-  # BRIQUE 2: PREP - Worker Metadata (FFprobe)
-  # Worker dédié à l'extraction des métadonnées vidéo
-  # Léger et rapide (~1-5s par fichier)
+  # BRIQUE 2: PREP - Workers Metadata (FFprobe) - Architecture Multi-Workers v1.0
+  # 2 workers indépendants pour extraction parallèle des métadonnées
+  # Chaque worker traite UNE tâche complète à la fois
+  #
+  # ACTIVATION:
+  # - Worker 1: Activé par défaut
+  # - Worker 2: Désactivé par défaut (activer via API/Dashboard)
+  #
+  # COMMANDES UTILES:
+  # - Démarrer tous: docker-compose up -d prep-worker-meta-1 prep-worker-meta-2
+  # - Logs worker 1: docker logs -f ogmit-prep-worker-meta-1
+  # - Logs worker 2: docker logs -f ogmit-prep-worker-meta-2
   # ============================================================
-  prep-worker-meta:
+
+  # Worker Meta 1 - Activé par défaut
+  prep-worker-meta-1:
     build:
       context: ./prep/worker-meta
-    container_name: ogmit-prep-worker-meta
+    container_name: ogmit-prep-worker-meta-1
     restart: unless-stopped
     volumes:
       # Configuration partagée
@@ -250,6 +273,36 @@ services:
       # Volume de données NAS (rushes pour lecture metadata)
       - ${NAS_DATA_VOLUME}:/app/mnt_data:ro
     environment:
+      - WORKER_META_ID=1
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - PREP_API_URL=http://ogmit-prep-api:9002
+      - NAS_ROOT_MOUNT_POINT=/app/mnt_data
+      - CONFIG_DIR=/app/config
+      - POLL_INTERVAL=5
+      - MAX_CONCURRENT=4
+      - FFPROBE_TIMEOUT=30
+      - TZ=Europe/Paris
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      - prep-api
+    networks:
+      - ogmit-network
+
+  # Worker Meta 2 - Désactivé par défaut (activer via Dashboard)
+  prep-worker-meta-2:
+    build:
+      context: ./prep/worker-meta
+    container_name: ogmit-prep-worker-meta-2
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./shared/config
+        target: /app/config
+        bind:
+          create_host_path: true
+      - ${NAS_DATA_VOLUME}:/app/mnt_data:ro
+    environment:
+      - WORKER_META_ID=2
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - PREP_API_URL=http://ogmit-prep-api:9002
       - NAS_ROOT_MOUNT_POINT=/app/mnt_data

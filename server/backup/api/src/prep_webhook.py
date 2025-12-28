@@ -4,22 +4,58 @@ O-GMIT Brique 1 - Notification Webhook vers Brique 2 (Prep)
 Notifie Brique 2 quand un job passe en VERIFIED_OK pour déclencher
 le pipeline de préparation des rushes.
 
+v2.0 - 2025-12-28 - Intégration EventBus pour delivery fiable
 v1.1 - 2025-12-20 - URL chargée depuis network.yaml
 v1.0 - 2025-12-08
 
 DESIGN:
-- Notification best-effort (non bloquante, échoue silencieusement)
-- Brique 2 garde le polling comme fallback si le webhook échoue
+- EventBus SQLite pour persistence (aucun événement perdu)
+- Outbox Pattern avec retry automatique
+- Fallback HTTP direct si EventBus non disponible
 - Background task pour ne pas ralentir la vérification
 """
 
 import os
+import sys
 import logging
 import httpx
 import yaml
 from typing import Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
+
+# =============================================================================
+# EVENTBUS INTEGRATION
+# =============================================================================
+
+# Flag pour savoir si le module messaging est disponible
+_eventbus_available = False
+_eventbus = None
+
+def _init_eventbus():
+    """Initialise l'EventBus si disponible."""
+    global _eventbus_available, _eventbus
+
+    # Chemin vers shared/messaging
+    shared_path = "/app/mnt_shared"
+    if shared_path not in sys.path:
+        sys.path.insert(0, shared_path)
+
+    try:
+        from messaging import get_event_bus
+        _eventbus = get_event_bus()
+        _eventbus_available = True
+        logger.info("EventBus initialisé pour notifications B2")
+    except ImportError as e:
+        logger.warning(f"Module messaging non disponible, fallback HTTP: {e}")
+        _eventbus_available = False
+    except Exception as e:
+        logger.error(f"Erreur init EventBus: {e}")
+        _eventbus_available = False
+
+
+# Initialiser au chargement du module
+_init_eventbus()
 
 # Chemin vers network.yaml (source de vérité pour noms containers et ports)
 CONFIG_DIR = os.environ.get("CONFIG_FILE_PATH", "/app/config/settings.yaml").replace("/settings.yaml", "")
@@ -79,12 +115,13 @@ async def notify_prep_brique(
     camera_name: Optional[str] = None,
     shoot_date: Optional[str] = None,
     total_files: Optional[int] = None,
+    total_size: Optional[int] = None,
 ) -> bool:
     """
     Notifie Brique 2 qu'un job est VERIFIED_OK.
 
-    Cette fonction est appelée en background task pour ne pas bloquer
-    le thread principal de l'API.
+    Utilise l'EventBus si disponible (delivery fiable avec retry).
+    Sinon, fallback sur appel HTTP direct (best-effort).
 
     Args:
         job_id: ID du job Brique 1
@@ -93,9 +130,10 @@ async def notify_prep_brique(
         camera_name: Nom de la caméra
         shoot_date: Date de tournage (format YYYY-MM-DD)
         total_files: Nombre total de fichiers
+        total_size: Taille totale en bytes
 
     Returns:
-        True si la notification a réussi, False sinon
+        True si la notification a réussi (ou a été mise en queue), False sinon
     """
     payload = {
         "job_id": job_id,
@@ -104,8 +142,39 @@ async def notify_prep_brique(
         "camera_name": camera_name,
         "shoot_date": shoot_date,
         "total_files": total_files,
+        "total_size": total_size,
     }
 
+    # ==========================================================================
+    # MÉTHODE 1 : EventBus (delivery fiable)
+    # ==========================================================================
+    if _eventbus_available and _eventbus:
+        try:
+            from messaging import EventType, EventSource
+
+            event_id = _eventbus.publish(
+                event_type=EventType.JOB_VERIFIED,
+                source=EventSource.B1_BACKUP,
+                target=EventSource.B2_PREP,
+                payload=payload,
+                target_url=PREP_WEBHOOK_URL,
+            )
+
+            logger.info(
+                f"[Job {job_id}] Événement JOB_VERIFIED publié "
+                f"(event_id={event_id[:8]}...)"
+            )
+            return True
+
+        except Exception as e:
+            logger.warning(
+                f"[Job {job_id}] Erreur EventBus, fallback HTTP: {e}"
+            )
+            # Continuer vers fallback HTTP
+
+    # ==========================================================================
+    # MÉTHODE 2 : HTTP direct (fallback best-effort)
+    # ==========================================================================
     try:
         async with httpx.AsyncClient(timeout=PREP_WEBHOOK_TIMEOUT) as client:
             response = await client.post(
@@ -115,7 +184,7 @@ async def notify_prep_brique(
             )
 
             if response.status_code == 200:
-                logger.info(f"[Job {job_id}] Notification Brique 2 envoyée avec succès")
+                logger.info(f"[Job {job_id}] Notification Brique 2 envoyée (HTTP direct)")
                 return True
             else:
                 logger.warning(
@@ -171,6 +240,7 @@ def notify_prep_brique_sync(job: Dict[str, Any]) -> None:
                     camera_name=job.get("camera_name") or job.get("camera"),
                     shoot_date=job.get("shoot_date"),
                     total_files=job.get("total_files"),
+                    total_size=job.get("total_size"),
                 )
             )
         finally:

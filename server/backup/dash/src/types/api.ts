@@ -84,6 +84,9 @@ export interface Job {
   // v11.5.2: Identifiants device pour blocage PWA
   device_id?: string;
   local_ip?: string;
+  // v12.9.0: Statut préparation B2 (proxies)
+  prep_status?: 'pending' | 'ready' | 'warning' | 'error';
+  prep_error?: string;
 }
 
 export interface Drive {

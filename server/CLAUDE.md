@@ -1,7 +1,7 @@
 # O-GMIT - Guide Claude Code (Global)
 
-**Version globale:** v12.5.0
-**Date de mise à jour:** 2025-12-09
+**Version globale:** v12.6.0
+**Date de mise à jour:** 2025-12-28
 
 ---
 
@@ -228,13 +228,13 @@ B4 Edit
 ### Version globale vs versions briques
 
 ```
-VERSION GLOBALE : v12.5.0 (tag release GitHub)
+VERSION GLOBALE : v12.6.0 (tag release GitHub)
   │
-  ├── B0 Hub    : v0.2.0 (prototype)
-  ├── B1 Backup : v1.5.0 (production)
-  ├── B2 Prep   : v0.3.0 (développement)
-  ├── B3 Notes  : v0.1.0 (prototype)
-  ├── B4 Edit   : v0.1.0 (prototype)
+  ├── B0 Hub    : v0.3.0 (prototype)
+  ├── B1 Backup : v1.9.2 (production)
+  ├── B2 Prep   : v3.2.2 (développement)
+  ├── B3 Notes  : v0.4.1 (prototype)
+  ├── B4 Edit   : v0.2.0 (prototype)
   └── Agent     : v1.2.0 (production)
 ```
 
@@ -380,7 +380,8 @@ rsync -av /Users/example/Documents/O-GMIT_Master/agent/ \
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-09 | **v12.5.0** | Architecture multi-CLAUDE.md, isolation briques, versioning dual |
+| 2025-12-28 | **v12.6.0** | **DEEP ANALYSIS** - Securite (CORS, path traversal), error handling, code legacy archive, memory leaks fixes sur toutes les briques |
+| 2025-12-09 | v12.5.0 | Architecture multi-CLAUDE.md, isolation briques, versioning dual |
 | 2025-12-08 | v12.2.0 | Nomenclature complète, convention ports |
 | 2025-12-06 | v12.0.0 | Architecture unifiée |
 | 2025-12-03 | v11.0.0 | Dashboard React remplace Streamlit |

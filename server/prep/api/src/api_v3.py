@@ -2508,8 +2508,11 @@ def _proxy_to_dict(proxy) -> dict:
 
 # =============================================================================
 # DEBUG / DEVELOPMENT ENDPOINTS
-# TODO: REMOVE FOR PRODUCTION - Ces endpoints sont uniquement pour les tests
+# SEC: Ces endpoints sont désactivés par défaut en production.
+# Activer avec: DEBUG_ENDPOINTS_ENABLED=true
 # =============================================================================
+
+DEBUG_ENDPOINTS_ENABLED = os.environ.get("DEBUG_ENDPOINTS_ENABLED", "").lower() == "true"
 
 @router.post("/debug/reset")
 async def debug_reset_database(
@@ -2519,10 +2522,17 @@ async def debug_reset_database(
     """
     [DEV ONLY] Réinitialise complètement les bases de données B2.
     🔒 ADMIN REQUIS - Cette action est réservée aux administrateurs.
+    🔒 GATED - Nécessite DEBUG_ENDPOINTS_ENABLED=true
 
     ATTENTION: Supprime TOUTES les tâches, fichiers, proxies et queue.
     À utiliser uniquement pendant le développement/tests.
     """
+    # SEC: Gate debug endpoints in production
+    if not DEBUG_ENDPOINTS_ENABLED:
+        raise HTTPException(
+            status_code=403,
+            detail="Debug endpoints are disabled. Set DEBUG_ENDPOINTS_ENABLED=true to enable."
+        )
     logger.warning(f"🔴 [ADMIN] Database reset initiated by {token_info.get('name')} ({token_info.get('role')})")
     db = get_db()
 

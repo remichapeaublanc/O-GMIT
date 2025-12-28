@@ -1,9 +1,9 @@
 # B1 BACKUP - Contexte Claude Code
 
-**Version brique:** v1.9.1
+**Version brique:** v1.9.2
 **Version globale:** v13.2.1
-**Statut:** PRODUCTION (Audit revise 2025-12-20 - Score 8.7/10)
-**Date:** 2025-12-21
+**Statut:** PRODUCTION (Deep Analysis 2025-12-28 - Score 8.9/10)
+**Date:** 2025-12-28
 
 ---
 
@@ -533,6 +533,7 @@ Voir: `docs/audits/2025-12-20_Audit-Complet-B1-v1.9.0.md`
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2025-12-28 | **v1.9.2** | **DEEP ANALYSIS** - Fix memory leak PWA (stopPwaHeartbeat dans completeUpload). Score 8.9/10 |
 | 2025-12-21 | v1.9.1 | **AUDIT REVISE** - Score 8.7/10 apres verification. 7/10 problemes = faux positifs ou corriges. Securite confirmee (STATE_LOCK, path traversal 5 etapes) |
 | 2025-12-20 | v1.9.0 | **AUDIT COMPLET v13.2.1** - Score initial 7.8/10. PWA: fix manifest.json start_url, auto-hide status messages. Dashboard: affichage "Agent web" |
 | 2025-12-20 | v1.8.0 | **AUDIT HARDCODED** - Suppression valeurs hardcodées: CSP migré nginx.conf, IP fallback universel, chemins NAS obligatoires via .env |

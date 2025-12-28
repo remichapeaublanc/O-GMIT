@@ -1,9 +1,9 @@
 # B0 HUB - Contexte Claude Code
 
-**Version brique:** v0.2.0
+**Version brique:** v0.3.0
 **Version globale:** v12.5.0
 **Statut:** PROTOTYPE
-**Date:** 2025-12-09
+**Date:** 2025-12-28
 
 ---
 
@@ -190,6 +190,7 @@ open http://192.168.1.200:8000
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2025-12-28 | **v0.3.0** | **DEEP ANALYSIS** - CORS securise (restriction origines), health checks deja OK |
 | 2025-12-06 | v0.2.0 | Health checks multi-briques |
 | 2025-12-03 | v0.1.0 | Structure initiale |
 

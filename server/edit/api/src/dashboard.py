@@ -16,7 +16,7 @@ import os
 # v12.0.0: URL API configurable via variable d'environnement
 # En Docker, localhost pointe vers le container API (même réseau)
 # Pour override, définir EDIT_API_URL dans docker-compose.yml
-API_URL = os.environ.get("EDIT_API_URL", "http://localhost:9003")
+API_URL = os.environ.get("EDIT_API_URL", "http://localhost:9004")
 
 st.set_page_config(
     page_title="O-GMIT - Editor Assistant",
@@ -144,7 +144,7 @@ with tab_index:
                     st.success(f"✅ Clip indexé (ID: {result['clip_id']})")
                     st.json(result.get("clip", {}))
                 else:
-                    st.error(f"Erreur: {result.get('error', 'Impossible d\\'indexer')}")
+                    st.error(f"Erreur: {result.get('error', 'Impossible d indexer')}")
 
 # ============================================================
 # TAB 2: Clips

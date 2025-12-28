@@ -15,7 +15,7 @@ Créé: v3.2.1 (2025-12-28)
 # - MAJOR: Changements incompatibles d'API
 # - MINOR: Nouvelles fonctionnalités rétro-compatibles
 # - PATCH: Corrections de bugs
-__version__ = "3.2.1"
+__version__ = "3.2.2"
 
 # Alias pour compatibilité
 VERSION = __version__

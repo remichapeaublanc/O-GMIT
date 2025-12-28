@@ -45,13 +45,25 @@ app = FastAPI(
     version=VERSION
 )
 
-# CORS pour accès depuis navigateur
+# CORS - Origines autorisées (navigateur local, NAS)
+CORS_ORIGINS = [
+    "http://localhost:8000",       # Hub local
+    "http://127.0.0.1:8000",       # Hub local
+    "http://192.168.1.200:8000",   # Hub NAS
+    "http://ogmit-hub",            # Docker interne
+    "http://ogmit-hub:80",         # Docker interne
+]
+
+# En dev, ajouter wildcard si variable d'environnement
+if os.environ.get("CORS_ALLOW_ALL", "").lower() == "true":
+    CORS_ORIGINS = ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Token", "Authorization"],
 )
 
 # v12.6: IP du NAS depuis network_config.py (charge network.yaml centralisé)

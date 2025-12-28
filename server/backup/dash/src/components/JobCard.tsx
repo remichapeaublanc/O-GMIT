@@ -1,4 +1,4 @@
-// Carte d'affichage d'un job - v11.2.1: Refonte boutons archivage
+// Carte d'affichage d'un job - v12.9.0: Affichage statut B2 (proxies)
 import { useState, useEffect, useRef } from 'react';
 import type { Job } from '../types/api';
 import { formatBytes, formatDate, isRunningStatus, isErrorStatus, isSuccessStatus, displayPath } from '../types/api';
@@ -27,6 +27,7 @@ import {
   Monitor,
   Ban,
   Unlock,
+  Film,
 } from 'lucide-react';
 
 interface JobCardProps {
@@ -283,6 +284,25 @@ export function JobCard({ job, isDeviceBlocked = false, onAction, inHistory = fa
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap min-w-0 flex-1">
             <StatusBadge status={job.status} />
+            {/* v12.9.0: Badge statut B2 (proxies) pour jobs terminés */}
+            {isSuccess && job.prep_status && (
+              <span
+                className={`flex items-center gap-1 text-xs px-1.5 py-0.5 rounded ${
+                  job.prep_status === 'ready' ? 'bg-emerald-500/20 text-emerald-400' :
+                  job.prep_status === 'warning' ? 'bg-yellow-500/20 text-yellow-400' :
+                  job.prep_status === 'error' ? 'bg-red-500/20 text-red-400' :
+                  'bg-blue-500/20 text-blue-400'
+                }`}
+                title={job.prep_error || (job.prep_status === 'ready' ? 'Proxies prêts' :
+                       job.prep_status === 'warning' ? 'Proxies avec erreurs' :
+                       job.prep_status === 'error' ? 'Erreur proxy' : 'En attente')}
+              >
+                <Film className="w-3 h-3" />
+                {job.prep_status === 'ready' ? 'Proxy' :
+                 job.prep_status === 'warning' ? 'Proxy ⚠' :
+                 job.prep_status === 'error' ? 'Proxy ✗' : 'B2...'}
+              </span>
+            )}
             <span className="text-xs text-ogmit-text-muted whitespace-nowrap">
               {formatDate(job.created_at)}
             </span>

@@ -600,7 +600,7 @@ async function uploadChunkWithRetry(chunk, filePath, chunkIndex, totalChunks) {
 
 async function completeUpload(filesManifest) {
     const { config, uploadState, fetchWithRetry, showSection, showStatus, hideStatus, formatBytes,
-            stopCommandPolling, clearUploadState } = OGMIT;
+            stopCommandPolling, stopPwaHeartbeat, clearUploadState } = OGMIT;
 
     stopCommandPolling();
 
@@ -697,6 +697,7 @@ async function completeUpload(filesManifest) {
     };
 
     clearUploadState();
+    stopPwaHeartbeat();  // v3.2.1: Fix memory leak - arrêter le heartbeat après upload
 
     // v13.2: Désactiver le wake lock après succès
     if (OGMIT.disableWakeLock) {

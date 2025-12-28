@@ -21,7 +21,9 @@ const SERVER_CONFIG = {
     // En HTTP, URL par défaut avec port PWA
     defaultUrl: 'http://192.168.1.200:8030',
     fallbackUrl: 'http://192.168.1.1:8030',
-    connectTimeout: 5000
+    connectTimeout: 5000,
+    // Intervalle de vérification réseau (ms)
+    networkCheckIntervalMs: 30000
 };
 
 // Clés de stockage
@@ -58,31 +60,37 @@ class SyncManager {
     }
 
     async init() {
-        // Récupérer ou générer le device ID
-        this.deviceId = await notesDB.getPreference('device_id');
-        if (!this.deviceId) {
-            this.deviceId = notesDB.generateUUID();
-            await notesDB.savePreference('device_id', this.deviceId);
+        try {
+            // Récupérer ou générer le device ID
+            this.deviceId = await notesDB.getPreference('device_id');
+            if (!this.deviceId) {
+                this.deviceId = notesDB.generateUUID();
+                await notesDB.savePreference('device_id', this.deviceId);
+            }
+
+            // Récupérer l'opérateur et le token
+            this.operator = await notesDB.getPreference('operator');
+            this.apiToken = await notesDB.getPreference(STORAGE_KEYS.apiToken);
+
+            // Récupérer les URLs de serveur
+            this.serverUrl = await notesDB.getPreference(STORAGE_KEYS.serverUrl);
+            this.workingUrl = await notesDB.getPreference(STORAGE_KEYS.workingUrl);
+
+            // Vérifier si la configuration est complète
+            this.isConfigured = !!(this.serverUrl && this.apiToken);
+
+            // Configurer les listeners réseau
+            this.setupNetworkListeners();
+
+            // Mettre à jour le statut initial
+            this.updateNetworkStatus();
+
+            console.log('[Sync] Initialized, device:', this.deviceId, 'configured:', this.isConfigured);
+        } catch (error) {
+            console.error('[Sync] Init failed:', error);
+            // Configurer les listeners même en cas d'erreur pour permettre la récupération
+            this.setupNetworkListeners();
         }
-
-        // Récupérer l'opérateur et le token
-        this.operator = await notesDB.getPreference('operator');
-        this.apiToken = await notesDB.getPreference(STORAGE_KEYS.apiToken);
-
-        // Récupérer les URLs de serveur
-        this.serverUrl = await notesDB.getPreference(STORAGE_KEYS.serverUrl);
-        this.workingUrl = await notesDB.getPreference(STORAGE_KEYS.workingUrl);
-
-        // Vérifier si la configuration est complète
-        this.isConfigured = !!(this.serverUrl && this.apiToken);
-
-        // Configurer les listeners réseau
-        this.setupNetworkListeners();
-
-        // Mettre à jour le statut initial
-        this.updateNetworkStatus();
-
-        console.log('[Sync] Initialized, device:', this.deviceId, 'configured:', this.isConfigured);
     }
 
     /**
@@ -194,10 +202,10 @@ class SyncManager {
             this.updateNetworkStatus();
         });
 
-        // Vérification périodique toutes les 30 secondes
+        // Vérification périodique du réseau
         setInterval(() => {
             this.updateNetworkStatus();
-        }, 30000);
+        }, SERVER_CONFIG.networkCheckIntervalMs);
     }
 
     /**

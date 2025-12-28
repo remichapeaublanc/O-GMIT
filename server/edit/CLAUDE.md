@@ -1,9 +1,9 @@
 # B4 EDIT - Contexte Claude Code
 
-**Version brique:** v0.1.0
+**Version brique:** v0.2.0
 **Version globale:** v12.5.0
 **Statut:** PROTOTYPE
-**Date:** 2025-12-09
+**Date:** 2025-12-28
 
 ---
 
@@ -191,6 +191,7 @@ open http://192.168.1.200:8504
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2025-12-28 | **v0.2.0** | **DEEP ANALYSIS** - Port corrige (9003→9004), path traversal protection, CORS securise, error handling XML |
 | 2025-12-06 | v0.1.0 | Structure initiale, XML generator |
 
 ---

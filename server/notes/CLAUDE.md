@@ -1,9 +1,9 @@
 # B3 NOTES - Contexte Claude Code
 
-**Version brique:** v0.4.0
+**Version brique:** v0.4.1
 **Version globale:** v12.5.0
 **Statut:** PROTOTYPE (fonctionnel)
-**Date:** 2025-12-15
+**Date:** 2025-12-28
 
 ---
 
@@ -340,7 +340,8 @@ open http://192.168.1.200:8030
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-15 | **v0.4.0** | Application Capacitor (SQLite natif, GPS plugin, élimination risque iOS 7j) |
+| 2025-12-28 | **v0.4.1** | **DEEP ANALYSIS** - NAS_IP externalisee (env var), sync.js error handling (try/catch init), interval externalise (SERVER_CONFIG) |
+| 2025-12-15 | v0.4.0 | Application Capacitor (SQLite natif, GPS plugin, élimination risque iOS 7j) |
 | 2025-12-15 | v0.3.0 | Mitigations iOS (warning, export), GPS cleanup, retry sync, dashboard React |
 | 2025-12-15 | v0.2.0 | Ajout authentification token (identique B1/B2) |
 | 2025-12-06 | v0.1.0 | Structure initiale, prototype API + PWA |
