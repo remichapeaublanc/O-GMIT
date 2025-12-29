@@ -340,6 +340,28 @@ curl -s http://192.168.1.200:9002/health | python3 -m json.tool
 
 ---
 
+## TODO DÉVELOPPEMENT
+
+### Implémenté ✅
+- [x] Support BRAW (Blackmagic) - `.braw` accepté comme VIDEO_MASTER
+
+### À faire
+- [ ] Preview proxies dans dashboard - Métadonnées existent, zéro lecteur vidéo/thumbnails
+- [ ] Export rapport de production - Zéro code (prévu dans TODO_FUTURES_AMELIORATIONS.md)
+
+### Partiellement fait
+- [~] Profils FFmpeg via UI (50%) - Lecture/sélection OK (ProfileSelector.tsx). Manque: création/édition (pas d'endpoint POST/PUT)
+- [~] Stats temps traitement (40%) - `generation_duration_ms` stocké. Manque: agrégation (moyenne, min/max)
+
+### Quick wins prioritaires
+| Item | Effort | Fichier |
+|------|--------|---------|
+| Export CSV rapport | ~2h | api/src/api_v3.py → GET /api/tasks/export |
+| Création profils API | ~4h | api/src/api_v3.py → POST /api/profiles |
+| Formulaire profils UI | ~4h | dash/src/components/ProfileEditor.tsx (nouveau) |
+
+---
+
 ## CONTACT
 
 Pour les questions spécifiques à B2 Prep :

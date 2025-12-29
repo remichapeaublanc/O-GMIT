@@ -1,9 +1,9 @@
 # B4 EDIT - Contexte Claude Code
 
-**Version brique:** v0.2.0
-**Version globale:** v12.5.0
-**Statut:** PROTOTYPE
-**Date:** 2025-12-28
+**Version brique:** v0.3.0
+**Version globale:** v12.6.0
+**Statut:** DÉVELOPPEMENT
+**Date:** 2025-12-29
 
 ---
 
@@ -70,10 +70,14 @@
 
 ```
 src/
-├── main.py                     # Point d'entrée FastAPI (12556 lignes)
-├── media_index.py              # Index des médias (14559 lignes)
-├── xml_generator.py            # Génération XML FCP7 (14354 lignes)
-├── dashboard.py                # Dashboard Streamlit (13630 lignes)
+├── main.py                     # Point d'entrée FastAPI - routes API
+├── config.py                   # Configuration centralisée (chemins, BDD)
+├── xml_generator.py            # Génération XML FCP7 bas niveau
+├── xml_project_generator.py    # Génération projets XML (orchestration)
+├── db/                         # Couche d'accès aux données
+│   ├── __init__.py             # MultiDBManager (B1, B2, B3)
+│   └── readers.py              # Lecteurs de données + ClipInfo
+├── templates/jsx/              # Templates ExtendScript (futur)
 ├── data/                       # Données runtime
 └── mnt_data/                   # Point de montage NAS
 ```
@@ -149,6 +153,45 @@ B4 ne modifie **aucune** donnée des autres briques. Il les lit seulement pour g
 
 ---
 
+## CONFIGURATION DES CHEMINS
+
+### Source de vérité des chemins
+
+```
+B2 prep_files.db (absolute_path) ─► Chemin Docker /app/mnt_data/...
+                                           │
+                                           ▼ convert_docker_to_macos_path()
+                                   Chemin macOS /Volumes/O-GMIT_Data/...
+                                           │
+                                           ▼ xml_generator
+                                   file://localhost/Volumes/O-GMIT_Data/...
+```
+
+**IMPORTANT** : B2 est la source primaire pour les chemins de fichiers car :
+- `prep_files.db.absolute_path` contient le chemin COMPLET
+- B1 `files_index.db.file_path` ne contient que le chemin RELATIF
+
+### Configuration settings.yaml
+
+```yaml
+paths:
+  # Chemin de montage dans Docker (lecture B2)
+  data_mount: "/app/mnt_data"
+
+  # Chemin SMB sur macOS (sortie XML)
+  # L'utilisateur final peut modifier selon son montage SMB
+  macos_smb_mount: "/Volumes/O-GMIT_Data"
+```
+
+### Variables d'environnement
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `DATA_MOUNT` | Point de montage Docker | `/app/mnt_data` |
+| `MACOS_SMB_MOUNT` | Point de montage SMB macOS | `/Volumes/O-GMIT_Data` |
+
+---
+
 ## CONTRAINTES TECHNIQUES
 
 ### API ExtendScript (Premiere Pro)
@@ -191,20 +234,23 @@ open http://192.168.1.200:8504
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-28 | **v0.2.0** | **DEEP ANALYSIS** - Port corrige (9003→9004), path traversal protection, CORS securise, error handling XML |
+| 2025-12-29 | **v0.3.0** | **XML Generation** - B2 comme source primaire des chemins, config centralisée, chemins SMB configurables, endpoint `/api/xml/generate-from-days` |
+| 2025-12-28 | v0.2.0 | DEEP ANALYSIS - Port corrige (9003→9004), path traversal protection, CORS securise, error handling XML |
 | 2025-12-06 | v0.1.0 | Structure initiale, XML generator |
 
 ---
 
 ## TODO DÉVELOPPEMENT
 
-- [ ] Parsing files_index.db
-- [ ] Génération XML FCP7 complète
+- [x] Parsing files_index.db (via MultiDBManager)
+- [x] Génération XML FCP7 complète
+- [x] Chemins configurables (settings.yaml)
+- [x] Lecture B2 prep_files.db (chemins absolus)
 - [ ] Sync multicam par timecode
 - [ ] Import LUTs par caméra
-- [ ] Interface dashboard
-- [ ] Export Premiere Pro
-- [ ] Export DaVinci Resolve
+- [ ] Interface dashboard (actuellement placeholder)
+- [ ] Export Premiere Pro (.prproj natif)
+- [ ] Export DaVinci Resolve (.drp)
 
 ---
 

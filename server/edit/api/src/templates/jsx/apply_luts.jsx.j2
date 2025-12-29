@@ -1,0 +1,213 @@
+/**
+ * O-GMIT Brique 4 - Apply LUTs Script
+ * ====================================
+ * Script ExtendScript pour Adobe Premiere Pro
+ * Applique des presets Lumetri aux clips selon leur profil colorimetrique.
+ *
+ * Projet: {{ project_name }}
+ * Genere le: {{ generation_date }}
+ *
+ * IMPORTANT: Ce script necessite que les presets Lumetri soient
+ * pre-configures dans Premiere Pro. Il ne peut pas injecter de LUTs
+ * directement via XML (limitation Adobe).
+ *
+ * Usage:
+ * 1. Creer les presets Lumetri pour chaque profil (S-Log3, D-Log, etc.)
+ * 2. Importer le XML du projet dans Premiere
+ * 3. File > Scripts > Run Script... > ce fichier
+ */
+
+(function() {
+    "use strict";
+
+    // Configuration
+    var CONFIG = {
+        projectName: "{{ project_name }}",
+        generatedAt: "{{ generation_date }}"
+    };
+
+    // Mapping bin -> preset Lumetri suggere
+    var colorProfiles = {
+{% for profile in color_profiles %}
+        "{{ profile.bin_name }}": {
+            presetName: "{{ profile.preset_name }}",
+            colorSpace: "{{ profile.color_space }}",
+            lutFile: "{{ profile.lut_file | default('') }}"
+        }{{ "," if not loop.last else "" }}
+{% endfor %}
+    };
+
+    /**
+     * Trouve un bin par son nom (recherche recursive)
+     */
+    function findBin(parent, binName) {
+        if (!parent || !parent.children) return null;
+
+        for (var i = 0; i < parent.children.numItems; i++) {
+            var item = parent.children[i];
+            if (item.type === ProjectItemType.BIN) {
+                if (item.name === binName) {
+                    return item;
+                }
+                // Recherche recursive
+                var found = findBin(item, binName);
+                if (found) return found;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Liste tous les clips dans un bin
+     */
+    function getClipsInBin(bin) {
+        var clips = [];
+        if (!bin || !bin.children) return clips;
+
+        for (var i = 0; i < bin.children.numItems; i++) {
+            var item = bin.children[i];
+            if (item.type === ProjectItemType.CLIP) {
+                clips.push(item);
+            } else if (item.type === ProjectItemType.BIN) {
+                // Recursion dans les sous-bins
+                clips = clips.concat(getClipsInBin(item));
+            }
+        }
+        return clips;
+    }
+
+    /**
+     * Selectionne des clips dans le projet
+     */
+    function selectClips(clips) {
+        // Deselectionner tout d'abord
+        app.project.rootItem.select(false);
+
+        // Selectionner les clips
+        for (var i = 0; i < clips.length; i++) {
+            clips[i].select(true, true);  // (doSelect, doSelectChain)
+        }
+    }
+
+    /**
+     * Traite un profil colorimetrique
+     */
+    function processColorProfile(binName, profileInfo, stats) {
+        $.writeln("\nProcessing bin: " + binName);
+        $.writeln("  Color space: " + profileInfo.colorSpace);
+        $.writeln("  Suggested preset: " + profileInfo.presetName);
+
+        // Trouver le bin
+        var bin = findBin(app.project.rootItem, binName);
+        if (!bin) {
+            $.writeln("  [WARN] Bin not found: " + binName);
+            stats.binsNotFound++;
+            return;
+        }
+
+        // Lister les clips
+        var clips = getClipsInBin(bin);
+        $.writeln("  Found " + clips.length + " clips");
+        stats.clipsFound += clips.length;
+
+        if (clips.length === 0) {
+            return;
+        }
+
+        // Note: L'API ExtendScript ne permet pas d'appliquer directement
+        // un preset Lumetri programmatiquement. On peut:
+        // 1. Selectionner les clips pour faciliter l'application manuelle
+        // 2. Indiquer le preset a utiliser
+
+        // Selectionner les clips de ce bin
+        selectClips(clips);
+        stats.binsProcessed++;
+
+        $.writeln("  [INFO] Selected " + clips.length + " clips");
+        $.writeln("  [ACTION] Apply Lumetri preset '" + profileInfo.presetName + "' manually");
+    }
+
+    /**
+     * Affiche les instructions pour l'application des LUTs
+     */
+    function showInstructions(stats) {
+        var instructions = "=== INSTRUCTIONS APPLICATION LUTs ===\n\n";
+        instructions += "Les clips sont organises par profil colorimetrique.\n";
+        instructions += "Pour chaque bin, appliquez le preset Lumetri correspondant:\n\n";
+
+        for (var binName in colorProfiles) {
+            if (colorProfiles.hasOwnProperty(binName)) {
+                var profile = colorProfiles[binName];
+                instructions += "  " + binName + "\n";
+                instructions += "    -> Preset: " + profile.presetName + "\n";
+                if (profile.lutFile) {
+                    instructions += "    -> LUT: " + profile.lutFile + "\n";
+                }
+                instructions += "\n";
+            }
+        }
+
+        instructions += "Methode:\n";
+        instructions += "1. Ouvrir le bin dans le panneau Projet\n";
+        instructions += "2. Selectionner tous les clips (Ctrl+A)\n";
+        instructions += "3. Appliquer le preset Lumetri correspondant\n";
+        instructions += "   (Effects > Lumetri Color > [Preset])\n";
+
+        $.writeln(instructions);
+        return instructions;
+    }
+
+    /**
+     * Point d'entree principal
+     */
+    function main() {
+        $.writeln("=".repeat(60));
+        $.writeln("O-GMIT Apply LUTs Script");
+        $.writeln("Project: " + CONFIG.projectName);
+        $.writeln("Generated: " + CONFIG.generatedAt);
+        $.writeln("=".repeat(60));
+
+        // Verifier qu'un projet est ouvert
+        if (!app.project) {
+            alert("Aucun projet ouvert dans Premiere Pro.");
+            return;
+        }
+
+        var stats = {
+            binsProcessed: 0,
+            binsNotFound: 0,
+            clipsFound: 0
+        };
+
+        // Traiter chaque profil colorimetrique
+        for (var binName in colorProfiles) {
+            if (colorProfiles.hasOwnProperty(binName)) {
+                processColorProfile(binName, colorProfiles[binName], stats);
+            }
+        }
+
+        // Resume
+        $.writeln("\n" + "=".repeat(60));
+        $.writeln("RESUME:");
+        $.writeln("  Bins traites: " + stats.binsProcessed);
+        $.writeln("  Bins non trouves: " + stats.binsNotFound);
+        $.writeln("  Clips identifies: " + stats.clipsFound);
+        $.writeln("=".repeat(60));
+
+        // Afficher instructions
+        var instructions = showInstructions(stats);
+
+        // Message utilisateur
+        var message = "Configuration colorimetrique preparee!\n\n";
+        message += "Bins avec profils couleur: " + stats.binsProcessed + "\n";
+        message += "Clips a traiter: " + stats.clipsFound + "\n\n";
+        message += "Consultez la console (Window > Console)\n";
+        message += "pour les instructions d'application des LUTs.";
+
+        alert(message);
+    }
+
+    // Execution
+    main();
+
+})();

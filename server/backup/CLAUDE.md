@@ -547,6 +547,24 @@ Voir: `docs/audits/2025-12-20_Audit-Complet-B1-v1.9.0.md`
 
 ---
 
+## TODO DÉVELOPPEMENT
+
+### À faire
+- [ ] Support NVMe direct (bypass USB) - Actuellement uniquement volumes montés /Volumes/
+- [ ] Interface de configuration graphique - API config existe, zéro UI Settings/Préférences
+
+### Partiellement fait
+- [~] Reprise réseau auto (40%) - Agent: retry rsync 3x + backoff + RESUME. PWA: fetchWithRetry(). Manque: reprise cross-session
+- [~] Métriques historiques (40%) - Cache + WAL pour progression. Manque: graphiques, moyennes, time-series
+
+### Quick wins prioritaires
+| Item | Effort | Fichier |
+|------|--------|---------|
+| Settings Panel UI | ~8h | dash/src/components/SettingsPanel.tsx (nouveau) |
+| Graphiques performance | ~6h | Ajouter Chart.js + endpoint /api/stats/history |
+
+---
+
 ## CONTACT
 
 Pour les questions spécifiques à B1 Backup, voir d'abord :

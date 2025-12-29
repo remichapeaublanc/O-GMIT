@@ -1,0 +1,167 @@
+/**
+ * O-GMIT Brique 4 - Attach Proxies Script
+ * =======================================
+ * Script ExtendScript pour Adobe Premiere Pro
+ * Attache automatiquement les proxies aux clips originaux.
+ *
+ * Projet: {{ project_name }}
+ * Genere le: {{ generation_date }}
+ * Clips: {{ proxy_count }}
+ *
+ * Usage:
+ * 1. Importer le XML du projet dans Premiere
+ * 2. File > Scripts > Run Script... > ce fichier
+ */
+
+(function() {
+    "use strict";
+
+    // Configuration
+    var CONFIG = {
+        projectName: "{{ project_name }}",
+        generatedAt: "{{ generation_date }}",
+        totalMappings: {{ proxy_count }}
+    };
+
+    // Mapping original -> proxy
+    var proxyMapping = {
+{% for mapping in proxy_mappings %}
+        "{{ mapping.original_path }}": "{{ mapping.proxy_path }}"{{ "," if not loop.last else "" }}
+{% endfor %}
+    };
+
+    /**
+     * Normalise un chemin pour comparaison cross-platform
+     */
+    function normalizePath(path) {
+        if (!path) return "";
+        // Remplacer backslashes par slashes
+        path = path.replace(/\\/g, "/");
+        // Retirer file://localhost ou file:///
+        path = path.replace(/^file:\/\/localhost\/?/, "/");
+        path = path.replace(/^file:\/\/\//, "/");
+        // Decoder URL encoding
+        try {
+            path = decodeURIComponent(path);
+        } catch(e) {}
+        return path.toLowerCase();
+    }
+
+    /**
+     * Attache un proxy a un ProjectItem
+     */
+    function attachProxy(item, proxyPath) {
+        try {
+            // Verifier que le fichier proxy existe
+            var proxyFile = new File(proxyPath);
+            if (!proxyFile.exists) {
+                $.writeln("[WARN] Proxy file not found: " + proxyPath);
+                return false;
+            }
+
+            // Attacher le proxy (0 = MediaPath type)
+            var result = item.attachProxy(proxyPath, 0);
+            if (result) {
+                $.writeln("[OK] Attached proxy: " + item.name);
+                return true;
+            } else {
+                $.writeln("[ERROR] Failed to attach proxy for: " + item.name);
+                return false;
+            }
+        } catch(e) {
+            $.writeln("[ERROR] Exception attaching proxy: " + e.toString());
+            return false;
+        }
+    }
+
+    /**
+     * Parcourt recursivement les items du projet
+     */
+    function processItem(item, stats) {
+        if (!item) return;
+
+        // Si c'est un clip
+        if (item.type === ProjectItemType.CLIP) {
+            var mediaPath = "";
+            try {
+                mediaPath = item.getMediaPath();
+            } catch(e) {
+                // Certains clips n'ont pas de media path
+            }
+
+            if (mediaPath) {
+                var normalizedPath = normalizePath(mediaPath);
+
+                // Chercher dans le mapping
+                for (var originalPath in proxyMapping) {
+                    if (proxyMapping.hasOwnProperty(originalPath)) {
+                        if (normalizePath(originalPath) === normalizedPath) {
+                            stats.found++;
+                            var proxyPath = proxyMapping[originalPath];
+                            if (attachProxy(item, proxyPath)) {
+                                stats.attached++;
+                            } else {
+                                stats.failed++;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Traiter les enfants (bins)
+        if (item.children) {
+            for (var i = 0; i < item.children.numItems; i++) {
+                processItem(item.children[i], stats);
+            }
+        }
+    }
+
+    /**
+     * Point d'entree principal
+     */
+    function main() {
+        $.writeln("=".repeat(60));
+        $.writeln("O-GMIT Attach Proxies Script");
+        $.writeln("Project: " + CONFIG.projectName);
+        $.writeln("Generated: " + CONFIG.generatedAt);
+        $.writeln("=".repeat(60));
+
+        // Verifier qu'un projet est ouvert
+        if (!app.project) {
+            alert("Aucun projet ouvert dans Premiere Pro.");
+            return;
+        }
+
+        var stats = {
+            found: 0,
+            attached: 0,
+            failed: 0
+        };
+
+        // Traiter tous les items du projet
+        $.writeln("\nProcessing project items...");
+        processItem(app.project.rootItem, stats);
+
+        // Resume
+        $.writeln("\n" + "=".repeat(60));
+        $.writeln("RESUME:");
+        $.writeln("  Clips trouves dans mapping: " + stats.found);
+        $.writeln("  Proxies attaches: " + stats.attached);
+        $.writeln("  Echecs: " + stats.failed);
+        $.writeln("=".repeat(60));
+
+        // Message utilisateur
+        var message = "Attachement proxies termine!\n\n";
+        message += "Proxies attaches: " + stats.attached + " / " + stats.found;
+        if (stats.failed > 0) {
+            message += "\nEchecs: " + stats.failed + " (voir console pour details)";
+        }
+        alert(message);
+    }
+
+    // Execution
+    main();
+
+})();

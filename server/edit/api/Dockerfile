@@ -1,6 +1,12 @@
 # O-GMIT Brique 4 - Edit API
-# Backend FastAPI pour génération XML FCP7/Premiere
-# v12.2.0 - Architecture séparée (API seule, Dashboard dans container dédié)
+# Backend FastAPI pour génération XML FCP7/Premiere + JSX ExtendScript
+# v1.0.0 - Infrastructure Phase 0
+#
+# Volumes attendus (docker-compose):
+#   - /app/mnt_data: Données NAS (rushes, proxies, XML exports)
+#   - /app/shared_data: BDD partagées B1/B2/B3 (lecture seule)
+#   - /app/config: Configuration YAML partagée
+#   - /app/data: Données locales B4
 
 FROM python:3.11-slim
 
@@ -18,6 +24,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Code source
 COPY src/ .
+
+# Créer les répertoires pour les templates JSX
+RUN mkdir -p /app/templates/jsx
 
 # Port API uniquement
 EXPOSE 9004

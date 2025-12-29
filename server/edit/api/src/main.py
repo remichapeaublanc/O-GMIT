@@ -1,45 +1,78 @@
 """
 O-GMIT Brique 4 - Editor Assistant API
 =======================================
-Génération XML FCP7 pour Adobe Premiere Pro.
+Génération XML FCP7 et JSX ExtendScript pour Adobe Premiere Pro.
 
 Port: 9004
-Version: 0.1.0
+Version: 1.0.0
+
+Architecture:
+- Lit les données de B1 (fichiers), B2 (proxies), B3 (notes)
+- Génère XML FCP7 pour import Premiere
+- Génère JSX pour opérations post-import
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from typing import Optional, List, Dict
 from datetime import datetime
 import os
-import tempfile
+import logging
 
+from config import get_edit_config, get_cors_origins
+from auth import verify_token, verify_token_optional, require_admin, require_permission, reload_tokens
+from db import get_db
 from xml_generator import FCP7XMLGenerator, generate_project_from_folder, get_media_info
+from xml_project_generator import (
+    generate_project_from_task,
+    generate_project_from_days,
+    get_available_days,
+    get_available_cameras,
+    ProjectGenerationOptions,
+)
+from jsx_generator import (
+    JSXGenerator,
+    ProxyMapping,
+    LtcClipInfo,
+    ColorProfile,
+    JSXGenerationOptions,
+    get_proxy_mappings_for_task,
+    get_color_profiles_from_b2,
+    generate_jsx_for_task,
+)
+from markers_converter import (
+    MarkerInfo,
+    MarkerConversionOptions,
+    notes_to_markers,
+    get_markers_for_day,
+    get_markers_for_camera,
+    get_markers_summary,
+)
 from media_index import MediaIndex
 
+# Configuration du logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# Charger la configuration
+config = get_edit_config()
 
 app = FastAPI(
     title="O-GMIT Brique 4 - Editor Assistant",
-    description="Génération XML FCP7 pour Adobe Premiere Pro",
-    version="0.1.0"
+    description="Génération XML FCP7 et JSX ExtendScript pour Adobe Premiere Pro",
+    version="1.0.0"
 )
 
-# CORS - Origines autorisées (dashboard B4, API locale)
-CORS_ORIGINS = [
-    "http://localhost:8504",       # Dashboard B4 local
-    "http://127.0.0.1:8504",       # Dashboard B4 local
-    "http://192.168.1.200:8504",   # Dashboard B4 NAS
-    "http://ogmit-edit-dash",      # Dashboard B4 Docker interne
-    "http://ogmit-edit-dash:80",   # Dashboard B4 Docker interne
-    "http://localhost:9004",       # API elle-même (dev)
-    "http://192.168.1.200:9004",   # API NAS
-]
+# CORS - Origines autorisées (chargées depuis network.yaml)
+CORS_ORIGINS = get_cors_origins()
 
 # En dev, ajouter wildcard si variable d'environnement
 if os.environ.get("CORS_ALLOW_ALL", "").lower() == "true":
     CORS_ORIGINS = ["*"]
+else:
+    logger.info(f"[B4 API] CORS origins: {CORS_ORIGINS}")
 
 app.add_middleware(
     CORSMiddleware,
@@ -49,14 +82,17 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-API-Token", "Authorization"],
 )
 
-# Configuration
-NAS_ROOT = os.getenv("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
-DATA_DIR = os.getenv("DATA_DIR", "/app/data")
-XML_OUTPUT_DIR = os.path.join(NAS_ROOT, "XML_Exports")
+# Configuration (depuis config.py)
+NAS_ROOT = config.data_mount
+DATA_DIR = config.data_dir
+XML_OUTPUT_DIR = config.xml_output_dir
 DB_PATH = os.path.join(DATA_DIR, "media_index_brique4.db")
 
-# Index des médias
+# Index des médias (legacy - sera remplacé par db.readers)
 media_index: Optional[MediaIndex] = None
+
+# Database manager pour accès B1/B2/B3
+db_manager = None
 
 
 # ============================================================
@@ -101,17 +137,45 @@ class QuickExportRequest(BaseModel):
     project_name: str
 
 
+class GenerateFromTaskRequest(BaseModel):
+    """Génération XML à partir d'une tâche B1."""
+    task_id: int
+    project_name: str
+    bin_structure: str = "by_day"  # flat, by_day, by_camera, by_day_camera
+    include_notes: bool = True
+    mark_good_clips: bool = True
+    good_clip_color: str = "Iris"
+
+
+class GenerateFromDaysRequest(BaseModel):
+    """Génération XML pour plusieurs jours de tournage."""
+    days: List[str]  # ex: ["J01", "J02"]
+    project_name: str
+    bin_structure: str = "by_day"
+    include_notes: bool = True
+    mark_good_clips: bool = True
+
+
 # ============================================================
 # Startup
 # ============================================================
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialise l'index des médias."""
-    global media_index
+    """Initialise l'index des médias et les connexions BDD."""
+    global media_index, db_manager
+
+    # Créer les répertoires nécessaires
     os.makedirs(XML_OUTPUT_DIR, exist_ok=True)
     os.makedirs(DATA_DIR, exist_ok=True)
+
+    # Index des médias local (legacy)
     media_index = MediaIndex(DB_PATH)
+
+    # Connexions aux BDD B1/B2/B3 (lecture seule)
+    db_manager = get_db()
+    db_status = db_manager.check_databases()
+    logger.info(f"Database connections: {db_status}")
 
 
 # ============================================================
@@ -119,14 +183,49 @@ async def startup_event():
 # ============================================================
 
 @app.get("/health")
+@app.get("/api/health")
 async def health_check():
-    """Healthcheck de la Brique 4"""
+    """Healthcheck de la Brique 4 avec état des connexions BDD."""
     stats = media_index.get_statistics() if media_index else {}
+    db_status = db_manager.check_databases() if db_manager else {}
+
+    # Vérifier si au moins une BDD externe est accessible
+    external_dbs_ok = any(
+        db_status.get(key, {}).get("accessible", False)
+        for key in ["b1_files_index", "b2_prep_files", "b3_notes"]
+    )
+
     return {
         "status": "healthy",
-        "service": "editor-assistant",
-        "version": "0.1.0",
+        "brique": "B4 Edit",
+        "version": "1.0.0",
+        "timestamp": datetime.now().isoformat(),
         "indexed_clips": stats.get("total_clips", 0),
+        "databases": {
+            "local_media_index": True,
+            "b1_files": db_status.get("b1_files_index", {}).get("accessible", False),
+            "b2_proxies": db_status.get("b2_prep_files", {}).get("accessible", False),
+            "b3_notes": db_status.get("b3_notes", {}).get("accessible", False),
+        },
+        "external_dbs_available": external_dbs_ok,
+    }
+
+
+# ============================================================
+# Authentification
+# ============================================================
+
+@app.get("/api/auth/validate")
+async def validate_token_endpoint(token_info: Dict = Depends(verify_token)):
+    """
+    Valide un token et retourne les informations utilisateur.
+    Utilisé par le dashboard pour l'authentification SSO.
+    """
+    return {
+        "valid": True,
+        "name": token_info.get("name", "Utilisateur"),
+        "role": token_info.get("role", "team"),
+        "permissions": token_info.get("permissions", {}),
     }
 
 
@@ -135,24 +234,38 @@ async def get_info():
     """Informations sur la Brique 4"""
     return {
         "name": "Editor Assistant",
-        "version": "0.1.0",
-        "description": "Génération XML FCP7 pour Adobe Premiere Pro",
+        "version": "1.0.0",
+        "description": "Génération XML FCP7 et JSX ExtendScript pour Adobe Premiere Pro",
         "paths": {
             "nas_root": NAS_ROOT,
             "xml_output": XML_OUTPUT_DIR,
+            "jsx_templates": config.jsx_templates_dir,
             "database": DB_PATH,
         },
+        "external_databases": {
+            "b1_files": config.b1_files_db,
+            "b2_prep": config.b2_prep_db,
+            "b3_notes": config.b3_notes_db,
+        },
         "supported_formats": [".mov", ".mp4", ".mxf", ".r3d", ".braw", ".avi"],
-        "output_format": "xmeml v5 (FCP7 XML)",
+        "output_formats": {
+            "xml": "xmeml v5 (FCP7 XML)",
+            "jsx": "ExtendScript pour Adobe Premiere Pro",
+        },
     }
 
 
 # --- Index des médias ---
 
 @app.post("/api/index/folder")
-async def index_folder(request: IndexFolderRequest):
+async def index_folder(
+    request: IndexFolderRequest,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_index_folders"))
+):
     """
     Indexe tous les médias d'un dossier.
+    Requiert authentification et permission can_index_folders.
     """
     if not os.path.exists(request.folder_path):
         raise HTTPException(status_code=404, detail=f"Dossier non trouvé: {request.folder_path}")
@@ -167,10 +280,26 @@ async def index_folder(request: IndexFolderRequest):
 
 
 @app.get("/api/index/file")
-async def index_single_file(file_path: str):
+async def index_single_file(file_path: str, token_info: Dict = Depends(verify_token)):
     """
     Indexe un fichier unique.
+    Requiert authentification et permission can_index_folders.
     """
+    # SEC: Vérifier la permission
+    if not token_info.get("permissions", {}).get("can_index_folders", False):
+        raise HTTPException(status_code=403, detail="Permission can_index_folders requise")
+
+    # SEC: Valider que le chemin est dans un répertoire autorisé
+    # Le chemin autorisé est défini dans settings.yaml (paths.data_mount)
+    allowed_roots = [config.data_mount]
+    resolved_path = os.path.realpath(file_path)
+    is_allowed = any(
+        resolved_path.startswith(os.path.realpath(root) + os.sep)
+        for root in allowed_roots if root
+    )
+    if not is_allowed:
+        raise HTTPException(status_code=403, detail="Chemin non autorisé")
+
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail=f"Fichier non trouvé: {file_path}")
 
@@ -184,7 +313,7 @@ async def index_single_file(file_path: str):
 
 
 @app.post("/api/index/search")
-async def search_clips(request: SearchRequest):
+async def search_clips(request: SearchRequest, token_info: Dict = Depends(verify_token)):
     """
     Recherche des clips dans l'index.
     """
@@ -201,7 +330,7 @@ async def search_clips(request: SearchRequest):
 
 
 @app.get("/api/index/clips")
-async def get_all_clips(limit: int = 500):
+async def get_all_clips(limit: int = 500, token_info: Dict = Depends(verify_token)):
     """
     Retourne tous les clips indexés.
     """
@@ -210,7 +339,7 @@ async def get_all_clips(limit: int = 500):
 
 
 @app.get("/api/index/clips/{clip_id}")
-async def get_clip(clip_id: int):
+async def get_clip(clip_id: int, token_info: Dict = Depends(verify_token)):
     """
     Retourne un clip par son ID.
     """
@@ -221,7 +350,7 @@ async def get_clip(clip_id: int):
 
 
 @app.put("/api/index/clips/{clip_id}")
-async def update_clip(clip_id: int, request: UpdateMetadataRequest):
+async def update_clip(clip_id: int, request: UpdateMetadataRequest, token_info: Dict = Depends(verify_token)):
     """
     Met à jour les métadonnées d'un clip.
     """
@@ -239,7 +368,7 @@ async def update_clip(clip_id: int, request: UpdateMetadataRequest):
 
 
 @app.get("/api/index/statistics")
-async def get_statistics():
+async def get_statistics(token_info: Dict = Depends(verify_token)):
     """
     Retourne les statistiques de l'index.
     """
@@ -249,9 +378,14 @@ async def get_statistics():
 # --- Génération XML ---
 
 @app.post("/api/xml/generate")
-async def generate_xml(request: GenerateXMLRequest):
+async def generate_xml(
+    request: GenerateXMLRequest,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_generate_xml"))
+):
     """
     Génère un fichier XML FCP7 à partir des clips indexés.
+    Requiert permission can_generate_xml.
     """
     # Récupérer les clips
     if request.clip_ids:
@@ -327,9 +461,14 @@ async def generate_xml(request: GenerateXMLRequest):
 
 
 @app.post("/api/xml/quick-export")
-async def quick_export(request: QuickExportRequest):
+async def quick_export(
+    request: QuickExportRequest,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_generate_xml"))
+):
     """
     Export rapide : indexe un dossier et génère le XML en une opération.
+    Requiert permission can_generate_xml.
     """
     if not os.path.exists(request.folder_path):
         raise HTTPException(status_code=404, detail=f"Dossier non trouvé: {request.folder_path}")
@@ -353,10 +492,27 @@ async def quick_export(request: QuickExportRequest):
 
 
 @app.get("/api/xml/download/{filename}")
-async def download_xml(filename: str):
+async def download_xml(
+    filename: str,
+    token: Optional[str] = None,
+    token_info: Dict = Depends(verify_token_optional)
+):
     """
     Télécharge un fichier XML généré.
+    Accepte le token via header X-API-Token ou query param ?token=
     """
+    # Vérifier authentification (header ou query param)
+    if not token_info:
+        # Essayer avec le query param
+        from auth import get_token_info, get_role_permissions
+        if token:
+            info = get_token_info(token)
+            if info:
+                role = info.get('role', 'guest')
+                token_info = {"name": info.get('name'), "role": role, "permissions": get_role_permissions(role)}
+
+    if not token_info:
+        raise HTTPException(status_code=401, detail="Token API requis")
     # SEC: Sanitize filename to prevent path traversal
     safe_filename = os.path.basename(filename)
     file_path = os.path.join(XML_OUTPUT_DIR, safe_filename)
@@ -378,7 +534,7 @@ async def download_xml(filename: str):
 
 
 @app.get("/api/xml/preview")
-async def preview_xml(project_name: str, clip_ids: str = ""):
+async def preview_xml(project_name: str, clip_ids: str = "", token_info: Dict = Depends(verify_token)):
     """
     Prévisualise le XML qui serait généré (retourne le contenu sans fichier).
     """
@@ -406,7 +562,7 @@ async def preview_xml(project_name: str, clip_ids: str = ""):
 
 
 @app.get("/api/xml/history")
-async def get_export_history(limit: int = 20):
+async def get_export_history(limit: int = 20, token_info: Dict = Depends(verify_token)):
     """
     Retourne l'historique des exports XML.
     """
@@ -442,7 +598,7 @@ def _add_clip_to_xml(gen: FCP7XMLGenerator, parent, clip: Dict):
 
 
 @app.get("/api/media/info")
-async def get_media_info_endpoint(file_path: str):
+async def get_media_info_endpoint(file_path: str, token_info: Dict = Depends(verify_token)):
     """
     Extrait les métadonnées d'un fichier média via FFprobe.
     """
@@ -464,6 +620,631 @@ async def get_media_info_endpoint(file_path: str):
         }
     else:
         raise HTTPException(status_code=400, detail="Impossible d'extraire les métadonnées")
+
+
+# ============================================================
+# Endpoints B1/B2/B3 (lecture seule)
+# ============================================================
+
+@app.get("/api/databases/status")
+async def get_databases_status(token_info: Dict = Depends(verify_token)):
+    """Retourne le statut détaillé des connexions aux BDD externes."""
+    if not db_manager:
+        raise HTTPException(status_code=503, detail="Database manager not initialized")
+
+    return db_manager.check_databases()
+
+
+@app.get("/api/b1/files")
+async def get_b1_files(
+    task_id: Optional[int] = None,
+    limit: int = 100,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_access_b1_data"))
+):
+    """
+    Récupère les fichiers de B1 Backup.
+    Requiert permission can_access_b1_data.
+
+    Args:
+        task_id: Filtrer par ID de tâche (optionnel)
+        limit: Nombre max de résultats
+    """
+    if not db_manager:
+        raise HTTPException(status_code=503, detail="Database manager not initialized")
+
+    files = db_manager.get_b1_files(task_id)
+    return {"files": files[:limit], "count": len(files)}
+
+
+@app.get("/api/b2/proxies")
+async def get_b2_proxies(
+    task_id: Optional[int] = None,
+    limit: int = 100,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_access_b2_data"))
+):
+    """
+    Récupère les proxies de B2 Prep.
+    Requiert permission can_access_b2_data.
+
+    Args:
+        task_id: Filtrer par ID de tâche (optionnel)
+        limit: Nombre max de résultats
+    """
+    if not db_manager:
+        raise HTTPException(status_code=503, detail="Database manager not initialized")
+
+    proxies = db_manager.get_b2_proxies(task_id)
+    return {"proxies": proxies[:limit], "count": len(proxies)}
+
+
+@app.get("/api/b3/notes")
+async def get_b3_notes(
+    day: Optional[str] = None,
+    camera: Optional[str] = None,
+    limit: int = 100,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_access_b3_data"))
+):
+    """
+    Récupère les notes de B3 Notes.
+    Requiert permission can_access_b3_data.
+
+    Args:
+        day: Filtrer par jour (ex: "J01")
+        camera: Filtrer par caméra (ex: "A")
+        limit: Nombre max de résultats
+    """
+    if not db_manager:
+        raise HTTPException(status_code=503, detail="Database manager not initialized")
+
+    notes = db_manager.get_b3_notes(day=day, camera=camera)
+    return {"notes": notes[:limit], "count": len(notes)}
+
+
+# ============================================================
+# Endpoints XML Generation (Phase 1)
+# ============================================================
+
+@app.post("/api/xml/generate-from-task")
+async def generate_xml_from_task(
+    request: GenerateFromTaskRequest,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_generate_xml"))
+):
+    """
+    Génère un projet XML FCP7 à partir d'une tâche B1.
+    Requiert permission can_generate_xml.
+
+    Récupère automatiquement:
+    - Fichiers depuis B1 Backup
+    - Proxies depuis B2 Prep
+    - Notes/métadonnées depuis B3 Notes
+
+    Structure le projet par jour, caméra, ou les deux.
+    """
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"{request.project_name}_{timestamp}.xml"
+    output_path = os.path.join(XML_OUTPUT_DIR, filename)
+
+    options = ProjectGenerationOptions(
+        bin_structure=request.bin_structure,
+        include_notes=request.include_notes,
+        mark_good_clips=request.mark_good_clips,
+        good_clip_color=request.good_clip_color,
+    )
+
+    report = generate_project_from_task(
+        task_id=request.task_id,
+        project_name=request.project_name,
+        output_path=output_path,
+        options=options
+    )
+
+    if report.errors and report.clips_added == 0:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "Generation failed", "errors": report.errors}
+        )
+
+    return {
+        "success": True,
+        "project_name": report.project_name,
+        "output_path": report.output_path,
+        "filename": filename,
+        "stats": {
+            "clips_total": report.clips_total,
+            "clips_added": report.clips_added,
+            "clips_failed": report.clips_failed,
+            "days_count": report.days_count,
+            "cameras_count": report.cameras_count,
+            "proxies_found": report.proxies_found,
+            "notes_attached": report.notes_attached,
+            "generation_time_ms": report.generation_time_ms,
+        },
+        "errors": report.errors,
+        "warnings": report.warnings,
+    }
+
+
+@app.post("/api/xml/generate-from-days")
+async def generate_xml_from_days(
+    request: GenerateFromDaysRequest,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_generate_xml"))
+):
+    """
+    Génère un projet XML FCP7 pour plusieurs jours de tournage.
+    Requiert permission can_generate_xml.
+
+    Utilise les notes B3 pour identifier les clips de chaque jour.
+    """
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"{request.project_name}_{timestamp}.xml"
+    output_path = os.path.join(XML_OUTPUT_DIR, filename)
+
+    options = ProjectGenerationOptions(
+        bin_structure=request.bin_structure,
+        include_notes=request.include_notes,
+        mark_good_clips=request.mark_good_clips,
+    )
+
+    logger.info(f"[XML] Generating project for days={request.days}, project={request.project_name}")
+
+    report = generate_project_from_days(
+        days=request.days,
+        project_name=request.project_name,
+        output_path=output_path,
+        options=options
+    )
+
+    if report.errors and report.clips_added == 0:
+        logger.warning(f"[XML] Generation failed for days={request.days}: {report.errors}")
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "Generation failed", "errors": report.errors}
+        )
+
+    logger.info(f"[XML] Generated {report.clips_added} clips for project {request.project_name}")
+
+    return {
+        "success": True,
+        "project_name": report.project_name,
+        "output_path": report.output_path,
+        "filename": filename,
+        "days_requested": request.days,
+        "stats": {
+            "clips_total": report.clips_total,
+            "clips_added": report.clips_added,
+            "days_count": report.days_count,
+            "cameras_count": report.cameras_count,
+            "notes_attached": report.notes_attached,
+            "generation_time_ms": report.generation_time_ms,
+        },
+        "errors": report.errors,
+    }
+
+
+@app.get("/api/xml/available-days")
+async def get_xml_available_days(token_info: Dict = Depends(verify_token)):
+    """
+    Retourne la liste des jours de tournage disponibles.
+
+    Utile pour construire un sélecteur dans le dashboard.
+    """
+    days = get_available_days()
+    return {"days": days, "count": len(days)}
+
+
+@app.get("/api/xml/available-cameras")
+async def get_xml_available_cameras(token_info: Dict = Depends(verify_token)):
+    """
+    Retourne la liste des caméras disponibles.
+
+    Utile pour filtrer par caméra dans le dashboard.
+    """
+    cameras = get_available_cameras()
+    return {"cameras": cameras, "count": len(cameras)}
+
+
+# ============================================================
+# Endpoints JSX Generation (Phase 2)
+# ============================================================
+
+class GenerateJSXRequest(BaseModel):
+    """Génération JSX à partir d'une tâche B1."""
+    task_id: int
+    project_name: str
+    include_proxies: bool = True
+    include_ltc_mute: bool = True
+    include_color_info: bool = True
+
+
+class GenerateJSXFromDaysRequest(BaseModel):
+    """Génération JSX pour plusieurs jours."""
+    days: List[str]
+    project_name: str
+    include_proxies: bool = True
+    include_ltc_mute: bool = True
+
+
+@app.post("/api/jsx/generate-from-task")
+async def generate_jsx_from_task_endpoint(
+    request: GenerateJSXRequest,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_generate_jsx"))
+):
+    """
+    Génère un script JSX post-import à partir d'une tâche B1.
+    Requiert permission can_generate_jsx.
+
+    Le script inclut:
+    - Attachement automatique des proxies
+    - Mute des pistes audio LTC
+    - Instructions pour application LUTs
+
+    Usage dans Premiere:
+    1. Importer le XML du projet
+    2. File > Scripts > Run Script... > le fichier .jsx généré
+    """
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"{request.project_name}_{timestamp}_PostImport.jsx"
+    output_path = os.path.join(XML_OUTPUT_DIR, filename)
+
+    options = JSXGenerationOptions(
+        include_proxies=request.include_proxies,
+        include_ltc_mute=request.include_ltc_mute,
+        include_color_info=request.include_color_info,
+    )
+
+    reports = generate_jsx_for_task(
+        task_id=request.task_id,
+        project_name=request.project_name,
+        output_dir=XML_OUTPUT_DIR,
+        options=options
+    )
+
+    master_report = reports.get("master")
+    if not master_report:
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to generate JSX script"
+        )
+
+    if master_report.errors:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "Generation failed", "errors": master_report.errors}
+        )
+
+    return {
+        "success": True,
+        "project_name": request.project_name,
+        "output_path": master_report.output_path,
+        "filename": os.path.basename(master_report.output_path),
+        "stats": {
+            "proxy_count": master_report.proxy_count,
+            "ltc_clips_count": master_report.ltc_clips_count,
+            "color_profiles_count": master_report.color_profiles_count,
+            "generation_time_ms": master_report.generation_time_ms,
+        },
+        "errors": master_report.errors,
+    }
+
+
+@app.post("/api/jsx/generate-master")
+async def generate_jsx_master(
+    project_name: str,
+    day: Optional[str] = None,
+    include_proxies: bool = True,
+    include_ltc_mute: bool = True,
+    include_color_info: bool = True,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_generate_jsx"))
+):
+    """
+    Génère un script JSX maître avec les données actuelles.
+    Requiert permission can_generate_jsx.
+
+    Version simplifiée pour tests sans task_id.
+    """
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"{project_name}_{timestamp}_PostImport.jsx"
+    output_path = os.path.join(XML_OUTPUT_DIR, filename)
+
+    gen = JSXGenerator()
+
+    # Récupérer les profils couleur par défaut
+    color_profiles = get_color_profiles_from_b2() if include_color_info else []
+
+    report = gen.generate_master_script(
+        project_name=project_name,
+        output_path=output_path,
+        day=day,
+        proxy_mappings=[],  # Pas de proxies sans task_id
+        ltc_clips=[],       # Pas de LTC sans task_id
+        color_profiles=color_profiles
+    )
+
+    if report.errors:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "Generation failed", "errors": report.errors}
+        )
+
+    return {
+        "success": True,
+        "project_name": project_name,
+        "output_path": output_path,
+        "filename": filename,
+        "stats": {
+            "proxy_count": report.proxy_count,
+            "ltc_clips_count": report.ltc_clips_count,
+            "color_profiles_count": report.color_profiles_count,
+            "generation_time_ms": report.generation_time_ms,
+        },
+    }
+
+
+@app.get("/api/jsx/color-profiles")
+async def get_color_profiles(token_info: Dict = Depends(verify_token)):
+    """
+    Retourne les profils colorimétriques disponibles.
+
+    Utile pour configurer les presets Lumetri correspondants.
+    """
+    profiles = get_color_profiles_from_b2()
+    return {
+        "profiles": [
+            {
+                "bin_name": p.bin_name,
+                "preset_name": p.preset_name,
+                "color_space": p.color_space,
+                "lut_file": p.lut_file
+            }
+            for p in profiles
+        ],
+        "count": len(profiles)
+    }
+
+
+@app.get("/api/jsx/download/{filename}")
+async def download_jsx(
+    filename: str,
+    token: Optional[str] = None,
+    token_info: Dict = Depends(verify_token_optional)
+):
+    """
+    Télécharge un fichier JSX généré.
+    Accepte le token via header X-API-Token ou query param ?token=
+    """
+    # Vérifier authentification (header ou query param)
+    if not token_info:
+        from auth import get_token_info, get_role_permissions
+        if token:
+            info = get_token_info(token)
+            if info:
+                role = info.get('role', 'guest')
+                token_info = {"name": info.get('name'), "role": role, "permissions": get_role_permissions(role)}
+
+    if not token_info:
+        raise HTTPException(status_code=401, detail="Token API requis")
+    # SEC: Sanitize filename to prevent path traversal
+    safe_filename = os.path.basename(filename)
+    if not safe_filename.endswith('.jsx'):
+        raise HTTPException(status_code=400, detail="Invalid file type")
+
+    file_path = os.path.join(XML_OUTPUT_DIR, safe_filename)
+
+    # SEC: Verify resolved path is within allowed directory
+    resolved_path = os.path.realpath(file_path)
+    allowed_dir = os.path.realpath(XML_OUTPUT_DIR)
+    if not resolved_path.startswith(allowed_dir + os.sep):
+        raise HTTPException(status_code=403, detail="Accès non autorisé")
+
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail=f"Fichier non trouvé: {safe_filename}")
+
+    return FileResponse(
+        file_path,
+        media_type="application/javascript",
+        filename=safe_filename,
+    )
+
+
+# ============================================================
+# Endpoints Markers (Phase 3)
+# ============================================================
+
+@app.get("/api/markers/summary")
+async def get_markers_summary_endpoint(
+    day: Optional[str] = None,
+    camera: Optional[str] = None,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_view_markers"))
+):
+    """
+    Retourne un résumé des marqueurs disponibles.
+    Requiert permission can_view_markers.
+
+    Statistiques par rating, opérateur, caméra.
+    """
+    summary = get_markers_summary(day=day, camera=camera)
+    return summary
+
+
+@app.get("/api/markers/by-day/{day}")
+async def get_markers_by_day(
+    day: str,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_view_markers"))
+):
+    """
+    Récupère les marqueurs pour un jour de tournage.
+    Requiert permission can_view_markers.
+
+    Les notes B3 sont converties au format marqueur O-GMIT:
+    [★★★][CADREUR][MULTI?] #NUMÉROS - Description
+    """
+    markers = get_markers_for_day(day)
+
+    return {
+        "day": day,
+        "markers": [
+            {
+                "name": m.name,
+                "comment": m.comment,
+                "rating": m.rating,
+                "operator": m.operator,
+                "camera": m.camera,
+                "competitors": m.competitors,
+                "in_frame": m.in_frame,
+            }
+            for m in markers
+        ],
+        "count": len(markers)
+    }
+
+
+@app.get("/api/markers/by-camera/{camera}")
+async def get_markers_by_camera(
+    camera: str,
+    day: Optional[str] = None,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_view_markers"))
+):
+    """
+    Récupère les marqueurs pour une caméra.
+    Requiert permission can_view_markers.
+
+    Optionnellement filtré par jour.
+    """
+    markers = get_markers_for_camera(camera, day=day)
+
+    return {
+        "camera": camera,
+        "day": day,
+        "markers": [
+            {
+                "name": m.name,
+                "comment": m.comment,
+                "rating": m.rating,
+                "operator": m.operator,
+                "in_frame": m.in_frame,
+            }
+            for m in markers
+        ],
+        "count": len(markers)
+    }
+
+
+@app.get("/api/markers/preview")
+async def preview_markers(
+    day: Optional[str] = None,
+    camera: Optional[str] = None,
+    limit: int = 10,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_permission("can_view_markers"))
+):
+    """
+    Prévisualise les marqueurs qui seraient générés.
+    Requiert permission can_view_markers.
+
+    Utile pour vérifier le format avant génération XML.
+    """
+    options = MarkerConversionOptions()
+
+    if day:
+        markers = get_markers_for_day(day, options)
+    elif camera:
+        markers = get_markers_for_camera(camera, options=options)
+    else:
+        # Récupérer quelques notes de test
+        notes = db_manager.get_b3_notes() if db_manager else []
+        markers = notes_to_markers(notes[:limit], options)
+
+    return {
+        "preview": [
+            {
+                "name": m.name,
+                "comment": m.comment[:100] + "..." if len(m.comment) > 100 else m.comment,
+                "rating": m.rating,
+            }
+            for m in markers[:limit]
+        ],
+        "total_available": len(markers),
+        "filters": {"day": day, "camera": camera}
+    }
+
+
+# ============================================================
+# Endpoints Files (Phase 4)
+# ============================================================
+
+@app.get("/api/files/list")
+async def list_generated_files(token_info: Dict = Depends(verify_token)):
+    """
+    Liste tous les fichiers générés (XML et JSX).
+
+    Retourne les fichiers du répertoire de sortie avec métadonnées.
+    """
+    files = []
+
+    if os.path.exists(XML_OUTPUT_DIR):
+        for filename in os.listdir(XML_OUTPUT_DIR):
+            file_path = os.path.join(XML_OUTPUT_DIR, filename)
+            if os.path.isfile(file_path):
+                # Déterminer le type
+                if filename.endswith('.xml'):
+                    file_type = 'xml'
+                elif filename.endswith('.jsx'):
+                    file_type = 'jsx'
+                else:
+                    continue  # Skip unknown file types
+
+                stat = os.stat(file_path)
+                files.append({
+                    "filename": filename,
+                    "type": file_type,
+                    "size_bytes": stat.st_size,
+                    "created_at": datetime.fromtimestamp(stat.st_ctime).isoformat(),
+                })
+
+    # Trier par date de création décroissante
+    files.sort(key=lambda x: x["created_at"], reverse=True)
+
+    return {"files": files, "count": len(files)}
+
+
+@app.delete("/api/files/{filename}")
+async def delete_generated_file(
+    filename: str,
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_admin())
+):
+    """
+    Supprime un fichier généré.
+    Requiert rôle admin.
+    """
+    # SEC: Sanitize filename to prevent path traversal
+    safe_filename = os.path.basename(filename)
+    file_path = os.path.join(XML_OUTPUT_DIR, safe_filename)
+
+    # SEC: Verify resolved path is within allowed directory
+    resolved_path = os.path.realpath(file_path)
+    allowed_dir = os.path.realpath(XML_OUTPUT_DIR)
+    if not resolved_path.startswith(allowed_dir + os.sep):
+        raise HTTPException(status_code=403, detail="Accès non autorisé")
+
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail=f"Fichier non trouvé: {safe_filename}")
+
+    try:
+        os.remove(file_path)
+        return {"success": True, "message": f"Fichier {safe_filename} supprimé"}
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Erreur suppression: {e}")
 
 
 if __name__ == "__main__":

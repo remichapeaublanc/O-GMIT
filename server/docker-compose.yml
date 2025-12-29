@@ -520,7 +520,12 @@ services:
     ports:
       - "${EDIT_API_PORT:-9004}:9004"
     volumes:
-      # Données partagées
+      # Configuration partagée (lecture seule)
+      - type: bind
+        source: ./shared/config
+        target: /app/config
+        read_only: true
+      # Données partagées (BDD B1/B2/B3)
       - type: bind
         source: ./shared/data
         target: /app/data
@@ -530,10 +535,13 @@ services:
       - ${NAS_DATA_VOLUME}:/app/mnt_data:rw
       # Code source (hot-reload en dev)
       - ./edit/api/src:/app
+      # Tokens d'authentification (partagé avec B1 - même source de vérité)
+      - ./backup/api/tokens.yaml:/app/tokens.yaml:ro
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - DATA_DIR=/app/data
       - NAS_ROOT_MOUNT_POINT=/app/mnt_data
+      - TOKENS_FILE=/app/tokens.yaml
       - TZ=Europe/Paris
       - PYTHONUNBUFFERED=1
     healthcheck:

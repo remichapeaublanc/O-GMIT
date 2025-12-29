@@ -198,11 +198,21 @@ open http://192.168.1.200:8000
 
 ## TODO DÉVELOPPEMENT
 
-- [ ] Interface dashboard moderne
-- [ ] Graphiques temps réel
-- [ ] Alertes email/Slack
-- [ ] Logs centralisés
-- [ ] Métriques historiques
+### À faire
+- [ ] Interface dashboard moderne (React/Vue) - Actuellement HTML/CSS/JS vanilla dans main.py
+- [ ] Graphiques temps réel - Aucune lib (Chart.js, D3.js) présente
+- [ ] Alertes email/Slack - Alertes en mémoire uniquement
+- [ ] Métriques historiques - Pas de stockage time-series
+
+### Partiellement fait
+- [~] Logs centralisés (30%) - Lecture Docker via socket, pas de persistence/agrégation
+- [~] Variables hardcodées (64%) - 7/11 externalisées dans network.yaml. Reste: CORS (main.py:49-55), timeout, version
+
+### Quick wins prioritaires
+| Item | Effort | Fichier |
+|------|--------|---------|
+| Externaliser CORS | ~1h | main.py → network.yaml |
+| Externaliser timeout | ~30min | main.py:40 |
 
 ---
 

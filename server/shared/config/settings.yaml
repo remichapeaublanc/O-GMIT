@@ -45,6 +45,9 @@ paths:
   nas_data_root: "/volume1/O-GMIT_Data"
   # Chemin de montage dans les containers Docker (utilisé dans le code)
   data_mount: "/app/mnt_data"
+  # Chemin de montage SMB sur macOS (pour les fichiers XML/Premiere)
+  # L'utilisateur peut changer ce chemin selon son point de montage SMB local
+  macos_smb_mount: "/Volumes/O-GMIT_Data"
   # Ancien préfixe (pour migration - NE PLUS UTILISER dans nouveau code)
   legacy_prefix: "/nas"
 

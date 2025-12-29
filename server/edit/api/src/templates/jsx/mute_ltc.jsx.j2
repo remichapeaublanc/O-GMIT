@@ -1,0 +1,166 @@
+/**
+ * O-GMIT Brique 4 - Mute LTC Audio Script
+ * ========================================
+ * Script ExtendScript pour Adobe Premiere Pro
+ * Mute les pistes audio contenant du signal LTC (timecode audio).
+ *
+ * Projet: {{ project_name }}
+ * Genere le: {{ generation_date }}
+ * Clips avec LTC: {{ ltc_clips_count }}
+ *
+ * Usage:
+ * 1. Importer le XML du projet dans Premiere
+ * 2. File > Scripts > Run Script... > ce fichier
+ */
+
+(function() {
+    "use strict";
+
+    // Configuration
+    var CONFIG = {
+        projectName: "{{ project_name }}",
+        generatedAt: "{{ generation_date }}",
+        defaultLtcChannel: {{ default_ltc_channel | default(1) }}
+    };
+
+    // Clips avec LTC et leur canal audio
+    var ltcClips = {
+{% for clip in ltc_clips %}
+        "{{ clip.name }}": { ltcChannel: {{ clip.ltc_channel }} }{{ "," if not loop.last else "" }}
+{% endfor %}
+    };
+
+    /**
+     * Mute un canal audio specifique d'un clip dans une sequence
+     */
+    function muteAudioChannel(clipItem, channelIndex) {
+        try {
+            // Note: L'API ExtendScript pour le mute de canaux individuels
+            // est limitee. On peut muter la piste entiere ou utiliser
+            // les proprietes du clip dans la sequence.
+
+            // Pour un mute de piste complete:
+            // sequence.audioTracks[trackIndex].setMute(true)
+
+            // Pour un clip specifique, on modifie le volume
+            var components = clipItem.components;
+            for (var i = 0; i < components.numItems; i++) {
+                var component = components[i];
+                if (component.displayName === "Volume") {
+                    var props = component.properties;
+                    for (var j = 0; j < props.numItems; j++) {
+                        var prop = props[j];
+                        if (prop.displayName === "Level") {
+                            // Muter en mettant le volume a -inf dB
+                            // Valeur negative extreme = silence
+                            prop.setValue(-100, true);
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        } catch(e) {
+            $.writeln("[ERROR] Failed to mute channel: " + e.toString());
+            return false;
+        }
+    }
+
+    /**
+     * Trouve les sequences du projet
+     */
+    function getSequences() {
+        var sequences = [];
+        var project = app.project;
+
+        for (var i = 0; i < project.sequences.numSequences; i++) {
+            sequences.push(project.sequences[i]);
+        }
+        return sequences;
+    }
+
+    /**
+     * Traite une sequence pour muter les pistes LTC
+     */
+    function processSequence(sequence, stats) {
+        $.writeln("Processing sequence: " + sequence.name);
+
+        var audioTracks = sequence.audioTracks;
+        for (var t = 0; t < audioTracks.numTracks; t++) {
+            var track = audioTracks[t];
+
+            for (var c = 0; c < track.clips.numItems; c++) {
+                var clipItem = track.clips[c];
+                var clipName = clipItem.name;
+
+                // Verifier si ce clip a du LTC
+                if (ltcClips.hasOwnProperty(clipName)) {
+                    var ltcInfo = ltcClips[clipName];
+                    $.writeln("  Found LTC clip: " + clipName + " (channel " + ltcInfo.ltcChannel + ")");
+
+                    // Muter le clip audio
+                    if (muteAudioChannel(clipItem, ltcInfo.ltcChannel)) {
+                        stats.muted++;
+                        $.writeln("    [OK] Muted");
+                    } else {
+                        stats.failed++;
+                        $.writeln("    [WARN] Could not mute - manual action required");
+                    }
+                    stats.found++;
+                }
+            }
+        }
+    }
+
+    /**
+     * Point d'entree principal
+     */
+    function main() {
+        $.writeln("=".repeat(60));
+        $.writeln("O-GMIT Mute LTC Audio Script");
+        $.writeln("Project: " + CONFIG.projectName);
+        $.writeln("Generated: " + CONFIG.generatedAt);
+        $.writeln("=".repeat(60));
+
+        // Verifier qu'un projet est ouvert
+        if (!app.project) {
+            alert("Aucun projet ouvert dans Premiere Pro.");
+            return;
+        }
+
+        var stats = {
+            found: 0,
+            muted: 0,
+            failed: 0
+        };
+
+        // Traiter toutes les sequences
+        var sequences = getSequences();
+        $.writeln("\nFound " + sequences.length + " sequence(s)");
+
+        for (var i = 0; i < sequences.length; i++) {
+            processSequence(sequences[i], stats);
+        }
+
+        // Resume
+        $.writeln("\n" + "=".repeat(60));
+        $.writeln("RESUME:");
+        $.writeln("  Clips LTC trouves: " + stats.found);
+        $.writeln("  Clips mutes: " + stats.muted);
+        $.writeln("  Action manuelle requise: " + stats.failed);
+        $.writeln("=".repeat(60));
+
+        // Message utilisateur
+        var message = "Configuration audio LTC terminee!\n\n";
+        message += "Clips avec LTC traites: " + stats.found;
+        if (stats.failed > 0) {
+            message += "\n\nNote: " + stats.failed + " clip(s) necessitent une action manuelle.";
+            message += "\nOuvrez la console (Window > Console) pour plus de details.";
+        }
+        alert(message);
+    }
+
+    // Execution
+    main();
+
+})();

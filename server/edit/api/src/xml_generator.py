@@ -303,6 +303,41 @@ class FCP7XMLGenerator:
             self._files[path] = f"file-{self._file_counter}"
         return self._files[path]
 
+    def add_markers(
+        self,
+        clip_element,
+        markers: List[Dict],
+        timebase: int = 25,
+        ntsc: bool = False
+    ):
+        """
+        Ajoute des marqueurs à un élément clip.
+
+        Args:
+            clip_element: Élément clip XML (ou sequence)
+            markers: Liste de dicts avec keys: name, comment, in_frame, out_frame
+            timebase: Base temps
+            ntsc: Mode NTSC
+
+        Chaque marker dict doit contenir:
+            - name: str - Nom du marqueur (affiché dans Premiere)
+            - comment: str - Commentaire détaillé
+            - in_frame: int - Frame de début
+            - out_frame: int (optionnel) - Frame de fin
+        """
+        for marker_data in markers:
+            marker = etree.SubElement(clip_element, "marker")
+
+            name = marker_data.get("name", "")
+            comment = marker_data.get("comment", "")
+            in_frame = marker_data.get("in_frame", 0)
+            out_frame = marker_data.get("out_frame", in_frame)
+
+            etree.SubElement(marker, "name").text = name
+            etree.SubElement(marker, "comment").text = comment
+            etree.SubElement(marker, "in").text = str(in_frame)
+            etree.SubElement(marker, "out").text = str(out_frame)
+
     def _add_logging_info(self, clip, metadata: Dict):
         """Ajoute les métadonnées logginginfo au clip."""
         logging = etree.SubElement(clip, "logginginfo")

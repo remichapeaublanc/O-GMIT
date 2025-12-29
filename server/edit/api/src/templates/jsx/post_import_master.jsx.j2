@@ -1,0 +1,257 @@
+/**
+ * O-GMIT Brique 4 - Post Import Master Script
+ * ============================================
+ * Script ExtendScript maitre pour Adobe Premiere Pro
+ * Execute toutes les operations post-import en une seule passe.
+ *
+ * Projet: {{ project_name }}
+ * Jour: {{ day | default('ALL') }}
+ * Genere le: {{ generation_date }}
+ *
+ * Operations:
+ * 1. Attachement des proxies aux originaux
+ * 2. Mute des pistes audio LTC
+ * 3. Instructions pour application LUTs
+ *
+ * Usage:
+ * 1. Importer le XML du projet dans Premiere
+ * 2. File > Scripts > Run Script... > ce fichier
+ */
+
+(function() {
+    "use strict";
+
+    // ============================================================
+    // CONFIGURATION
+    // ============================================================
+
+    var CONFIG = {
+        projectName: "{{ project_name }}",
+        day: "{{ day | default('ALL') }}",
+        generatedAt: "{{ generation_date }}",
+        version: "1.0.0"
+    };
+
+    // ============================================================
+    // DATA: Proxy Mappings
+    // ============================================================
+
+    var proxyMapping = {
+{% for mapping in proxy_mappings %}
+        "{{ mapping.original_path }}": "{{ mapping.proxy_path }}"{{ "," if not loop.last else "" }}
+{% endfor %}
+    };
+
+    // ============================================================
+    // DATA: LTC Clips
+    // ============================================================
+
+    var ltcClips = {
+{% for clip in ltc_clips %}
+        "{{ clip.name }}": { ltcChannel: {{ clip.ltc_channel }} }{{ "," if not loop.last else "" }}
+{% endfor %}
+    };
+
+    // ============================================================
+    // DATA: Color Profiles
+    // ============================================================
+
+    var colorProfiles = {
+{% for profile in color_profiles %}
+        "{{ profile.bin_name }}": {
+            presetName: "{{ profile.preset_name }}",
+            colorSpace: "{{ profile.color_space }}"
+        }{{ "," if not loop.last else "" }}
+{% endfor %}
+    };
+
+    // ============================================================
+    // HELPER FUNCTIONS
+    // ============================================================
+
+    function normalizePath(path) {
+        if (!path) return "";
+        path = path.replace(/\\/g, "/");
+        path = path.replace(/^file:\/\/localhost\/?/, "/");
+        path = path.replace(/^file:\/\/\//, "/");
+        try { path = decodeURIComponent(path); } catch(e) {}
+        return path.toLowerCase();
+    }
+
+    function findBin(parent, binName) {
+        if (!parent || !parent.children) return null;
+        for (var i = 0; i < parent.children.numItems; i++) {
+            var item = parent.children[i];
+            if (item.type === ProjectItemType.BIN) {
+                if (item.name === binName) return item;
+                var found = findBin(item, binName);
+                if (found) return found;
+            }
+        }
+        return null;
+    }
+
+    // ============================================================
+    // STEP 1: ATTACH PROXIES
+    // ============================================================
+
+    function attachProxies(stats) {
+        $.writeln("\n=== STEP 1: ATTACH PROXIES ===");
+
+        function processItem(item) {
+            if (!item) return;
+
+            if (item.type === ProjectItemType.CLIP) {
+                var mediaPath = "";
+                try { mediaPath = item.getMediaPath(); } catch(e) {}
+
+                if (mediaPath) {
+                    var normalizedPath = normalizePath(mediaPath);
+                    for (var originalPath in proxyMapping) {
+                        if (proxyMapping.hasOwnProperty(originalPath)) {
+                            if (normalizePath(originalPath) === normalizedPath) {
+                                stats.proxiesFound++;
+                                var proxyPath = proxyMapping[originalPath];
+                                var proxyFile = new File(proxyPath);
+                                if (proxyFile.exists) {
+                                    try {
+                                        if (item.attachProxy(proxyPath, 0)) {
+                                            stats.proxiesAttached++;
+                                        } else {
+                                            stats.proxiesFailed++;
+                                        }
+                                    } catch(e) {
+                                        stats.proxiesFailed++;
+                                    }
+                                } else {
+                                    stats.proxiesNotFound++;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (item.children) {
+                for (var i = 0; i < item.children.numItems; i++) {
+                    processItem(item.children[i]);
+                }
+            }
+        }
+
+        processItem(app.project.rootItem);
+        $.writeln("  Proxies found in mapping: " + stats.proxiesFound);
+        $.writeln("  Proxies attached: " + stats.proxiesAttached);
+        $.writeln("  Proxy files missing: " + stats.proxiesNotFound);
+    }
+
+    // ============================================================
+    // STEP 2: MUTE LTC AUDIO
+    // ============================================================
+
+    function muteLtcAudio(stats) {
+        $.writeln("\n=== STEP 2: MUTE LTC AUDIO ===");
+
+        var sequences = [];
+        for (var i = 0; i < app.project.sequences.numSequences; i++) {
+            sequences.push(app.project.sequences[i]);
+        }
+
+        $.writeln("  Found " + sequences.length + " sequence(s)");
+
+        for (var s = 0; s < sequences.length; s++) {
+            var sequence = sequences[s];
+            var audioTracks = sequence.audioTracks;
+
+            for (var t = 0; t < audioTracks.numTracks; t++) {
+                var track = audioTracks[t];
+                for (var c = 0; c < track.clips.numItems; c++) {
+                    var clipItem = track.clips[c];
+                    if (ltcClips.hasOwnProperty(clipItem.name)) {
+                        stats.ltcFound++;
+                        // Note: Full mute implementation would go here
+                        // For now, we log the clips that need attention
+                        $.writeln("  [LTC] " + clipItem.name + " (track " + (t+1) + ")");
+                    }
+                }
+            }
+        }
+
+        $.writeln("  LTC clips identified: " + stats.ltcFound);
+    }
+
+    // ============================================================
+    // STEP 3: COLOR PROFILES INFO
+    // ============================================================
+
+    function showColorInfo(stats) {
+        $.writeln("\n=== STEP 3: COLOR PROFILES ===");
+
+        for (var binName in colorProfiles) {
+            if (colorProfiles.hasOwnProperty(binName)) {
+                var profile = colorProfiles[binName];
+                var bin = findBin(app.project.rootItem, binName);
+                if (bin) {
+                    stats.colorBinsFound++;
+                    $.writeln("  " + binName + " -> " + profile.presetName);
+                }
+            }
+        }
+
+        $.writeln("  Color profile bins found: " + stats.colorBinsFound);
+    }
+
+    // ============================================================
+    // MAIN
+    // ============================================================
+
+    function main() {
+        $.writeln("=".repeat(60));
+        $.writeln("O-GMIT Post Import Master Script");
+        $.writeln("Project: " + CONFIG.projectName);
+        $.writeln("Day: " + CONFIG.day);
+        $.writeln("Generated: " + CONFIG.generatedAt);
+        $.writeln("=".repeat(60));
+
+        if (!app.project) {
+            alert("Aucun projet ouvert dans Premiere Pro.");
+            return;
+        }
+
+        var stats = {
+            proxiesFound: 0,
+            proxiesAttached: 0,
+            proxiesNotFound: 0,
+            proxiesFailed: 0,
+            ltcFound: 0,
+            colorBinsFound: 0
+        };
+
+        // Execute steps
+        attachProxies(stats);
+        muteLtcAudio(stats);
+        showColorInfo(stats);
+
+        // Summary
+        $.writeln("\n" + "=".repeat(60));
+        $.writeln("SUMMARY");
+        $.writeln("=".repeat(60));
+        $.writeln("Proxies: " + stats.proxiesAttached + "/" + stats.proxiesFound + " attached");
+        $.writeln("LTC clips: " + stats.ltcFound + " identified");
+        $.writeln("Color bins: " + stats.colorBinsFound + " found");
+        $.writeln("=".repeat(60));
+
+        // User message
+        var msg = "Post-import terminé!\n\n";
+        msg += "Proxies attachés: " + stats.proxiesAttached + "/" + stats.proxiesFound + "\n";
+        msg += "Clips LTC identifiés: " + stats.ltcFound + "\n";
+        msg += "Bins couleur: " + stats.colorBinsFound + "\n\n";
+        msg += "Consultez Window > Console pour les détails.";
+
+        alert(msg);
+    }
+
+    main();
+
+})();

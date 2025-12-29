@@ -378,11 +378,20 @@ open http://192.168.1.200:8030
 - [x] **GPS plugin Capacitor** natif
 
 ### À faire (Phase 3)
-- [ ] Build et déploiement App Store / Play Store
-- [ ] Background Sync automatique
-- [ ] Notifications push natives
-- [ ] Matching note → fichier vidéo
-- [ ] Export vers B4 Edit
+- [ ] Build App Store / Play Store - Capacitor setup OK, mais zéro signing/fastlane/release config
+- [ ] Background Sync automatique - Service Worker basique, pas d'event 'sync'
+- [ ] Notifications push natives - Aucune implémentation Push API, FCM, @capacitor/push-notifications
+
+### Partiellement fait
+- [~] Matching note → fichier vidéo (60%) - Backend: tables `notes_task_links`, `notes_file_links`, `auto_match_note()`. Frontend PWA: zéro UI
+- [~] Export vers B4 Edit (40%) - API `/api/notes` accessible. Pas d'endpoint dédié, B4 doit lire via API
+
+### Quick wins prioritaires
+| Item | Effort | Fichier |
+|------|--------|---------|
+| UI matching notes | ~3h | pwa/js/app.js → afficher linked_tasks existants |
+| Background Sync | ~6h | pwa/sw.js → ajouter event 'sync' + queue |
+| Endpoint export B4 | ~2h | api/src/main.py → GET /api/export/notes |
 
 ---
 

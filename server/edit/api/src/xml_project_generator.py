@@ -1,0 +1,505 @@
+"""
+O-GMIT Brique 4 - Générateur de Projet XML
+===========================================
+Génère des projets XML FCP7 structurés à partir des données B1/B2/B3.
+
+Fonctionnalités:
+- Structure par jour de tournage (depuis B3 notes)
+- Structure par caméra
+- Attachement automatique des proxies (depuis B2)
+- Inclusion des métadonnées de prise de notes
+
+Version: 1.0.0
+Date: 2025-12-29
+"""
+
+import logging
+from typing import Optional, List, Dict, Any
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from xml_generator import FCP7XMLGenerator, get_media_info
+from db import get_db
+from db.readers import ClipInfo, get_clips_for_task, get_project_info
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ProjectGenerationOptions:
+    """Options pour la génération de projet XML."""
+
+    # Structure des bins
+    bin_structure: str = "by_day"  # flat, by_day, by_camera, by_day_camera
+
+    # Inclure les proxies comme clips séparés
+    include_proxies: bool = False
+
+    # Préfixe pour les bins de jour
+    day_bin_prefix: str = "JOUR_"
+
+    # Préfixe pour les bins de caméra
+    camera_bin_prefix: str = "CAM_"
+
+    # Inclure les notes comme métadonnées
+    include_notes: bool = True
+
+    # Marquer les bons clips (rating >= 4)
+    mark_good_clips: bool = True
+
+    # Couleur pour les bons clips
+    good_clip_color: str = "Iris"
+
+    # Timebase par défaut si non détecté
+    default_timebase: int = 25
+    default_ntsc: bool = False
+
+
+@dataclass
+class GenerationReport:
+    """Rapport de génération de projet."""
+    project_name: str
+    output_path: str
+    clips_total: int = 0
+    clips_added: int = 0
+    clips_failed: int = 0
+    days_count: int = 0
+    cameras_count: int = 0
+    proxies_found: int = 0
+    notes_attached: int = 0
+    errors: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    generation_time_ms: int = 0
+
+
+def generate_project_from_task(
+    task_id: int,
+    project_name: str,
+    output_path: str,
+    options: Optional[ProjectGenerationOptions] = None
+) -> GenerationReport:
+    """
+    Génère un projet XML FCP7 à partir d'une tâche B1.
+
+    Récupère les fichiers de B1, les proxies de B2, et les notes de B3
+    pour créer un projet structuré.
+
+    Args:
+        task_id: ID de la tâche B1
+        project_name: Nom du projet Premiere
+        output_path: Chemin du fichier XML de sortie
+        options: Options de génération
+
+    Returns:
+        Rapport de génération
+    """
+    start_time = datetime.now()
+    options = options or ProjectGenerationOptions()
+
+    report = GenerationReport(
+        project_name=project_name,
+        output_path=output_path
+    )
+
+    # Récupérer les clips avec données combinées B1/B2/B3
+    clips = get_clips_for_task(task_id)
+    report.clips_total = len(clips)
+
+    if not clips:
+        report.errors.append(f"No clips found for task {task_id}")
+        return report
+
+    # Créer le générateur XML
+    gen = FCP7XMLGenerator(project_name)
+
+    # Générer selon la structure demandée
+    if options.bin_structure == "flat":
+        _generate_flat_structure(gen, clips, options, report)
+    elif options.bin_structure == "by_day":
+        _generate_by_day_structure(gen, clips, options, report)
+    elif options.bin_structure == "by_camera":
+        _generate_by_camera_structure(gen, clips, options, report)
+    elif options.bin_structure == "by_day_camera":
+        _generate_by_day_camera_structure(gen, clips, options, report)
+    else:
+        report.warnings.append(f"Unknown bin_structure '{options.bin_structure}', using flat")
+        _generate_flat_structure(gen, clips, options, report)
+
+    # Écrire le fichier XML
+    try:
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        gen.write(output_path)
+    except Exception as e:
+        report.errors.append(f"Failed to write XML: {e}")
+
+    # Calculer le temps de génération
+    report.generation_time_ms = int((datetime.now() - start_time).total_seconds() * 1000)
+
+    logger.info(
+        f"Generated project '{project_name}': {report.clips_added}/{report.clips_total} clips, "
+        f"{report.days_count} days, {report.cameras_count} cameras, {report.generation_time_ms}ms"
+    )
+
+    return report
+
+
+def generate_project_from_days(
+    days: List[str],
+    project_name: str,
+    output_path: str,
+    options: Optional[ProjectGenerationOptions] = None
+) -> GenerationReport:
+    """
+    Génère un projet XML FCP7 pour plusieurs jours de tournage.
+
+    Args:
+        days: Liste des jours (ex: ["J01", "J02", "J03"])
+        project_name: Nom du projet Premiere
+        output_path: Chemin du fichier XML de sortie
+        options: Options de génération
+
+    Returns:
+        Rapport de génération
+    """
+    start_time = datetime.now()
+    options = options or ProjectGenerationOptions()
+
+    report = GenerationReport(
+        project_name=project_name,
+        output_path=output_path
+    )
+
+    # Récupérer les infos de projet pour les jours demandés
+    project_info = get_project_info(days=days, project_name=project_name)
+
+    all_clips = []
+    for day_info in project_info.days:
+        all_clips.extend(day_info.clips)
+
+    report.clips_total = len(all_clips)
+    report.days_count = len(project_info.days)
+    report.cameras_count = len(project_info.cameras)
+
+    if not all_clips:
+        report.errors.append(f"No clips found for days {days}")
+        return report
+
+    # Créer le générateur XML
+    gen = FCP7XMLGenerator(project_name)
+
+    # Générer par jour (structure naturelle pour cette fonction)
+    for day_info in project_info.days:
+        day_bin = gen.add_bin(gen.children, f"{options.day_bin_prefix}{day_info.day}")
+
+        for clip in day_info.clips:
+            _add_clip_to_xml(gen, day_bin, clip, options, report)
+
+    # Écrire le fichier XML
+    try:
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        gen.write(output_path)
+    except Exception as e:
+        report.errors.append(f"Failed to write XML: {e}")
+
+    report.generation_time_ms = int((datetime.now() - start_time).total_seconds() * 1000)
+
+    return report
+
+
+def _generate_flat_structure(
+    gen: FCP7XMLGenerator,
+    clips: List[ClipInfo],
+    options: ProjectGenerationOptions,
+    report: GenerationReport
+):
+    """Génère une structure plate (tous les clips dans un seul bin)."""
+    rushes_bin = gen.add_bin(gen.children, "RUSHES")
+
+    cameras = set()
+    for clip in clips:
+        _add_clip_to_xml(gen, rushes_bin, clip, options, report)
+        if clip.camera:
+            cameras.add(clip.camera)
+
+    report.cameras_count = len(cameras)
+    report.days_count = 1
+
+
+def _generate_by_day_structure(
+    gen: FCP7XMLGenerator,
+    clips: List[ClipInfo],
+    options: ProjectGenerationOptions,
+    report: GenerationReport
+):
+    """Génère une structure par jour de tournage."""
+    # Grouper les clips par jour
+    days_dict: Dict[str, List[ClipInfo]] = {}
+    cameras = set()
+
+    for clip in clips:
+        day = clip.day or "Sans_Jour"
+        if day not in days_dict:
+            days_dict[day] = []
+        days_dict[day].append(clip)
+        if clip.camera:
+            cameras.add(clip.camera)
+
+    # Créer les bins par jour
+    for day in sorted(days_dict.keys()):
+        day_bin = gen.add_bin(gen.children, f"{options.day_bin_prefix}{day}")
+
+        for clip in days_dict[day]:
+            _add_clip_to_xml(gen, day_bin, clip, options, report)
+
+    report.days_count = len(days_dict)
+    report.cameras_count = len(cameras)
+
+
+def _generate_by_camera_structure(
+    gen: FCP7XMLGenerator,
+    clips: List[ClipInfo],
+    options: ProjectGenerationOptions,
+    report: GenerationReport
+):
+    """Génère une structure par caméra."""
+    # Grouper les clips par caméra
+    cameras_dict: Dict[str, List[ClipInfo]] = {}
+    days = set()
+
+    for clip in clips:
+        camera = clip.camera or "Sans_Camera"
+        if camera not in cameras_dict:
+            cameras_dict[camera] = []
+        cameras_dict[camera].append(clip)
+        if clip.day:
+            days.add(clip.day)
+
+    # Créer les bins par caméra
+    for camera in sorted(cameras_dict.keys()):
+        camera_bin = gen.add_bin(gen.children, f"{options.camera_bin_prefix}{camera}")
+
+        for clip in cameras_dict[camera]:
+            _add_clip_to_xml(gen, camera_bin, clip, options, report)
+
+    report.days_count = len(days)
+    report.cameras_count = len(cameras_dict)
+
+
+def _generate_by_day_camera_structure(
+    gen: FCP7XMLGenerator,
+    clips: List[ClipInfo],
+    options: ProjectGenerationOptions,
+    report: GenerationReport
+):
+    """Génère une structure hiérarchique jour > caméra."""
+    # Grouper les clips par jour puis par caméra
+    structure: Dict[str, Dict[str, List[ClipInfo]]] = {}
+
+    for clip in clips:
+        day = clip.day or "Sans_Jour"
+        camera = clip.camera or "Sans_Camera"
+
+        if day not in structure:
+            structure[day] = {}
+        if camera not in structure[day]:
+            structure[day][camera] = []
+
+        structure[day][camera].append(clip)
+
+    # Créer les bins jour > caméra
+    all_cameras = set()
+    for day in sorted(structure.keys()):
+        day_bin = gen.add_bin(gen.children, f"{options.day_bin_prefix}{day}")
+
+        for camera in sorted(structure[day].keys()):
+            camera_bin = gen.add_bin(day_bin, f"{options.camera_bin_prefix}{camera}")
+            all_cameras.add(camera)
+
+            for clip in structure[day][camera]:
+                _add_clip_to_xml(gen, camera_bin, clip, options, report)
+
+    report.days_count = len(structure)
+    report.cameras_count = len(all_cameras)
+
+
+def _add_clip_to_xml(
+    gen: FCP7XMLGenerator,
+    parent,
+    clip: ClipInfo,
+    options: ProjectGenerationOptions,
+    report: GenerationReport
+):
+    """Ajoute un clip au XML avec ses métadonnées."""
+    try:
+        # Préparer les métadonnées
+        metadata = {}
+
+        if clip.scene:
+            metadata["scene"] = clip.scene
+        if clip.shot:
+            metadata["shot"] = clip.shot
+        if clip.take:
+            metadata["take"] = clip.take
+
+        # Ajouter les notes
+        if options.include_notes and clip.notes:
+            metadata["note"] = " | ".join(clip.notes)
+            report.notes_attached += 1
+
+        # Marquer comme bon si rating élevé
+        if options.mark_good_clips and clip.good:
+            metadata["good"] = True
+
+        # Couleur pour les bons clips
+        label_color = options.good_clip_color if clip.good else clip.label_color
+
+        # Déterminer le chemin à utiliser (proxy si disponible et demandé)
+        file_path = clip.master_path
+
+        # Vérifier si le proxy existe
+        if clip.proxy_path:
+            report.proxies_found += 1
+
+        # Ajouter le clip
+        gen.add_clip(
+            parent=parent,
+            name=clip.master_filename,
+            path=file_path,
+            duration_frames=clip.duration_frames or 1,
+            timebase=clip.timebase or options.default_timebase,
+            ntsc=clip.ntsc if clip.ntsc is not None else options.default_ntsc,
+            timecode=clip.timecode or "00:00:00:00",
+            metadata=metadata if metadata else None,
+            label_color=label_color
+        )
+
+        report.clips_added += 1
+
+    except Exception as e:
+        report.clips_failed += 1
+        report.errors.append(f"{clip.master_filename}: {str(e)}")
+        logger.error(f"Failed to add clip {clip.master_filename}: {e}")
+
+
+def get_available_days() -> List[Dict[str, Any]]:
+    """
+    Retourne la liste des jours de tournage disponibles avec statistiques.
+
+    Source prioritaire: B2 prep_tasks (classification FFprobe = plus fiable)
+    Fallback: B1 cards avec filtre d'extension (si B2 n'a pas scanné le jour)
+
+    Returns:
+        Liste de dictionnaires: [{"day": "2025-12-13", "clips_count": 42, "cameras": ["FX3"], "source": "B2"}]
+    """
+    db = get_db()
+    result = []
+    b2_days_set = set()
+
+    # 1. Lire depuis B2 tasks (source prioritaire - classification FFprobe)
+    b2_days = db.get_b2_available_days()
+    for day_data in b2_days:
+        day = day_data.get("day")
+        if day:
+            # clips_count = vidéos + sons (pas les photos ni symbiotes)
+            video_count = day_data.get("video_count", 0) or 0
+            audio_count = day_data.get("audio_count", 0) or 0
+            clips_count = video_count + audio_count
+
+            # Ignorer les jours sans vidéo ni audio
+            if clips_count == 0:
+                continue
+
+            cameras_str = day_data.get("cameras", "")
+            cameras = [c.strip() for c in cameras_str.split(",") if c.strip()] if cameras_str else []
+
+            result.append({
+                "day": day,
+                "clips_count": clips_count,
+                "video_count": video_count,
+                "audio_count": audio_count,
+                "cameras": cameras,
+                "source": "B2"  # Données classifiées par FFprobe
+            })
+            b2_days_set.add(day)
+
+    # 2. Compléter avec B1 (fallback pour jours non scannés par B2)
+    b1_days = db.get_b1_available_days()
+    for day_data in b1_days:
+        day = day_data.get("day")
+        if day and day not in b2_days_set:
+            # B1 utilise filtre d'extension (moins fiable que FFprobe)
+            cameras_str = day_data.get("cameras", "")
+            cameras = [c.strip() for c in cameras_str.split(",") if c.strip()] if cameras_str else []
+
+            result.append({
+                "day": day,
+                "clips_count": day_data.get("clips_count", 0),
+                "cameras": cameras,
+                "source": "B1"  # Filtre d'extension (fallback)
+            })
+
+    # Trier par date décroissante
+    result.sort(key=lambda x: x["day"], reverse=True)
+
+    logger.info(f"Found {len(result)} days ({len(b2_days_set)} from B2, {len(result) - len(b2_days_set)} from B1)")
+    return result
+
+
+def get_available_cameras() -> List[Dict[str, Any]]:
+    """
+    Retourne la liste des caméras disponibles avec statistiques.
+
+    Source prioritaire: B2 prep_tasks (classification FFprobe)
+    Fallback: B1 cards avec filtre d'extension
+
+    Returns:
+        Liste de dictionnaires: [{"camera": "FX3", "clips_count": 25, "days": ["2025-12-13"], "source": "B2"}]
+    """
+    db = get_db()
+    result = []
+    b2_cameras_set = set()
+
+    # 1. Lire depuis B2 tasks (source prioritaire)
+    b2_cameras = db.get_b2_available_cameras()
+    for cam_data in b2_cameras:
+        camera = cam_data.get("camera")
+        if camera:
+            video_count = cam_data.get("video_count", 0) or 0
+            audio_count = cam_data.get("audio_count", 0) or 0
+            clips_count = video_count + audio_count
+
+            if clips_count == 0:
+                continue
+
+            days_str = cam_data.get("days", "")
+            days = sorted([d.strip() for d in days_str.split(",") if d.strip()]) if days_str else []
+
+            result.append({
+                "camera": camera,
+                "clips_count": clips_count,
+                "days": days,
+                "source": "B2"
+            })
+            b2_cameras_set.add(camera)
+
+    # 2. Compléter avec B1 (fallback)
+    b1_cameras = db.get_b1_available_cameras()
+    for cam_data in b1_cameras:
+        camera = cam_data.get("camera")
+        if camera and camera not in b2_cameras_set:
+            days_str = cam_data.get("days", "")
+            days = sorted([d.strip() for d in days_str.split(",") if d.strip()]) if days_str else []
+
+            result.append({
+                "camera": camera,
+                "clips_count": cam_data.get("clips_count", 0),
+                "days": days,
+                "source": "B1"
+            })
+
+    # Trier par nom de caméra
+    result.sort(key=lambda x: x["camera"])
+
+    logger.info(f"Found {len(result)} cameras ({len(b2_cameras_set)} from B2)")
+    return result

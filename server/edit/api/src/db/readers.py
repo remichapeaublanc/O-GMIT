@@ -1,0 +1,554 @@
+"""
+O-GMIT B4 Edit - Database Readers
+=================================
+Fonctions de lecture haut niveau pour la génération XML/JSX.
+
+Ces fonctions combinent les données des bases B1/B2/B3 pour
+préparer les informations nécessaires à la génération des
+fichiers de projet pour Adobe Premiere.
+
+Version: 1.1.0
+Date: 2025-12-29
+
+Changements v1.1.0:
+- Utilise B2 comme source primaire pour les chemins absolus
+- Ajoute conversion chemin Docker vers macOS SMB
+- Fallback B1 avec reconstruction de chemin
+"""
+
+import logging
+from typing import Optional, List, Dict, Any
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from . import get_db
+
+logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# CONVERSION DE CHEMINS
+# =============================================================================
+
+
+def _get_path_config():
+    """
+    Récupère les chemins depuis la configuration.
+
+    Returns:
+        Tuple (docker_data_mount, macos_smb_mount)
+    """
+    # Import différé pour éviter import circulaire
+    from config import get_edit_config
+    config = get_edit_config()
+    return config.data_mount, config.macos_smb_mount
+
+
+def convert_docker_to_macos_path(docker_path: str) -> str:
+    """
+    Convertit un chemin Docker vers un chemin macOS SMB.
+
+    Les chemins sont lus depuis settings.yaml:
+    - paths.data_mount: chemin Docker (ex: /app/mnt_data)
+    - paths.macos_smb_mount: chemin SMB macOS (ex: /Volumes/O-GMIT_Data)
+
+    Args:
+        docker_path: Chemin au format Docker
+
+    Returns:
+        Chemin au format macOS SMB
+    """
+    if not docker_path:
+        return docker_path
+
+    docker_data_mount, macos_smb_mount = _get_path_config()
+
+    # Conversion du préfixe Docker vers macOS
+    if docker_path.startswith(docker_data_mount):
+        return docker_path.replace(docker_data_mount, macos_smb_mount, 1)
+
+    # Déjà au format macOS ou autre
+    return docker_path
+
+
+# =============================================================================
+# DATACLASSES POUR LES DONNÉES COMBINÉES
+# =============================================================================
+
+@dataclass
+class ClipInfo:
+    """Informations complètes sur un clip (combinées B1/B2/B3)."""
+
+    # Identifiants
+    file_id: int
+    task_id: int
+
+    # Fichiers
+    master_path: str
+    master_filename: str
+    proxy_path: Optional[str] = None
+
+    # Métadonnées techniques (B1/B2)
+    duration_frames: int = 0
+    timebase: int = 25
+    ntsc: bool = False
+    timecode: str = "00:00:00:00"
+    width: int = 1920
+    height: int = 1080
+
+    # Métadonnées descriptives (B3)
+    scene: Optional[str] = None
+    shot: Optional[str] = None
+    take: Optional[str] = None
+    camera: Optional[str] = None
+    day: Optional[str] = None
+    notes: List[str] = field(default_factory=list)
+    rating: int = 0
+    good: bool = False
+    label_color: Optional[str] = None
+
+
+@dataclass
+class DayInfo:
+    """Informations sur un jour de tournage."""
+    day: str  # ex: "J01"
+    clips: List[ClipInfo] = field(default_factory=list)
+    total_clips: int = 0
+    total_duration_frames: int = 0
+
+
+@dataclass
+class ProjectInfo:
+    """Informations pour générer un projet complet."""
+    project_name: str
+    created_at: datetime = field(default_factory=datetime.now)
+    days: List[DayInfo] = field(default_factory=list)
+    total_clips: int = 0
+    cameras: List[str] = field(default_factory=list)
+    operators: List[str] = field(default_factory=list)
+
+
+# =============================================================================
+# FONCTIONS DE LECTURE
+# =============================================================================
+
+def get_clips_for_card(card_id: str) -> List[ClipInfo]:
+    """
+    Récupère tous les clips d'une carte B1 avec leurs proxies et notes.
+
+    Ne retourne que les fichiers vidéo et audio (rushes).
+    Exclut les images et métadonnées.
+
+    Combine les données de:
+    - B1: fichiers master transférés (via card_id)
+    - B2: proxies générés
+    - B3: notes terrain (enrichissement optionnel)
+
+    Args:
+        card_id: ID de la carte B1
+
+    Returns:
+        Liste de ClipInfo
+    """
+    db = get_db()
+    clips = []
+
+    # Extensions vidéo et audio acceptées
+    VIDEO_AUDIO_EXTENSIONS = {
+        '.mp4', '.mov', '.mxf', '.avi', '.r3d', '.braw', '.mkv', '.m4v',
+        '.wav', '.mp3', '.aac', '.aiff', '.flac'
+    }
+
+    # Récupérer la carte pour ses métadonnées
+    card = db.get_b1_card(card_id)
+    if not card:
+        logger.warning(f"Card {card_id} not found in B1")
+        return clips
+
+    camera = card.get("camera", "")
+    shoot_date = card.get("shoot_date", "")
+    cadreur = card.get("cadreur", "")
+
+    # Récupérer les fichiers de cette carte
+    b1_files = db.get_b1_files(card_id)
+    if not b1_files:
+        logger.warning(f"No files found for card {card_id} in B1")
+        return clips
+
+    # Récupérer les notes B3 pour ce jour/caméra (enrichissement)
+    b3_notes = db.get_b3_notes(day=shoot_date, camera=camera) if shoot_date else []
+
+    for file_data in b1_files:
+        file_path = file_data.get("file_path", "")
+
+        # Filtrer: ne garder que les fichiers vidéo/audio
+        ext = file_path.lower().split('.')[-1] if '.' in file_path else ''
+        if f'.{ext}' not in VIDEO_AUDIO_EXTENSIONS:
+            continue
+
+        file_id = file_data.get("id", 0)
+        filename = file_path.split("/")[-1] if "/" in file_path else file_path
+        file_hash = file_data.get("quick_hash", "")
+
+        # Chercher le proxy correspondant dans B2
+        proxy_data = db.get_b2_proxy_by_source(file_hash) if file_hash else None
+
+        # Notes B3 (contenu combiné)
+        notes_content = [n.get("content", "") for n in b3_notes if n.get("content")]
+        rating = max([n.get("rating", 0) for n in b3_notes], default=0) if b3_notes else 0
+
+        # Créer le ClipInfo
+        clip = ClipInfo(
+            file_id=file_id,
+            task_id=0,
+            master_path=file_path,
+            master_filename=filename,
+            proxy_path=proxy_data.get("proxy_path") if proxy_data else None,
+            duration_frames=0,
+            timebase=25,
+            ntsc=False,
+            timecode="00:00:00:00",
+            width=1920,
+            height=1080,
+            camera=camera,
+            day=shoot_date,
+            notes=notes_content,
+            rating=rating,
+            good=rating >= 4,
+        )
+
+        clips.append(clip)
+
+    logger.info(f"Retrieved {len(clips)} clips for card {card_id}")
+    return clips
+
+
+def get_clips_for_task(task_id: int) -> List[ClipInfo]:
+    """
+    DEPRECATED: B1 utilise des cards, pas des tasks.
+    Cette fonction est conservée pour compatibilité mais retourne une liste vide.
+
+    Utilisez get_clips_for_card() ou get_clips_for_day() à la place.
+    """
+    logger.warning(f"get_clips_for_task() is deprecated. B1 uses cards, not tasks. Use get_clips_for_card() instead.")
+    return []
+
+
+def get_clips_for_day(day: str) -> List[ClipInfo]:
+    """
+    Récupère tous les clips d'un jour de tournage.
+
+    Source primaire: B2 prep_files (chemins absolus + classification FFprobe)
+    Fallback: B1 files + cards (si B2 n'a pas scanné ce jour)
+    Enrichissement optionnel: B3 notes
+
+    Args:
+        day: Jour de tournage (format YYYY-MM-DD, ex: "2025-12-13")
+
+    Returns:
+        Liste de ClipInfo
+    """
+    db = get_db()
+    clips = []
+
+    # Récupérer les notes B3 pour ce jour (enrichissement optionnel)
+    b3_notes = db.get_b3_notes(day=day)
+    notes_by_camera = {}
+    for note in b3_notes:
+        camera = note.get("camera", "")
+        if camera not in notes_by_camera:
+            notes_by_camera[camera] = []
+        notes_by_camera[camera].append(note)
+
+    # =================================================================
+    # TENTATIVE 1: B2 comme source primaire (a les chemins absolus)
+    # =================================================================
+    # Récupérer uniquement VIDEO_MASTER et AUDIO (pas les PHOTO/SYSTEM)
+    b2_video_files = db.get_b2_files_for_day(day, classification="VIDEO_MASTER")
+    b2_audio_files = db.get_b2_files_for_day(day, classification="AUDIO")
+    b2_files = b2_video_files + b2_audio_files
+
+    if b2_files:
+        logger.info(f"Using B2 as source: {len(b2_files)} files for day {day}")
+
+        for file_data in b2_files:
+            file_id = file_data.get("id", 0)
+            task_id = file_data.get("task_id", 0)
+
+            # Chemin absolu converti pour macOS SMB
+            absolute_path = file_data.get("absolute_path", "")
+            master_path = convert_docker_to_macos_path(absolute_path)
+
+            filename = file_data.get("filename", "")
+            camera = file_data.get("camera", "")
+            shoot_date = file_data.get("shoot_date", day)
+
+            # Métadonnées FFprobe depuis B2
+            duration_ms = file_data.get("duration_ms", 0) or 0
+            framerate_str = file_data.get("framerate", "25") or "25"
+            try:
+                framerate = float(framerate_str)
+            except:
+                framerate = 25.0
+
+            # Calculer duration_frames
+            duration_frames = int((duration_ms / 1000) * framerate) if duration_ms else 0
+
+            # Timebase depuis framerate
+            timebase = int(round(framerate)) if framerate else 25
+
+            # Dimensions
+            width = file_data.get("width", 1920) or 1920
+            height = file_data.get("height", 1080) or 1080
+
+            # Chercher le proxy dans B2 (via file_hash)
+            file_hash = file_data.get("file_hash", "")
+            proxy_data = db.get_b2_proxy_by_source(file_hash) if file_hash else None
+            proxy_path = None
+            if proxy_data:
+                proxy_path = convert_docker_to_macos_path(proxy_data.get("proxy_path", ""))
+
+            # Enrichir avec notes B3
+            notes_content = []
+            rating = 0
+            if camera in notes_by_camera:
+                for note in notes_by_camera[camera]:
+                    if note.get("content"):
+                        notes_content.append(note.get("content"))
+                    note_rating = note.get("rating", 0)
+                    if note_rating > rating:
+                        rating = note_rating
+
+            # Créer le ClipInfo
+            clip = ClipInfo(
+                file_id=file_id,
+                task_id=task_id,
+                master_path=master_path,
+                master_filename=filename,
+                proxy_path=proxy_path,
+                duration_frames=duration_frames,
+                timebase=timebase,
+                ntsc=False,
+                timecode="00:00:00:00",
+                width=width,
+                height=height,
+                camera=camera,
+                day=shoot_date,
+                notes=notes_content,
+                rating=rating,
+                good=rating >= 4,
+            )
+
+            clips.append(clip)
+
+        logger.info(f"Retrieved {len(clips)} clips from B2 for day {day}")
+        return clips
+
+    # =================================================================
+    # FALLBACK: B1 (si B2 n'a pas de données pour ce jour)
+    # Note: B1 a des chemins relatifs, on log un warning
+    # =================================================================
+    logger.warning(f"No B2 data for day {day}, falling back to B1 (paths may be relative)")
+
+    b1_files = db.get_b1_files_with_card_info(shoot_date=day)
+
+    if not b1_files:
+        logger.warning(f"No files found for day {day} in B1 or B2")
+        return clips
+
+    logger.info(f"Found {len(b1_files)} files in B1 for day {day}")
+
+    for file_data in b1_files:
+        file_id = file_data.get("id", 0)
+        file_path = file_data.get("file_path", "")
+        card_id = file_data.get("card_id", "")
+
+        # B1 stocke des chemins relatifs - on ne peut pas reconstruire facilement
+        # Le fichier XML aura des chemins incomplets
+        filename = file_path.split("/")[-1] if "/" in file_path else file_path
+
+        # Métadonnées depuis la carte B1
+        camera = file_data.get("camera", "")
+        shoot_date = file_data.get("shoot_date", day)
+        cadreur = file_data.get("cadreur", "")
+
+        # Chercher le proxy dans B2 (via quick_hash)
+        file_hash = file_data.get("quick_hash", "")
+        proxy_data = db.get_b2_proxy_by_source(file_hash) if file_hash else None
+
+        # Enrichir avec notes B3
+        notes_content = []
+        rating = 0
+        if camera in notes_by_camera:
+            for note in notes_by_camera[camera]:
+                if note.get("content"):
+                    notes_content.append(note.get("content"))
+                note_rating = note.get("rating", 0)
+                if note_rating > rating:
+                    rating = note_rating
+
+        # Créer le ClipInfo (avec chemin relatif - problématique)
+        clip = ClipInfo(
+            file_id=file_id,
+            task_id=0,
+            master_path=file_path,  # Chemin relatif de B1
+            master_filename=filename,
+            proxy_path=proxy_data.get("proxy_path") if proxy_data else None,
+            duration_frames=0,
+            timebase=25,
+            ntsc=False,
+            timecode="00:00:00:00",
+            width=1920,
+            height=1080,
+            camera=camera,
+            day=shoot_date,
+            notes=notes_content,
+            rating=rating,
+            good=rating >= 4,
+        )
+
+        clips.append(clip)
+
+    logger.info(f"Retrieved {len(clips)} clips from B1 (fallback) for day {day}")
+    return clips
+
+
+def get_project_info(
+    card_id: Optional[str] = None,
+    days: Optional[List[str]] = None,
+    project_name: str = "Untitled"
+) -> ProjectInfo:
+    """
+    Construit les informations complètes pour un projet.
+
+    Args:
+        card_id: ID de carte B1 pour filtrer (optionnel)
+        days: Liste de jours pour filtrer (format YYYY-MM-DD)
+        project_name: Nom du projet
+
+    Returns:
+        ProjectInfo avec tous les clips organisés par jour
+    """
+    project = ProjectInfo(project_name=project_name)
+    all_clips: List[ClipInfo] = []
+
+    if card_id:
+        all_clips = get_clips_for_card(card_id)
+    elif days:
+        for day in days:
+            day_clips = get_clips_for_day(day)
+            all_clips.extend(day_clips)
+    else:
+        # Récupérer les jours disponibles depuis B1
+        db = get_db()
+        available_days = db.get_b1_available_days()
+        for day_data in available_days[:10]:  # Limiter à 10 jours
+            day = day_data.get("day")
+            if day:
+                day_clips = get_clips_for_day(day)
+                all_clips.extend(day_clips)
+
+    # Organiser par jour
+    days_dict: Dict[str, DayInfo] = {}
+    cameras = set()
+    operators = set()
+
+    for clip in all_clips:
+        day_key = clip.day or "Sans_Jour"
+
+        if day_key not in days_dict:
+            days_dict[day_key] = DayInfo(day=day_key)
+
+        days_dict[day_key].clips.append(clip)
+        days_dict[day_key].total_clips += 1
+        days_dict[day_key].total_duration_frames += clip.duration_frames
+
+        if clip.camera:
+            cameras.add(clip.camera)
+
+    # Construire le projet
+    project.days = sorted(days_dict.values(), key=lambda d: d.day)
+    project.total_clips = len(all_clips)
+    project.cameras = sorted(cameras)
+
+    logger.info(
+        f"Project '{project_name}': {project.total_clips} clips, "
+        f"{len(project.days)} days, {len(project.cameras)} cameras"
+    )
+
+    return project
+
+
+def get_files_with_proxies(task_id: int) -> List[Dict[str, Any]]:
+    """
+    Récupère les fichiers avec leurs proxies pour une tâche.
+
+    Retourne une liste simplifiée pour le mapping master/proxy.
+
+    Args:
+        task_id: ID de la tâche
+
+    Returns:
+        Liste de dictionnaires {master_path, proxy_path, has_proxy}
+    """
+    db = get_db()
+    result = []
+
+    b1_files = db.get_b1_files(task_id)
+
+    for file_data in b1_files:
+        file_hash = file_data.get("sha256_hash", "")
+        master_path = file_data.get("path", file_data.get("absolute_path", ""))
+
+        proxy_data = db.get_b2_proxy_by_source(file_hash) if file_hash else None
+        proxy_path = proxy_data.get("proxy_path") if proxy_data else None
+
+        result.append({
+            "master_path": master_path,
+            "master_filename": file_data.get("filename", ""),
+            "proxy_path": proxy_path,
+            "has_proxy": proxy_path is not None
+        })
+
+    return result
+
+
+def get_notes_summary(task_id: Optional[int] = None, day: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Récupère un résumé des notes pour une tâche ou un jour.
+
+    Args:
+        task_id: ID de la tâche (optionnel)
+        day: Jour de tournage (optionnel)
+
+    Returns:
+        Dictionnaire avec statistiques des notes
+    """
+    db = get_db()
+
+    if task_id:
+        notes = db.get_b3_notes_for_task(task_id)
+    elif day:
+        notes = db.get_b3_notes(day=day)
+    else:
+        notes = db.get_b3_notes()
+
+    # Calculer les statistiques
+    total = len(notes)
+    by_camera = {}
+    by_rating = {i: 0 for i in range(6)}  # 0-5 étoiles
+
+    for note in notes:
+        camera = note.get("camera", "Unknown")
+        by_camera[camera] = by_camera.get(camera, 0) + 1
+
+        rating = note.get("rating", 0)
+        if 0 <= rating <= 5:
+            by_rating[rating] += 1
+
+    return {
+        "total_notes": total,
+        "by_camera": by_camera,
+        "by_rating": by_rating,
+        "good_notes": by_rating[4] + by_rating[5],  # 4+ étoiles
+    }
