@@ -55,6 +55,17 @@ class ProjectGenerationOptions:
     default_timebase: int = 25
     default_ntsc: bool = False
 
+    # === SÉQUENCES ===
+    # Générer une séquence (timeline) par jour
+    generate_sequences: bool = True
+
+    # Préfixe pour les noms de séquence
+    sequence_prefix: str = "SEQ_"
+
+    # Dimensions de la séquence
+    sequence_width: int = 1920
+    sequence_height: int = 1080
+
 
 @dataclass
 class GenerationReport:
@@ -68,6 +79,7 @@ class GenerationReport:
     cameras_count: int = 0
     proxies_found: int = 0
     notes_attached: int = 0
+    sequences_created: int = 0
     errors: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     generation_time_ms: int = 0
@@ -153,8 +165,12 @@ def generate_project_from_days(
     """
     Génère un projet XML FCP7 pour plusieurs jours de tournage.
 
+    Structure générée:
+    - Un bin "Original Media" avec les clips par jour
+    - Une séquence par jour avec une piste vidéo par caméra+opérateur
+
     Args:
-        days: Liste des jours (ex: ["J01", "J02", "J03"])
+        days: Liste des jours (ex: ["2025-12-21", "2025-12-22"])
         project_name: Nom du projet Premiere
         output_path: Chemin du fichier XML de sortie
         options: Options de génération
@@ -188,12 +204,69 @@ def generate_project_from_days(
     # Créer le générateur XML
     gen = FCP7XMLGenerator(project_name)
 
-    # Générer par jour (structure naturelle pour cette fonction)
+    # === 1. BIN "Original Media" avec les clips par jour ===
+    media_bin = gen.add_bin(gen.root_children, "Original Media")
+
+    # Stocker les infos de clips par jour pour les séquences
+    clips_by_day: Dict[str, Dict[str, List[Dict]]] = {}
+
     for day_info in project_info.days:
-        day_bin = gen.add_bin(gen.children, f"{options.day_bin_prefix}{day_info.day}")
+        day = day_info.day
+        day_bin = gen.add_bin(media_bin, f"{options.day_bin_prefix}{day}")
+
+        # Dict pour regrouper par caméra+opérateur
+        if day not in clips_by_day:
+            clips_by_day[day] = {}
 
         for clip in day_info.clips:
-            _add_clip_to_xml(gen, day_bin, clip, options, report)
+            clip_info = _add_clip_to_xml(gen, day_bin, clip, options, report)
+
+            if clip_info and options.generate_sequences:
+                # Créer la clé caméra + opérateur
+                camera = clip_info.get("camera", "Unknown")
+                operator = clip_info.get("operator", "")
+                if operator:
+                    track_name = f"{camera} - {operator}"
+                else:
+                    track_name = camera
+
+                if track_name not in clips_by_day[day]:
+                    clips_by_day[day][track_name] = []
+
+                clips_by_day[day][track_name].append(clip_info)
+
+    # === 2. SÉQUENCES par jour ===
+    if options.generate_sequences:
+        for day, clips_by_camera in clips_by_day.items():
+            if not clips_by_camera:
+                continue
+
+            sequence_name = f"{options.sequence_prefix}{day}"
+
+            # Déterminer timebase et dimensions depuis le premier clip
+            first_clip = None
+            for camera_clips in clips_by_camera.values():
+                if camera_clips:
+                    first_clip = camera_clips[0]
+                    break
+
+            seq_timebase = first_clip.get("timebase", options.default_timebase) if first_clip else options.default_timebase
+            seq_ntsc = first_clip.get("ntsc", options.default_ntsc) if first_clip else options.default_ntsc
+            seq_width = first_clip.get("width", options.sequence_width) if first_clip else options.sequence_width
+            seq_height = first_clip.get("height", options.sequence_height) if first_clip else options.sequence_height
+
+            gen.create_sequence_from_clips_by_camera(
+                parent=gen.root_children,
+                sequence_name=sequence_name,
+                clips_by_camera=clips_by_camera,
+                timebase=seq_timebase,
+                ntsc=seq_ntsc,
+                width=seq_width,
+                height=seq_height,
+            )
+
+            report.sequences_created += 1
+            logger.info(f"Created sequence '{sequence_name}' with {len(clips_by_camera)} tracks")
 
     # Écrire le fichier XML
     try:
@@ -203,6 +276,11 @@ def generate_project_from_days(
         report.errors.append(f"Failed to write XML: {e}")
 
     report.generation_time_ms = int((datetime.now() - start_time).total_seconds() * 1000)
+
+    logger.info(
+        f"Generated project '{project_name}': {report.clips_added}/{report.clips_total} clips, "
+        f"{report.sequences_created} sequences, {report.generation_time_ms}ms"
+    )
 
     return report
 
@@ -214,7 +292,7 @@ def _generate_flat_structure(
     report: GenerationReport
 ):
     """Génère une structure plate (tous les clips dans un seul bin)."""
-    rushes_bin = gen.add_bin(gen.children, "RUSHES")
+    rushes_bin = gen.add_bin(gen.root_children, "RUSHES")
 
     cameras = set()
     for clip in clips:
@@ -247,7 +325,7 @@ def _generate_by_day_structure(
 
     # Créer les bins par jour
     for day in sorted(days_dict.keys()):
-        day_bin = gen.add_bin(gen.children, f"{options.day_bin_prefix}{day}")
+        day_bin = gen.add_bin(gen.root_children, f"{options.day_bin_prefix}{day}")
 
         for clip in days_dict[day]:
             _add_clip_to_xml(gen, day_bin, clip, options, report)
@@ -277,7 +355,7 @@ def _generate_by_camera_structure(
 
     # Créer les bins par caméra
     for camera in sorted(cameras_dict.keys()):
-        camera_bin = gen.add_bin(gen.children, f"{options.camera_bin_prefix}{camera}")
+        camera_bin = gen.add_bin(gen.root_children, f"{options.camera_bin_prefix}{camera}")
 
         for clip in cameras_dict[camera]:
             _add_clip_to_xml(gen, camera_bin, clip, options, report)
@@ -310,7 +388,7 @@ def _generate_by_day_camera_structure(
     # Créer les bins jour > caméra
     all_cameras = set()
     for day in sorted(structure.keys()):
-        day_bin = gen.add_bin(gen.children, f"{options.day_bin_prefix}{day}")
+        day_bin = gen.add_bin(gen.root_children, f"{options.day_bin_prefix}{day}")
 
         for camera in sorted(structure[day].keys()):
             camera_bin = gen.add_bin(day_bin, f"{options.camera_bin_prefix}{camera}")
@@ -329,8 +407,13 @@ def _add_clip_to_xml(
     clip: ClipInfo,
     options: ProjectGenerationOptions,
     report: GenerationReport
-):
-    """Ajoute un clip au XML avec ses métadonnées."""
+) -> Optional[Dict[str, Any]]:
+    """
+    Ajoute un clip au XML avec ses métadonnées.
+
+    Returns:
+        Dict avec les infos du clip pour la séquence, ou None si erreur.
+    """
     try:
         # Préparer les métadonnées
         metadata = {}
@@ -361,8 +444,8 @@ def _add_clip_to_xml(
         if clip.proxy_path:
             report.proxies_found += 1
 
-        # Ajouter le clip
-        gen.add_clip(
+        # Ajouter le clip et récupérer l'ID
+        clip_id = gen.add_clip(
             parent=parent,
             name=clip.master_filename,
             path=file_path,
@@ -370,16 +453,35 @@ def _add_clip_to_xml(
             timebase=clip.timebase or options.default_timebase,
             ntsc=clip.ntsc if clip.ntsc is not None else options.default_ntsc,
             timecode=clip.timecode or "00:00:00:00",
+            width=clip.width or options.sequence_width,
+            height=clip.height or options.sequence_height,
             metadata=metadata if metadata else None,
             label_color=label_color
         )
 
         report.clips_added += 1
 
+        # Retourner les infos pour la séquence
+        return {
+            "clip_id": clip_id,
+            "file_id": gen._files.get(file_path, ""),
+            "name": clip.master_filename,
+            "duration_frames": clip.duration_frames or 1,
+            "timebase": clip.timebase or options.default_timebase,
+            "ntsc": clip.ntsc if clip.ntsc is not None else options.default_ntsc,
+            "timecode": clip.timecode or "00:00:00:00",
+            "audio_channels": 2,  # Par défaut
+            "camera": clip.camera or "Unknown",
+            "operator": getattr(clip, 'operator', '') or "",
+            "width": clip.width or options.sequence_width,
+            "height": clip.height or options.sequence_height,
+        }
+
     except Exception as e:
         report.clips_failed += 1
         report.errors.append(f"{clip.master_filename}: {str(e)}")
         logger.error(f"Failed to add clip {clip.master_filename}: {e}")
+        return None
 
 
 def get_available_days() -> List[Dict[str, Any]]:
