@@ -223,7 +223,7 @@ def migrate_rushes(old_conn: sqlite3.Connection, db, task_mapping: Dict[str, int
     CATEGORY_TO_CLASSIFICATION = {
         "video": "VIDEO_MASTER",
         "video_master": "VIDEO_MASTER",
-        "video_proxy": "VIDEO_PROXY",
+        "video_proxy": "CAMERA_PROXY",
         "audio": "AUDIO",
     }
 
@@ -264,7 +264,7 @@ def migrate_rushes(old_conn: sqlite3.Connection, db, task_mapping: Dict[str, int
                 framerate=row["framerate"],
                 codec_name=row["codec_video"],
                 codec_profile=row["profile"],
-                pixel_format=row["pix_fmt"],
+                pix_fmt=row["pix_fmt"],
                 bit_depth=row["bit_depth"],
                 color_space=row["color_space"],
                 color_transfer=row["color_transfer"],

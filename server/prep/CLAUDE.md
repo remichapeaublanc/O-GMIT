@@ -1,10 +1,10 @@
 # B2 PREP - Contexte Claude Code
 
-**Version brique:** v3.2.2
-**Version globale:** v12.5.0
+**Version brique:** v3.3.0
+**Version globale:** v12.6.0
 **Statut:** PRODUCTION
-**Date:** 2025-12-28
-**Audit:** [AUDIT_B2_FINAL_2025-12-15.md](docs/AUDIT_B2_FINAL_2025-12-15.md)
+**Date:** 2025-12-31
+**Audit:** [AUDIT_B2_CORRECTIONS_2025-12-31.md](docs/audits/AUDIT_B2_CORRECTIONS_2025-12-31.md)
 
 ---
 
@@ -277,7 +277,7 @@ Le worker-meta classe les fichiers en 7 catégories (config: `file_categories.ya
 | Catégorie | Critères | Action |
 |-----------|----------|--------|
 | VIDEO_MASTER | Extension vidéo + résolution >= 1080p | Proxy → PROXIES/ |
-| VIDEO_PROXY | Extension vidéo + résolution <= 720p | Ignorer |
+| CAMERA_PROXY | Proxy créé par la caméra (ex: SUB/ Sony) | Ignorer |
 | VIDEO_UNKNOWN | Extension vidéo + résolution ambiguë | À clarifier |
 | AUDIO | .wav, .mp3, .aac, .aiff, .flac | Copie → SOUNDS/ |
 | PHOTO | .jpg, .jpeg, .png, .tiff, .raw, .arw, .dng | Copie → PHOTOS/ |
@@ -314,7 +314,8 @@ curl -s http://192.168.1.200:9002/health | python3 -m json.tool
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-28 | **v3.2.2** | **DEEP ANALYSIS** - Debug endpoint gate (env var), archivage code legacy vers docs/ |
+| 2025-12-31 | **v3.3.0** | **AUDIT COMPLET** - 11 corrections (P0/P1/P2): robustesse workers, memory leaks React, accessibilité |
+| 2025-12-28 | v3.2.2 | DEEP ANALYSIS - Debug endpoint gate (env var), archivage code legacy vers docs/ |
 | 2025-12-28 | v3.2.1 | P1+P2 améliorations: QSV/timeout configurables, version centralisée, .env.example |
 | 2025-12-28 | v3.2.0 | Organisation photos/sons (duplication vers PHOTOS/ et SOUNDS/) |
 | 2025-12-15 | v3.1.0 | Authentification token (identique B1), routes admin protégées |
@@ -331,7 +332,8 @@ curl -s http://192.168.1.200:9002/health | python3 -m json.tool
 
 | Document | Description |
 |----------|-------------|
-| `docs/AUDIT_B2_FINAL_2025-12-15.md` | Audit de référence |
+| `docs/audits/AUDIT_B2_CORRECTIONS_2025-12-31.md` | **Audit v3.3.0 - 11 corrections** |
+| `docs/AUDIT_B2_FINAL_2025-12-15.md` | Audit de référence v3.0 |
 | `docs/SPEC_WORKERS_ARCHITECTURE_v1.md` | Architecture multi-workers |
 | `docs/SPECS_PROXY_PREMIERE_PRO.md` | Règles proxies Premiere Pro |
 | `docs/SPECS_FFPROBE_METADATA.md` | Extraction métadonnées |
@@ -348,6 +350,7 @@ curl -s http://192.168.1.200:9002/health | python3 -m json.tool
 ### À faire
 - [ ] Preview proxies dans dashboard - Métadonnées existent, zéro lecteur vidéo/thumbnails
 - [ ] Export rapport de production - Zéro code (prévu dans TODO_FUTURES_AMELIORATIONS.md)
+- [ ] Parser XML sidecars Sony (color_space) - FFprobe ne retourne pas color_space/color_transfer pour Sony FX3, mais les infos sont dans les fichiers XML sidecar (A0001M01.XML) : `CaptureGammaEquation`, `CaptureColorPrimaries`
 
 ### Partiellement fait
 - [~] Profils FFmpeg via UI (50%) - Lecture/sélection OK (ProfileSelector.tsx). Manque: création/édition (pas d'endpoint POST/PUT)

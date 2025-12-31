@@ -22,7 +22,7 @@
 --
 -- CLASSIFICATIONS:
 --   VIDEO_MASTER   - Vidéo source haute qualité (à transcoder)
---   VIDEO_PROXY    - Vidéo déjà proxy (ignorée)
+--   CAMERA_PROXY   - Proxy créé par la caméra (ex: SUB/ Sony)
 --   VIDEO_UNKNOWN  - Vidéo nécessitant clarification
 --   AUDIO          - Fichiers audio (.wav, .mp3, etc.)
 --   PHOTO          - Images (.jpg, .raw, .arw, etc.)
@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS files (
 
     -- Classification
     classification TEXT NOT NULL DEFAULT 'UNKNOWN'
-        CHECK(classification IN ('VIDEO_MASTER', 'VIDEO_PROXY', 'VIDEO_UNKNOWN',
+        CHECK(classification IN ('VIDEO_MASTER', 'CAMERA_PROXY', 'VIDEO_UNKNOWN',
                                   'AUDIO', 'PHOTO', 'SYMBIOTE', 'SYSTEM', 'UNKNOWN')),
     classification_reason TEXT,               -- Explication de la classification
 
@@ -59,11 +59,16 @@ CREATE TABLE IF NOT EXISTS files (
     framerate TEXT,                           -- ex: "23.976", "25"
     codec_name TEXT,                          -- ex: "h264", "hevc"
     codec_profile TEXT,                       -- ex: "High", "Main 10"
-    pixel_format TEXT,                        -- ex: "yuv420p", "yuv420p10le"
+    pix_fmt TEXT,                        -- ex: "yuv420p", "yuv420p10le"
     bit_depth INTEGER,
     color_space TEXT,                         -- ex: "bt709", "bt2020"
     color_transfer TEXT,                      -- ex: "smpte2084" (HDR)
     bitrate INTEGER,                          -- bps
+
+    -- v12.9.0: Métadonnées temporelles (pour B4 Edit)
+    timecode_start TEXT,                      -- ex: "14:32:17:09" (depuis FFprobe)
+    timecode_end TEXT,                        -- Calculé: start + duration
+    datetime_recorded TEXT,                   -- ISO: "2024-12-25T14:32:17Z" (fallback si pas de TC)
 
     -- Métadonnées audio
     audio_codec TEXT,

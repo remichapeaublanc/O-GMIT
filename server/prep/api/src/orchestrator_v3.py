@@ -87,15 +87,26 @@ class PipelineOrchestratorV3:
 
         Toutes les N secondes:
         1. Vérifie le mode en base
-        2. Si auto_sync_enabled: vérifie si sync B1 nécessaire
-        3. Si mode AUTO: traite les tâches en attente
+        2. Watchdog: détecte les workers morts (v3.3.0)
+        3. Si auto_sync_enabled: vérifie si sync B1 nécessaire
+        4. Si mode AUTO: traite les tâches en attente
         """
         logger.info("Boucle d'orchestration v3 démarrée")
+
+        # v3.3.0: Compteur pour watchdog (toutes les 6 itérations = 30s)
+        watchdog_counter = 0
+        WATCHDOG_INTERVAL = 6  # 6 * 5s = 30 secondes
 
         while self._running:
             try:
                 # Récupérer la config
                 config = self.db.queues.get_config()
+
+                # v3.3.0: Watchdog - détection workers morts (toutes les 30s)
+                watchdog_counter += 1
+                if watchdog_counter >= WATCHDOG_INTERVAL:
+                    watchdog_counter = 0
+                    await self._check_dead_workers()
 
                 # Vérifier la pause globale
                 if config.global_pause:
@@ -105,8 +116,9 @@ class PipelineOrchestratorV3:
                 mode = config.pipeline_mode
 
                 if mode == PipelineMode.MANUAL:
-                    # Mode manuel: on ne fait rien
-                    pass
+                    # Mode manuel: auto-compléter uniquement les tâches sans rushes
+                    # (l'utilisateur ne peut rien faire sur ces tâches de toute façon)
+                    await self._auto_complete_empty_tasks()
 
                 elif mode == PipelineMode.FULL_AUTO:
                     # Mode full auto: sync B1 + traitement automatique
@@ -313,10 +325,85 @@ class PipelineOrchestratorV3:
                     self.db.tasks.update_status(task.id, TaskStatus.DONE)
                     logger.info(f"Tâche {task.id} → DONE (proxies existants)")
 
+    async def _auto_complete_empty_tasks(self):
+        """
+        Auto-complète les tâches SCANNED sans rushes vidéo.
+
+        Utilisé en mode MANUAL pour éviter que les tâches sans rushes
+        restent bloquées (l'utilisateur ne peut rien faire dessus).
+
+        Organise aussi les photos/sons si présents.
+        """
+        tasks = self.db.tasks.get_tasks_by_status(TaskStatus.SCANNED)
+
+        for task in tasks:
+            # Ne traiter que les tâches SANS rushes vidéo
+            if task.files_video_master > 0:
+                continue
+
+            # Organiser photos et sons si présents
+            if task.files_photo > 0 or task.files_audio > 0:
+                try:
+                    from organizer_service import organize_task_files
+                    result = organize_task_files(task.id)
+                    logger.info(
+                        f"[MANUAL] Task {task.id} organisation: "
+                        f"{result.photos_organized} photos, {result.sounds_organized} sons"
+                    )
+                except Exception as e:
+                    logger.error(f"[MANUAL] Task {task.id} erreur organisation: {e}")
+
+            # Passer à DONE (aucun rush à traiter)
+            self.db.tasks.update_status(task.id, TaskStatus.DONE)
+            logger.info(f"[MANUAL] Tâche {task.id} → DONE (aucun rush master)")
+
     def force_sync_now(self):
         """Force une synchronisation B1 au prochain poll."""
         self._last_sync_time = None
         logger.info("Sync B1 forcée au prochain poll")
+
+    # =========================================================================
+    # WATCHDOG - Détection workers morts (v3.3.0)
+    # =========================================================================
+
+    async def _check_dead_workers(self):
+        """
+        Détecte les workers avec heartbeat expiré (> 2 minutes).
+
+        Appelé périodiquement par la boucle principale (toutes les 30s).
+        Libère les workers morts et reset leurs tâches.
+        """
+        try:
+            result = self.db.queues.check_dead_workers(heartbeat_timeout_seconds=120)
+
+            if result["tasks_reset"] > 0:
+                logger.warning(
+                    f"⚠️ [WATCHDOG] {result['tasks_reset']} worker(s) mort(s) détecté(s): "
+                    f"proxy={len(result['dead_proxy_workers'])}, "
+                    f"scan={len(result['dead_scan_workers'])}"
+                )
+
+                # Reset les tâches PROXYING vers QUEUED
+                for dead in result["dead_proxy_workers"]:
+                    task_id = dead["task_id"]
+                    try:
+                        self.db.tasks.update_status(task_id, TaskStatus.QUEUED)
+                        self.db.tasks.set_assigned_worker(task_id, None)
+                        logger.info(f"[WATCHDOG] Task {task_id} reset PROXYING → QUEUED")
+                    except Exception as e:
+                        logger.error(f"[WATCHDOG] Erreur reset task {task_id}: {e}")
+
+                # Reset les tâches SCANNING vers READY
+                for dead in result["dead_scan_workers"]:
+                    task_id = dead["task_id"]
+                    try:
+                        self.db.tasks.update_status(task_id, TaskStatus.READY)
+                        logger.info(f"[WATCHDOG] Task {task_id} reset SCANNING → READY")
+                    except Exception as e:
+                        logger.error(f"[WATCHDOG] Erreur reset task {task_id}: {e}")
+
+        except Exception as e:
+            logger.error(f"[WATCHDOG] Erreur check_dead_workers: {e}")
 
 
 # Instance globale de l'orchestrateur

@@ -54,7 +54,10 @@ export function TaskCard({
   const [filesLoading, setFilesLoading] = useState(false);
 
   // Charger les fichiers quand on ouvre les détails
+  // v1.1.0: Ajout cleanup flag isMounted pour éviter memory leak
   useEffect(() => {
+    let isMounted = true;
+
     if (expanded && files.length === 0 && !filesLoading) {
       setFilesLoading(true);
 
@@ -64,6 +67,8 @@ export function TaskCard({
         fetchTaskProxies(task.id).catch(() => ({ proxies: [], total: 0 }))
       ])
         .then(([filesResult, proxiesResult]) => {
+          if (!isMounted) return;
+
           // Créer un map des proxies par file_id
           const proxyMap = new Map<number, { status: string }>();
           proxiesResult.proxies.forEach(p => {
@@ -94,10 +99,17 @@ export function TaskCard({
           setFiles(rushFiles);
         })
         .catch(err => {
+          if (!isMounted) return;
           console.error('Erreur chargement fichiers:', err);
         })
-        .finally(() => setFilesLoading(false));
+        .finally(() => {
+          if (isMounted) setFilesLoading(false);
+        });
     }
+
+    return () => {
+      isMounted = false;
+    };
   }, [expanded, task.id, files.length, filesLoading]);
 
   // Déterminer le prochain step (null si proxy mais pas de rushes)
@@ -181,12 +193,14 @@ export function TaskCard({
             )}
 
             {/* Mode SEMI_AUTO : bouton "Traiter" unique */}
+            {/* v1.1.0: Ajout aria-label pour accessibilité */}
             {pipelineMode === 'SEMI_AUTO' && canProcess && !isRunning && !isPaused && (
               <button
                 onClick={(e) => { e.stopPropagation(); onProcess(task.id); }}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded text-sm transition-colors"
+                aria-label={`Traiter la tâche ${task.source_folder}`}
               >
-                <Play className="w-3 h-3" />
+                <Play className="w-3 h-3" aria-hidden="true" />
                 Traiter
               </button>
             )}
@@ -196,8 +210,9 @@ export function TaskCard({
               <button
                 onClick={(e) => { e.stopPropagation(); handleNextStep(); }}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-ogmit-accent hover:bg-ogmit-accent-hover text-white rounded text-sm transition-colors"
+                aria-label={`${getStepLabel(nextStep)} pour ${task.source_folder}`}
               >
-                <Play className="w-3 h-3" />
+                <Play className="w-3 h-3" aria-hidden="true" />
                 {getStepLabel(nextStep)}
               </button>
             )}
@@ -208,8 +223,9 @@ export function TaskCard({
                 onClick={(e) => { e.stopPropagation(); onPauseFFmpeg(task.id); }}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 rounded text-sm transition-colors"
                 title="Geler FFmpeg (SIGSTOP) - reprise possible"
+                aria-label="Mettre en pause le transcodage"
               >
-                <Pause className="w-3 h-3" />
+                <Pause className="w-3 h-3" aria-hidden="true" />
                 Pause
               </button>
             )}
@@ -220,8 +236,9 @@ export function TaskCard({
                 onClick={(e) => { e.stopPropagation(); onResumeFFmpeg(task.id); }}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 rounded text-sm transition-colors"
                 title="Reprendre FFmpeg (SIGCONT)"
+                aria-label="Reprendre le transcodage"
               >
-                <Play className="w-3 h-3" />
+                <Play className="w-3 h-3" aria-hidden="true" />
                 Reprendre
               </button>
             )}

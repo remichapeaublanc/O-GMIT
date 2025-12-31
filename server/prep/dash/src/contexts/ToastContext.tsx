@@ -1,5 +1,6 @@
 // Toast Context pour notifications
-import { createContext, useContext, useState, useCallback, ReactNode } from 'react';
+// v1.1.0: Ajout useRef et useEffect pour cleanup des timeouts
+import { createContext, useContext, useState, useCallback, useRef, useEffect, ReactNode } from 'react';
 import { X, CheckCircle, AlertCircle, Info, AlertTriangle } from 'lucide-react';
 
 type ToastType = 'success' | 'error' | 'info' | 'warning';
@@ -49,17 +50,34 @@ const TOAST_COLORS: Record<ToastType, string> = {
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  // v1.1.0: Stockage des timeout IDs pour cleanup au démontage
+  const timeoutRefs = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const removeToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
+    // Nettoyer le timeout associé
+    const timeoutId = timeoutRefs.current.get(id);
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+      timeoutRefs.current.delete(id);
+    }
   }, []);
 
   const showToast = useCallback((type: ToastType, message: string) => {
     const id = `${Date.now()}-${Math.random()}`;
     setToasts((prev) => [...prev, { id, type, message }]);
 
-    setTimeout(() => removeToast(id), TOAST_DURATION[type]);
+    const timeoutId = setTimeout(() => removeToast(id), TOAST_DURATION[type]);
+    timeoutRefs.current.set(id, timeoutId);
   }, [removeToast]);
+
+  // v1.1.0: Cleanup tous les timeouts au démontage du provider
+  useEffect(() => {
+    return () => {
+      timeoutRefs.current.forEach((timeoutId) => clearTimeout(timeoutId));
+      timeoutRefs.current.clear();
+    };
+  }, []);
 
   const value: ToastContextValue = {
     showToast,

@@ -24,9 +24,11 @@ interface SidebarProps {
   onSync: () => void;
   isSyncing: boolean;
   syncResult?: { created: number; skipped: number } | null;
-  // TODO: REMOVE FOR PRODUCTION - Bouton de reset pour les tests
+  // TODO: REMOVE FOR PRODUCTION - Boutons de reset pour les tests
   onResetDb?: () => void;
   isResetting?: boolean;
+  onResetTasks?: () => void;
+  isResettingTasks?: boolean;
   // FFmpeg Profiles
   ffmpegProfiles: FFmpegProfile[];
   activeProfileId: string;
@@ -102,6 +104,8 @@ export function Sidebar({
   syncResult,
   onResetDb,
   isResetting,
+  onResetTasks,
+  isResettingTasks,
   // FFmpeg Profiles
   ffmpegProfiles,
   activeProfileId,
@@ -149,7 +153,26 @@ export function Sidebar({
             </p>
           )}
 
-          {/* TODO: REMOVE FOR PRODUCTION - Bouton de reset pour les tests */}
+          {/* TODO: REMOVE FOR PRODUCTION - Boutons de reset pour les tests */}
+          {onResetTasks && (
+            <button
+              onClick={() => {
+                if (confirm('Reset Tâches (soft)\n\nCeci va réinitialiser les tâches mais préserver le cache de déduplication.\nLes proxies existants seront réutilisés.\n\nContinuer ?')) {
+                  onResetTasks();
+                }
+              }}
+              disabled={isResettingTasks}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/50 disabled:opacity-50 disabled:cursor-not-allowed text-orange-400 rounded-lg transition-colors text-xs"
+              title="[DEV] Reset soft - préserve le cache de déduplication"
+            >
+              {isResettingTasks ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <FolderSync className="w-4 h-4" />
+              )}
+              Reset Tâches
+            </button>
+          )}
           {onResetDb && (
             <button
               onClick={() => {

@@ -46,6 +46,7 @@ import {
   resumeAllWorkers,
   // TODO: REMOVE FOR PRODUCTION - Debug/test only
   resetDatabase,
+  resetTasks,
 } from './services/api';
 import type { PipelineMode, FFmpegProfile, WorkersSummary } from './services/api';
 
@@ -74,6 +75,7 @@ function Dashboard() {
   const [syncResult, setSyncResult] = useState<{ created: number; skipped: number } | null>(null);
   // TODO: REMOVE FOR PRODUCTION - Debug/test only
   const [isResetting, setIsResetting] = useState(false);
+  const [isResettingTasks, setIsResettingTasks] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
 
   // Pipeline mode state
@@ -97,9 +99,15 @@ function Dashboard() {
   // Charger les données
   const loadData = useCallback(async () => {
     try {
+      // v1.1.0: Ajout .catch() pour éviter que Promise.all échoue entièrement
+      const defaultStats: PrepStats = {
+        task_stats: {},
+        proxy_stats: {},
+        queue_paused: false,
+      };
       const [tasksData, statsData, workerData, modeData, workersResult, healthResult, b1HealthResult] = await Promise.all([
-        fetchTasks(),
-        fetchStats(),
+        fetchTasks().catch(() => ({ tasks: [] })),
+        fetchStats().catch(() => defaultStats),
         fetchWorkerStatus().catch(() => null),
         fetchPipelineMode().catch(() => ({ mode: 'MANUAL' as PipelineMode })),
         fetchWorkersStatus().catch(() => null),
@@ -203,6 +211,21 @@ function Dashboard() {
       toast.error(err instanceof Error ? err.message : 'Erreur reset');
     } finally {
       setIsResetting(false);
+    }
+  };
+
+  // TODO: REMOVE FOR PRODUCTION - Debug/test only
+  const handleResetTasks = async () => {
+    setIsResettingTasks(true);
+    try {
+      const result = await resetTasks();
+      toast.success(`Tâches réinitialisées. Cache dedup préservé (${result.preserved.dedup_cache} entrées)`);
+      setSyncResult(null);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur reset tasks');
+    } finally {
+      setIsResettingTasks(false);
     }
   };
 
@@ -450,6 +473,8 @@ function Dashboard() {
           syncResult={syncResult}
           onResetDb={handleResetDb}
           isResetting={isResetting}
+          onResetTasks={handleResetTasks}
+          isResettingTasks={isResettingTasks}
           onPauseQueue={handlePauseQueue}
           onResumeQueue={handleResumeQueue}
           onStopWorker={handleStopWorker}
@@ -483,6 +508,8 @@ function Dashboard() {
               syncResult={syncResult}
               onResetDb={handleResetDb}
               isResetting={isResetting}
+              onResetTasks={handleResetTasks}
+              isResettingTasks={isResettingTasks}
               onPauseQueue={handlePauseQueue}
               onResumeQueue={handleResumeQueue}
               onStopWorker={handleStopWorker}

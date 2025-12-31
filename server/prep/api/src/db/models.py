@@ -34,7 +34,7 @@ class TaskStatus(str, Enum):
 class FileClassification(str, Enum):
     """Classification des fichiers."""
     VIDEO_MASTER = "VIDEO_MASTER"       # Vidéo haute qualité à transcoder
-    VIDEO_PROXY = "VIDEO_PROXY"         # Vidéo déjà proxy (ignorée)
+    CAMERA_PROXY = "CAMERA_PROXY"       # Proxy créé par la caméra (ex: SUB/ Sony)
     VIDEO_UNKNOWN = "VIDEO_UNKNOWN"     # Vidéo à clarifier
     AUDIO = "AUDIO"                     # Fichier audio
     PHOTO = "PHOTO"                     # Image
@@ -122,7 +122,7 @@ class Task:
     # Compteurs fichiers
     files_total: int = 0
     files_video_master: int = 0
-    files_video_proxy: int = 0
+    files_camera_proxy: int = 0
     files_audio: int = 0
     files_photo: int = 0
     files_symbiote: int = 0
@@ -171,11 +171,16 @@ class File:
     framerate: Optional[str] = None
     codec_name: Optional[str] = None
     codec_profile: Optional[str] = None
-    pixel_format: Optional[str] = None
+    pix_fmt: Optional[str] = None
     bit_depth: Optional[int] = None
     color_space: Optional[str] = None
     color_transfer: Optional[str] = None
     bitrate: Optional[int] = None
+
+    # v12.9.0: Métadonnées temporelles (pour B4 Edit)
+    timecode_start: Optional[str] = None       # ex: "14:32:17:09"
+    timecode_end: Optional[str] = None         # Calculé: start + duration
+    datetime_recorded: Optional[str] = None    # ISO datetime fallback
 
     # Métadonnées audio
     audio_codec: Optional[str] = None
@@ -306,7 +311,7 @@ class FFmpegProfile:
     # Optionnels
     description: Optional[str] = None
     tune: Optional[str] = None
-    pixel_format: str = "yuv420p"
+    pix_fmt: str = "yuv420p"
     audio_codec: str = "copy"
     audio_bitrate: Optional[str] = None
     container: str = "mov"
@@ -354,7 +359,7 @@ def task_from_row(row: dict) -> Task:
         proxy_error=row.get("proxy_error"),
         files_total=row.get("files_total", 0),
         files_video_master=row.get("files_video_master", 0),
-        files_video_proxy=row.get("files_video_proxy", 0),
+        files_camera_proxy=row.get("files_camera_proxy", 0),
         files_audio=row.get("files_audio", 0),
         files_photo=row.get("files_photo", 0),
         files_symbiote=row.get("files_symbiote", 0),
@@ -416,11 +421,15 @@ def file_from_row(row: dict) -> File:
         framerate=row.get("framerate"),
         codec_name=row.get("codec_name"),
         codec_profile=row.get("codec_profile"),
-        pixel_format=row.get("pixel_format"),
+        pix_fmt=row.get("pix_fmt"),
         bit_depth=row.get("bit_depth"),
         color_space=row.get("color_space"),
         color_transfer=row.get("color_transfer"),
         bitrate=row.get("bitrate"),
+        # v12.9.0: Métadonnées temporelles
+        timecode_start=row.get("timecode_start"),
+        timecode_end=row.get("timecode_end"),
+        datetime_recorded=row.get("datetime_recorded"),
         audio_codec=row.get("audio_codec"),
         audio_channels=row.get("audio_channels"),
         audio_sample_rate=row.get("audio_sample_rate"),
@@ -484,7 +493,7 @@ def profile_from_row(row: dict) -> FFmpegProfile:
         crf=row["crf"],
         description=row.get("description"),
         tune=row.get("tune"),
-        pixel_format=row.get("pixel_format", "yuv420p"),
+        pix_fmt=row.get("pix_fmt", "yuv420p"),
         audio_codec=row.get("audio_codec", "copy"),
         audio_bitrate=row.get("audio_bitrate"),
         container=row.get("container", "mov"),

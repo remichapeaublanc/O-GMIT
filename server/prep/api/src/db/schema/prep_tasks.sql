@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- Compteurs fichiers (mis à jour après scan)
     files_total INTEGER DEFAULT 0,            -- Total fichiers découverts
     files_video_master INTEGER DEFAULT 0,     -- Vidéos à transcoder
-    files_video_proxy INTEGER DEFAULT 0,      -- Vidéos déjà proxy (ignorées)
+    files_camera_proxy INTEGER DEFAULT 0,     -- Proxies créés par la caméra (ex: SUB/ Sony)
     files_audio INTEGER DEFAULT 0,
     files_photo INTEGER DEFAULT 0,
     files_symbiote INTEGER DEFAULT 0,         -- XML, SRT, etc.

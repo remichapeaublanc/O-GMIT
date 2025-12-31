@@ -8,6 +8,7 @@ Date: 2025-12-13
 """
 
 import logging
+import time
 from typing import Optional, List, Dict, Any
 from dataclasses import dataclass
 
@@ -125,24 +126,40 @@ class PrepAPIClient:
         """
         Libère la tâche actuelle.
 
+        Utilise un retry avec backoff exponentiel pour gérer les indisponibilités
+        temporaires de l'API (ex: redémarrage).
+
         Args:
             error: Message d'erreur si échec
 
         Returns:
             True si libération réussie
         """
-        try:
-            params = {"error": error} if error else {}
-            resp = self.session.post(
-                f"{self.base_url}/api/workers/{self.worker_id}/release",
-                params=params,
-                timeout=10
-            )
-            return resp.status_code == 200
+        max_retries = 5
+        params = {"error": error} if error else {}
 
-        except Exception as e:
-            logger.error(f"Release task error: {e}")
-            return False
+        for attempt in range(max_retries):
+            try:
+                resp = self.session.post(
+                    f"{self.base_url}/api/workers/{self.worker_id}/release",
+                    params=params,
+                    timeout=10
+                )
+                if resp.status_code == 200:
+                    return True
+                else:
+                    logger.warning(f"Release task failed with status {resp.status_code}")
+            except Exception as e:
+                wait_time = min(2 ** attempt, 30)  # 1, 2, 4, 8, 16, max 30s
+                logger.warning(
+                    f"Release task error (attempt {attempt + 1}/{max_retries}): {e}. "
+                    f"Retry in {wait_time}s..."
+                )
+                if attempt < max_retries - 1:
+                    time.sleep(wait_time)
+
+        logger.error(f"Release task failed after {max_retries} attempts")
+        return False
 
     # =========================================================================
     # FICHIERS

@@ -478,13 +478,13 @@ class PrepQueuesDB:
                     """
                     INSERT INTO ffmpeg_profiles (
                         id, name, description, resolution, codec, preset, crf,
-                        tune, pixel_format, audio_codec, audio_bitrate, container, is_default
+                        tune, pix_fmt, audio_codec, audio_bitrate, container, is_default
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         profile.id, profile.name, profile.description,
                         profile.resolution, profile.codec, profile.preset, profile.crf,
-                        profile.tune, profile.pixel_format, profile.audio_codec,
+                        profile.tune, profile.pix_fmt, profile.audio_codec,
                         profile.audio_bitrate, profile.container,
                         1 if profile.is_default else 0
                     )
@@ -741,6 +741,8 @@ class PrepQueuesDB:
         """
         Un worker-meta réclame une tâche pour le scan.
 
+        Utilise BEGIN IMMEDIATE pour éviter les race conditions.
+
         Args:
             worker_id: ID du worker-meta (1 ou 2)
             task_id: ID de la tâche à scanner
@@ -750,32 +752,48 @@ class PrepQueuesDB:
             True si le claim a réussi
         """
         with self._get_conn() as conn:
-            now = datetime.utcnow().isoformat()
+            # BEGIN IMMEDIATE pour verrouiller immédiatement (évite race conditions)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                now = datetime.utcnow().isoformat()
 
-            # Vérifier que le worker est enabled et disponible
-            worker = self.get_meta_worker(worker_id)
-            if not worker or not worker.enabled:
+                # Vérifier que le worker est enabled et disponible (dans la transaction)
+                row = conn.execute(
+                    "SELECT enabled, current_task_id FROM workers_meta_state WHERE id = ?",
+                    (worker_id,)
+                ).fetchone()
+
+                if not row or not row["enabled"]:
+                    conn.rollback()
+                    return False
+                if row["current_task_id"] is not None:
+                    conn.rollback()
+                    return False
+
+                # Assigner la tâche au worker (atomique avec la vérification)
+                result = conn.execute(
+                    """
+                    UPDATE workers_meta_state SET
+                        current_task_id = ?,
+                        current_folder = ?,
+                        status = 'SCANNING',
+                        started_at = ?
+                    WHERE id = ? AND enabled = 1 AND current_task_id IS NULL
+                    """,
+                    (task_id, folder_path, now, worker_id)
+                )
+
+                if result.rowcount == 0:
+                    conn.rollback()
+                    return False
+
+                conn.commit()
+                return True
+
+            except Exception as e:
+                conn.rollback()
+                logger.error(f"Error in claim_scan_task: {e}")
                 return False
-            if worker.current_task_id is not None:
-                return False
-
-            # Assigner la tâche au worker
-            conn.execute(
-                """
-                UPDATE workers_meta_state SET
-                    current_task_id = ?,
-                    current_folder = ?,
-                    status = 'SCANNING',
-                    started_at = ?
-                WHERE id = ? AND enabled = 1 AND current_task_id IS NULL
-                """,
-                (task_id, folder_path, now, worker_id)
-            )
-            conn.commit()
-
-            # Vérifier que le claim a réussi
-            updated = self.get_meta_worker(worker_id)
-            return updated is not None and updated.current_task_id == task_id
 
     def release_scan_task(
         self,
@@ -936,3 +954,148 @@ class PrepQueuesDB:
             },
             "queue_pending": self.get_pending_count(),
         }
+
+    # =========================================================================
+    # ROBUSTESSE - Cleanup et Watchdog (v3.3.0)
+    # =========================================================================
+
+    def cleanup_orphan_workers(self) -> Dict[str, Any]:
+        """
+        Reset tous les workers orphelins au démarrage de l'API.
+
+        Un worker est orphelin s'il a current_task_id != NULL mais que
+        le container worker n'est plus actif (après restart API).
+
+        Returns:
+            Dict avec le nombre de workers et tâches réinitialisés
+        """
+        results = {
+            "proxy_workers_reset": 0,
+            "scan_workers_reset": 0,
+            "tasks_reset_to_queued": 0,
+            "tasks_reset_to_ready": 0,
+        }
+
+        with self._get_conn() as conn:
+            # 1. Reset proxy workers (workers_state)
+            cursor = conn.execute("""
+                UPDATE workers_state
+                SET status = 'STANDBY',
+                    current_task_id = NULL,
+                    current_file_id = NULL,
+                    current_file_name = NULL,
+                    encoding_percent = 0,
+                    encoding_speed = 0,
+                    encoding_eta_seconds = 0
+                WHERE current_task_id IS NOT NULL
+            """)
+            results["proxy_workers_reset"] = cursor.rowcount
+
+            # 2. Reset scan workers (workers_meta_state)
+            cursor = conn.execute("""
+                UPDATE workers_meta_state
+                SET status = 'STANDBY',
+                    current_task_id = NULL,
+                    current_folder = NULL,
+                    started_at = NULL
+                WHERE current_task_id IS NOT NULL
+            """)
+            results["scan_workers_reset"] = cursor.rowcount
+
+            conn.commit()
+
+        logger.warning(f"🔧 [STARTUP] Cleanup orphan workers: {results}")
+        return results
+
+    def check_dead_workers(self, heartbeat_timeout_seconds: int = 120) -> Dict[str, Any]:
+        """
+        Détecte les workers avec heartbeat expiré (> timeout).
+
+        Appelé périodiquement par l'orchestrateur (watchdog).
+
+        Args:
+            heartbeat_timeout_seconds: Timeout en secondes (défaut: 120s = 2 min)
+
+        Returns:
+            Dict avec les workers détectés comme morts et les actions prises
+        """
+        from datetime import datetime, timedelta
+
+        results = {
+            "dead_proxy_workers": [],
+            "dead_scan_workers": [],
+            "tasks_reset": 0,
+        }
+
+        now = datetime.utcnow()
+        timeout_threshold = now - timedelta(seconds=heartbeat_timeout_seconds)
+        threshold_iso = timeout_threshold.isoformat()
+
+        with self._get_conn() as conn:
+            # 1. Vérifier proxy workers
+            dead_proxy = conn.execute("""
+                SELECT id, current_task_id, last_heartbeat
+                FROM workers_state
+                WHERE current_task_id IS NOT NULL
+                  AND last_heartbeat IS NOT NULL
+                  AND last_heartbeat < ?
+            """, (threshold_iso,)).fetchall()
+
+            for row in dead_proxy:
+                worker_id = row["id"]
+                task_id = row["current_task_id"]
+                results["dead_proxy_workers"].append({
+                    "worker_id": worker_id,
+                    "task_id": task_id,
+                    "last_heartbeat": row["last_heartbeat"]
+                })
+
+                # Reset le worker
+                conn.execute("""
+                    UPDATE workers_state
+                    SET status = 'STANDBY',
+                        current_task_id = NULL,
+                        current_file_id = NULL,
+                        current_file_name = NULL,
+                        encoding_percent = 0
+                    WHERE id = ?
+                """, (worker_id,))
+
+                logger.warning(f"⚠️ [WATCHDOG] Dead proxy worker {worker_id} detected, task {task_id} orphaned")
+
+            # 2. Vérifier scan workers
+            dead_scan = conn.execute("""
+                SELECT id, current_task_id, last_heartbeat
+                FROM workers_meta_state
+                WHERE current_task_id IS NOT NULL
+                  AND last_heartbeat IS NOT NULL
+                  AND last_heartbeat < ?
+            """, (threshold_iso,)).fetchall()
+
+            for row in dead_scan:
+                worker_id = row["id"]
+                task_id = row["current_task_id"]
+                results["dead_scan_workers"].append({
+                    "worker_id": worker_id,
+                    "task_id": task_id,
+                    "last_heartbeat": row["last_heartbeat"]
+                })
+
+                # Reset le worker
+                conn.execute("""
+                    UPDATE workers_meta_state
+                    SET status = 'STANDBY',
+                        current_task_id = NULL,
+                        current_folder = NULL,
+                        started_at = NULL
+                    WHERE id = ?
+                """, (worker_id,))
+
+                logger.warning(f"⚠️ [WATCHDOG] Dead scan worker {worker_id} detected, task {task_id} orphaned")
+
+            conn.commit()
+
+        # Compter le total
+        results["tasks_reset"] = len(results["dead_proxy_workers"]) + len(results["dead_scan_workers"])
+
+        return results

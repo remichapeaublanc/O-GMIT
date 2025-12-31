@@ -104,7 +104,13 @@ class ApiError extends Error {
   }
 }
 
-async function apiFetch<T>(endpoint: string, options?: RequestInit): Promise<T> {
+// v1.1.0: Timeout par défaut pour les requêtes API (15 secondes)
+const DEFAULT_TIMEOUT = 15000;
+
+async function apiFetch<T>(
+  endpoint: string,
+  options?: RequestInit & { timeout?: number }
+): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -115,14 +121,26 @@ async function apiFetch<T>(endpoint: string, options?: RequestInit): Promise<T> 
     headers['X-API-Token'] = token;
   }
 
+  // v1.1.0: AbortController pour timeout
+  const controller = new AbortController();
+  const timeout = options?.timeout ?? DEFAULT_TIMEOUT;
+  const timeoutId = setTimeout(() => controller.abort(), timeout);
+
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${endpoint}`, {
       ...options,
       headers,
+      signal: controller.signal,
     });
-  } catch {
+  } catch (error) {
+    clearTimeout(timeoutId);
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new ApiError(`Timeout après ${timeout / 1000}s`, 408);
+    }
     throw new ApiError('Connexion au serveur perdue', 0);
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   if (response.status === 401 && AUTH_ENABLED) {
@@ -698,45 +716,55 @@ export const fetchWorkerById = (workerId: number): Promise<WorkerInfo> =>
   apiFetch(`/workers/${workerId}`);
 
 // Récupérer le statut worker pour App.tsx (format WorkerStatus de types/api.ts)
-// Retourne les infos du worker actif avec encoding_progress
+// v12.8.0: Retourne les infos de TOUS les workers actifs avec encoding_progress par task_id
 export const fetchWorkerStatus = async (): Promise<TypesWorkerStatus | null> => {
   try {
     const summary = await fetchWorkersStatus();
-    const workingWorker = summary.workers.find((w: WorkerInfo) => w.status === 'WORKING');
+    // v12.8.0: Collecter TOUS les workers actifs (pas seulement le premier)
+    const workingWorkers = summary.workers.filter((w: WorkerInfo) => w.status === 'WORKING');
 
-    if (!workingWorker) {
+    // Construire le map encoding_progress par task_id
+    const encodingProgressMap: Record<string, EncodingProgress> = {};
+    for (const worker of workingWorkers) {
+      const taskId = worker.current_task_id?.toString();
+      if (taskId && worker.encoding_percent !== null) {
+        encodingProgressMap[taskId] = {
+          task_id: taskId,
+          rush_id: null,
+          current_file: worker.current_file_name,
+          progress_percent: worker.encoding_percent || 0,
+          progress_eta_seconds: worker.encoding_eta_seconds || 0,
+          encoding_speed: worker.encoding_speed || 0,
+          source_duration_ms: 0,
+          timestamp: new Date().toISOString(),
+          age_seconds: 0,
+        };
+      }
+    }
+
+    if (workingWorkers.length === 0) {
       return {
         running: false,
         last_heartbeat: null,
         seconds_since_heartbeat: 0,
         current_file: null,
         stop_requested: summary.global_pause,
-        encoding_progress: null,
+        encoding_progress: {},
         message: 'Aucun worker actif',
       };
     }
 
-    // Construire encoding_progress si disponible
-    const encodingProgress: EncodingProgress | null = workingWorker.encoding_percent !== null ? {
-      task_id: workingWorker.current_task_id?.toString() || null,
-      rush_id: null,
-      current_file: workingWorker.current_file_name,
-      progress_percent: workingWorker.encoding_percent || 0,
-      progress_eta_seconds: workingWorker.encoding_eta_seconds || 0,
-      encoding_speed: workingWorker.encoding_speed || 0,
-      source_duration_ms: 0,
-      timestamp: new Date().toISOString(),
-      age_seconds: 0,
-    } : null;
+    // Prendre le premier worker pour les infos générales (rétrocompatibilité)
+    const firstWorker = workingWorkers[0];
 
     return {
       running: true,
-      last_heartbeat: workingWorker.last_heartbeat || null,
+      last_heartbeat: firstWorker.last_heartbeat || null,
       seconds_since_heartbeat: 0,
-      current_file: workingWorker.current_file_name,
-      stop_requested: summary.global_pause || workingWorker.paused,
-      encoding_progress: encodingProgress,
-      message: `Worker ${workingWorker.id} actif`,
+      current_file: firstWorker.current_file_name,
+      stop_requested: summary.global_pause || firstWorker.paused,
+      encoding_progress: encodingProgressMap,
+      message: `${workingWorkers.length} worker(s) actif(s)`,
     };
   } catch {
     return null;
@@ -846,3 +874,30 @@ export interface ResetResult {
  */
 export const resetDatabase = (): Promise<ResetResult> =>
   apiFetch('/debug/reset', { method: 'POST' });
+
+export interface ResetTasksResult {
+  status: string;
+  message: string;
+  deleted: {
+    tasks: number;
+    history: number;
+    files: number;
+    proxies: number;
+    symbiotes: number;
+    queue: number;
+    workers_reset: number;
+  };
+  preserved: {
+    dedup_cache: number;
+    proxy_files_on_disk: string;
+  };
+}
+
+/**
+ * [DEV ONLY] Reset "soft" : réinitialise les tâches mais préserve le cache de déduplication.
+ * Les proxies existants sur disque seront réutilisés lors de la régénération.
+ *
+ * TODO: REMOVE FOR PRODUCTION
+ */
+export const resetTasks = (): Promise<ResetTasksResult> =>
+  apiFetch('/debug/reset-tasks', { method: 'POST' });

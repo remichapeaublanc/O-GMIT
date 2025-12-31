@@ -1,8 +1,8 @@
 # Module Prep (Brique 2) - Documentation
 
-**Version:** 3.1.0
-**Date:** 15 décembre 2025
-**Statut:** Fonctionnel (~90% complet)
+**Version:** 3.3.0
+**Date:** 31 décembre 2025
+**Statut:** Production (robuste)
 
 ## Vue d'ensemble
 
@@ -24,8 +24,9 @@ Le Module Prep transforme les rushes bruts sauvegardés par la Brique 1 en un en
 | Document | Description | Statut |
 |----------|-------------|--------|
 | `../CLAUDE.md` | **Contexte principal Claude Code** | ✅ À jour |
-| `AUDIT_B2_FINAL_2025-12-15.md` | Audit de référence | ✅ Actuel |
-| `SPEC_WORKERS_ARCHITECTURE_v1.md` | Architecture multi-workers | ✅ Implémenté |
+| `AUDIT_B2_FINAL_2025-12-15.md` | Audit de référence (décembre) | ✅ Historique |
+| `audits/AUDIT_B2_CORRECTIONS_2025-12-31.md` | **Corrections robustesse v3.3.0** | ✅ Actuel |
+| `SPEC_WORKERS_ARCHITECTURE_v1.md` | Architecture multi-workers | ✅ Production v1.1.0 |
 | `TODO_FUTURES_AMELIORATIONS.md` | Améliorations futures | ✅ Actuel |
 
 ### Spécifications techniques
@@ -91,4 +92,4 @@ Les anciens audits et documents de migration sont dans `archives/`.
 
 ---
 
-*Document mis à jour le 15 décembre 2025*
+*Document mis à jour le 31 décembre 2025*

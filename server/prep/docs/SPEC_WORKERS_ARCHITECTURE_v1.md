@@ -1,9 +1,9 @@
 # Spécification Architecture Multi-Workers Proxy
 
-**Version:** 1.0.0
-**Date:** 2025-12-12
+**Version:** 1.1.0
+**Date:** 2025-12-31
 **Auteur:** Claude + Rémi Chapeaublanc
-**Statut:** Draft - En attente de validation
+**Statut:** Production
 
 ---
 
@@ -1472,6 +1472,36 @@ AFFICHAGE DASHBOARD :
   [Réessayer] [Archiver]
 ```
 
+### 11.4 Mecanismes de Robustesse (v1.1.0)
+
+```
+VALIDATION VARIABLES ENVIRONNEMENT :
+────────────────────────────────────
+  • _safe_int() : Parse POLL_INTERVAL, MAX_CONCURRENT, WORKER_ID avec fallback
+  • Si valeur invalide → utilise valeur par défaut + log warning
+  • Empêche crash au démarrage si config Docker incorrecte
+
+
+FERMETURE PROPRE DES PIPES :
+────────────────────────────
+  • En cas d'exception FFmpeg, fermeture explicite de stderr
+  • Évite les processus zombies et threads bloqués
+  • Libération correcte des ressources
+
+
+RETRY FFPROBE :
+───────────────
+  • _run_ffprobe_with_retry() : 2 tentatives, timeout doublé au retry
+  • Gros fichiers (25+ GB) sous charge NAS peuvent timeout au 1er essai
+  • Timeout initial : 120s, retry : 240s
+
+
+VALIDATION LOG_LEVEL :
+──────────────────────
+  • Whitelist : DEBUG, INFO, WARNING, ERROR, CRITICAL
+  • Fallback sur INFO si valeur invalide
+```
+
 ---
 
 ## 12. Évolutions Futures
@@ -1642,6 +1672,6 @@ Phase 5 : Tests
 
 ---
 
-**Document préparé pour validation avant implémentation.**
+**Document en production.**
 
-*Dernière mise à jour : 2025-12-12*
+*Dernière mise à jour : 2025-12-31*

@@ -57,6 +57,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         db = get_db()
         logger.info(f"Bases de données initialisées dans {db.data_dir}")
+
+        # v3.3.0: Cleanup des workers orphelins au démarrage
+        # (workers avec current_task_id != NULL après restart API)
+        cleanup_result = db.queues.cleanup_orphan_workers()
+        if cleanup_result["proxy_workers_reset"] > 0 or cleanup_result["scan_workers_reset"] > 0:
+            logger.warning(f"🔧 [STARTUP] Workers orphelins réinitialisés: {cleanup_result}")
+        else:
+            logger.info("✅ Aucun worker orphelin détecté")
+
+        # v3.3.0: Cleanup des tâches orphelines (PROXYING→QUEUED, SCANNING→READY)
+        tasks_cleanup = db.tasks.cleanup_orphan_tasks()
+        if tasks_cleanup["proxying_to_queued"] > 0 or tasks_cleanup["scanning_to_ready"] > 0:
+            logger.warning(f"🔧 [STARTUP] Tâches orphelines réinitialisées: {tasks_cleanup}")
+
     except Exception as e:
         logger.error(f"Erreur initialisation bases de données: {e}")
         raise

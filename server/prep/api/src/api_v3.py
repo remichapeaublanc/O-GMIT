@@ -145,7 +145,7 @@ class ScanResult(BaseModel):
     # Format worker-meta: listes par catégorie
     source_path: Optional[str] = None
     video_masters: Optional[List[Dict[str, Any]]] = None
-    video_proxies: Optional[List[Dict[str, Any]]] = None
+    camera_proxies: Optional[List[Dict[str, Any]]] = None
     video_unknown: Optional[List[Dict[str, Any]]] = None
     audio_files: Optional[List[Dict[str, Any]]] = None
     photo_files: Optional[List[Dict[str, Any]]] = None
@@ -1129,13 +1129,31 @@ def _convert_worker_meta_file(f: Dict, classification: str, source_path: str) ->
         "classification": classification,
         "classification_reason": f.get("reason", ""),
         "metadata": {
+            # Dimensions et durée
             "duration_ms": f.get("duration_ms"),
             "width": f.get("width"),
             "height": f.get("height"),
             "framerate": f.get("framerate"),
+            # Codec vidéo
             "codec_name": f.get("codec_video"),
-            "pixel_format": None,
+            "codec_profile": f.get("codec_profile"),
+            "pix_fmt": f.get("pix_fmt"),
+            "bit_depth": f.get("bit_depth"),
             "bitrate": f.get("avg_bitrate"),
+            # Couleur
+            "color_space": f.get("color_space"),
+            "color_transfer": f.get("color_transfer"),
+            # Audio
+            "audio_codec": f.get("codec_audio"),
+            "audio_channels": f.get("audio_channels"),
+            "audio_sample_rate": f.get("audio_sample_rate"),
+            # v12.9.0: Métadonnées temporelles pour B4 Edit
+            "timecode_start": f.get("timecode_start"),
+            "timecode_end": f.get("timecode_end"),
+            "datetime_recorded": f.get("datetime_recorded"),
+            # v3.3.0: Dates fichier système (os.stat)
+            "file_created_at": f.get("file_created_at"),
+            "file_modified_at": f.get("file_modified_at"),
         }
     }
 
@@ -1147,7 +1165,7 @@ async def submit_scan_result(data: ScanResult):
 
     Accepte deux formats:
     - Format API: {task_id, files: [...]}
-    - Format worker-meta: {task_id, video_masters: [...], video_proxies: [...], ...}
+    - Format worker-meta: {task_id, video_masters: [...], camera_proxies: [...], ...}
     """
     db = get_db()
 
@@ -1166,8 +1184,8 @@ async def submit_scan_result(data: ScanResult):
 
         for f in (data.video_masters or []):
             all_files.append(_convert_worker_meta_file(f, "VIDEO_MASTER", source_path))
-        for f in (data.video_proxies or []):
-            all_files.append(_convert_worker_meta_file(f, "VIDEO_PROXY", source_path))
+        for f in (data.camera_proxies or []):
+            all_files.append(_convert_worker_meta_file(f, "CAMERA_PROXY", source_path))
         for f in (data.video_unknown or []):
             all_files.append(_convert_worker_meta_file(f, "VIDEO_UNKNOWN", source_path))
         for f in (data.audio_files or []):
@@ -1205,13 +1223,31 @@ async def submit_scan_result(data: ScanResult):
         if meta:
             db.files.update_file_metadata(
                 file_id=file_id,
+                # Dimensions et durée
                 duration_ms=meta.get("duration_ms"),
                 width=meta.get("width"),
                 height=meta.get("height"),
                 framerate=meta.get("framerate"),
+                # Codec vidéo
                 codec_name=meta.get("codec_name"),
-                pixel_format=meta.get("pixel_format"),
+                codec_profile=meta.get("codec_profile"),
+                pix_fmt=meta.get("pix_fmt"),
+                bit_depth=meta.get("bit_depth"),
                 bitrate=meta.get("bitrate"),
+                # Couleur
+                color_space=meta.get("color_space"),
+                color_transfer=meta.get("color_transfer"),
+                # Audio
+                audio_codec=meta.get("audio_codec"),
+                audio_channels=meta.get("audio_channels"),
+                audio_sample_rate=meta.get("audio_sample_rate"),
+                # v12.9.0: Métadonnées temporelles
+                timecode_start=meta.get("timecode_start"),
+                timecode_end=meta.get("timecode_end"),
+                datetime_recorded=meta.get("datetime_recorded"),
+                # v3.3.0: Dates fichier système
+                file_created_at=meta.get("file_created_at"),
+                file_modified_at=meta.get("file_modified_at"),
             )
 
     # Terminer le scan
@@ -1219,7 +1255,7 @@ async def submit_scan_result(data: ScanResult):
         task_id=data.task_id,
         files_total=len(all_files),
         files_video_master=counts.get("VIDEO_MASTER", 0),
-        files_video_proxy=counts.get("VIDEO_PROXY", 0),
+        files_camera_proxy=counts.get("CAMERA_PROXY", 0),
         files_audio=counts.get("AUDIO", 0),
         files_photo=counts.get("PHOTO", 0),
         files_symbiote=counts.get("SYMBIOTE", 0),
@@ -1270,15 +1306,22 @@ async def submit_proxy_result(data: ProxyResult):
     )
 
     # Mettre à jour les compteurs de la tâche
+    # IMPORTANT: Ne pas incrémenter si le proxy était déjà traité (évite doublons comme 3/2)
     task = db.tasks.get_task(file.task_id)
     if task:
-        completed = task.proxies_completed + (1 if data.success else 0)
-        failed = task.proxies_failed + (0 if data.success else 1)
-        db.tasks.update_proxy_progress(
-            task_id=file.task_id,
-            proxies_completed=completed,
-            proxies_failed=failed
-        )
+        already_counted = proxy.status in ("DONE", "FAILED", "SKIPPED")
+
+        if not already_counted:
+            completed = task.proxies_completed + (1 if data.success else 0)
+            failed = task.proxies_failed + (0 if data.success else 1)
+            db.tasks.update_proxy_progress(
+                task_id=file.task_id,
+                proxies_completed=completed,
+                proxies_failed=failed
+            )
+        else:
+            completed = task.proxies_completed
+            failed = task.proxies_failed
 
         # Vérifier si la tâche est terminée
         if completed + failed >= task.proxies_total:
@@ -2433,7 +2476,7 @@ def _task_to_dict(task) -> dict:
         # Compteurs après scan
         "files_total": task.files_total,
         "files_video_master": task.files_video_master,
-        "files_video_proxy": task.files_video_proxy,
+        "files_camera_proxy": task.files_camera_proxy,
         "files_audio": task.files_audio,
         "files_photo": task.files_photo,
         "files_symbiote": task.files_symbiote,
@@ -2604,6 +2647,167 @@ async def debug_reset_database(
     except Exception as e:
         logger.error(f"[DEBUG] Reset failed: {e}")
         raise HTTPException(500, f"Reset failed: {str(e)}")
+
+
+@router.post("/debug/reset-tasks")
+async def debug_reset_tasks_only(
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_admin())
+):
+    """
+    [DEV ONLY] Reset "soft" : réinitialise les tâches et fichiers, préserve le cache de déduplication.
+    🔒 ADMIN REQUIS - Cette action est réservée aux administrateurs.
+    🔒 GATED - Nécessite DEBUG_ENDPOINTS_ENABLED=true
+
+    PRÉSERVE:
+    - prep_files.db : deduplication_cache (hash → chemin proxy)
+    - prep_queues.db : global_config, ffmpeg_profiles
+    - Fichiers proxy sur disque (PROXIES/)
+
+    EFFACE:
+    - prep_tasks.db : tasks, task_history
+    - prep_files.db : files, proxies, symbiotes (entrées BDD seulement)
+    - prep_queues.db : file_queue
+    - Nettoie workers_state.current_task_id
+
+    Permet de réimporter les tâches depuis B1. Lors de la génération proxy,
+    le worker vérifiera le cache de déduplication et copiera les proxies
+    existants au lieu de les régénérer (~50ms vs plusieurs minutes).
+    """
+    # SEC: Gate debug endpoints in production
+    if not DEBUG_ENDPOINTS_ENABLED:
+        raise HTTPException(
+            status_code=403,
+            detail="Debug endpoints are disabled. Set DEBUG_ENDPOINTS_ENABLED=true to enable."
+        )
+
+    logger.warning(f"🟠 [ADMIN] Tasks-only reset initiated by {token_info.get('name')} ({token_info.get('role')})")
+    db = get_db()
+
+    results = {
+        "tasks_deleted": 0,
+        "history_deleted": 0,
+        "files_deleted": 0,
+        "proxies_deleted": 0,
+        "symbiotes_deleted": 0,
+        "queue_cleared": 0,
+        "workers_reset": 0,
+        "dedup_cache_preserved": 0,
+    }
+
+    try:
+        # 1. Vider la file_queue
+        with db.queues._get_conn() as conn:
+            cursor = conn.execute("DELETE FROM file_queue")
+            results["queue_cleared"] = cursor.rowcount
+            conn.commit()
+
+        # 2. Nettoyer les workers proxy (enlever current_task_id)
+        with db.queues._get_conn() as conn:
+            cursor = conn.execute("""
+                UPDATE workers_state
+                SET status = 'STANDBY',
+                    current_task_id = NULL,
+                    current_file_id = NULL,
+                    current_file_name = NULL,
+                    encoding_percent = 0,
+                    encoding_speed = 0,
+                    encoding_eta_seconds = 0
+                WHERE current_task_id IS NOT NULL
+            """)
+            results["workers_reset"] = cursor.rowcount
+
+            # 2b. Nettoyer les scan workers (workers_meta_state)
+            cursor = conn.execute("""
+                UPDATE workers_meta_state
+                SET status = 'STANDBY',
+                    current_task_id = NULL,
+                    current_folder = NULL
+                WHERE current_task_id IS NOT NULL
+            """)
+            results["scan_workers_reset"] = cursor.rowcount
+            conn.commit()
+
+        # 3. Vider proxies, symbiotes, files (dans cet ordre pour les FK)
+        with db.files._get_conn() as conn:
+            cursor = conn.execute("DELETE FROM proxies")
+            results["proxies_deleted"] = cursor.rowcount
+            cursor = conn.execute("DELETE FROM symbiotes")
+            results["symbiotes_deleted"] = cursor.rowcount
+            cursor = conn.execute("DELETE FROM files")
+            results["files_deleted"] = cursor.rowcount
+            # NE PAS toucher à deduplication_cache !
+            conn.commit()
+
+        # 4. Vider les tâches et l'historique
+        with db.tasks._get_conn() as conn:
+            cursor = conn.execute("DELETE FROM tasks")
+            results["tasks_deleted"] = cursor.rowcount
+            cursor = conn.execute("DELETE FROM task_history")
+            results["history_deleted"] = cursor.rowcount
+            conn.commit()
+
+        # 5. Compter le cache de déduplication préservé
+        with db.files._get_conn() as conn:
+            results["dedup_cache_preserved"] = conn.execute(
+                "SELECT COUNT(*) FROM deduplication_cache"
+            ).fetchone()[0]
+
+        logger.warning(f"[DEBUG] Tasks-only reset: {results}")
+
+        return {
+            "status": "reset_tasks_complete",
+            "message": f"Réinitialisation effectuée. Cache de déduplication préservé ({results['dedup_cache_preserved']} entrées).",
+            "deleted": {
+                "tasks": results["tasks_deleted"],
+                "history": results["history_deleted"],
+                "files": results["files_deleted"],
+                "proxies": results["proxies_deleted"],
+                "symbiotes": results["symbiotes_deleted"],
+                "queue": results["queue_cleared"],
+                "workers_reset": results["workers_reset"],
+                "scan_workers_reset": results["scan_workers_reset"],
+            },
+            "preserved": {
+                "dedup_cache": results["dedup_cache_preserved"],
+                "proxy_files_on_disk": "Non supprimés (PROXIES/)"
+            }
+        }
+
+    except Exception as e:
+        logger.error(f"[DEBUG] Tasks reset failed: {e}")
+        raise HTTPException(500, f"Tasks reset failed: {str(e)}")
+
+
+@router.post("/debug/reindex-dedup")
+async def debug_reindex_dedup_cache(
+    token_info: Dict = Depends(verify_token),
+    _: None = Depends(require_admin())
+):
+    """
+    [ADMIN] Reconstruit le cache de déduplication depuis les proxies existants.
+
+    Scanne la table proxies et ajoute au cache tous les proxies DONE
+    qui ont un source_hash valide. Utile après un reset ou une migration.
+
+    Returns:
+        Dict avec statistiques de réindexation
+    """
+    logger.warning(f"🔄 [ADMIN] Reindex dedup cache initiated by {token_info.get('username', 'unknown')}")
+
+    try:
+        db = get_db()
+        result = db.files.reindex_dedup_cache()
+
+        return {
+            "status": "reindex_complete",
+            "message": f"Cache de déduplication reconstruit: {result['entries_added']} entrées ajoutées",
+            "details": result
+        }
+
+    except Exception as e:
+        logger.error(f"[DEBUG] Reindex dedup failed: {e}")
+        raise HTTPException(500, f"Reindex dedup failed: {str(e)}")
 
 
 # =============================================================================

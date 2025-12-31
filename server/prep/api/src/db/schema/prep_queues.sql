@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS ffmpeg_profiles (
     preset TEXT NOT NULL DEFAULT 'ultrafast',
     crf INTEGER NOT NULL DEFAULT 26,
     tune TEXT DEFAULT 'fastdecode',
-    pixel_format TEXT DEFAULT 'yuv420p',
+    pix_fmt TEXT DEFAULT 'yuv420p',
 
     -- Paramètres audio
     audio_codec TEXT DEFAULT 'copy',
@@ -241,9 +241,10 @@ CREATE TABLE IF NOT EXISTS workers_meta_state (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- Initialiser les 2 workers-meta (worker 1 activé par défaut)
+-- Initialiser les 2 workers-meta (les deux activés par défaut pour parallélisme)
+-- v3.4.0: Worker 2 activé par défaut pour permettre le scan parallèle
 INSERT OR IGNORE INTO workers_meta_state (id, enabled, status) VALUES (1, 1, 'STANDBY');
-INSERT OR IGNORE INTO workers_meta_state (id, enabled, status) VALUES (2, 0, 'DISABLED');
+INSERT OR IGNORE INTO workers_meta_state (id, enabled, status) VALUES (2, 1, 'STANDBY');
 
 -- -----------------------------------------------------------------------------
 -- Trigger: updated_at automatique pour workers_meta_state

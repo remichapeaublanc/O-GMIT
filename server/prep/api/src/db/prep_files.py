@@ -64,6 +64,36 @@ class PrepFilesDB:
             conn.executescript(schema_sql)
             conn.commit()
 
+        # v12.9.0: Migration automatique des colonnes timecode
+        self._migrate_schema()
+
+    def _migrate_schema(self):
+        """
+        v12.9.0: Ajoute les colonnes manquantes pour les mises à jour de schéma.
+        Permet la migration sans perte de données des bases existantes.
+        """
+        # Colonnes à ajouter avec leur définition SQL
+        expected_columns = {
+            "timecode_start": "TEXT",
+            "timecode_end": "TEXT",
+            "datetime_recorded": "TEXT",
+        }
+
+        with self._get_conn() as conn:
+            # Récupérer les colonnes existantes
+            cursor = conn.execute("PRAGMA table_info(files)")
+            existing_columns = {row["name"] for row in cursor.fetchall()}
+
+            # Ajouter les colonnes manquantes
+            for col_name, col_def in expected_columns.items():
+                if col_name not in existing_columns:
+                    try:
+                        conn.execute(f"ALTER TABLE files ADD COLUMN {col_name} {col_def}")
+                        conn.commit()
+                        logger.info(f"[Migration v12.9.0] Colonne '{col_name}' ajoutée à la table files")
+                    except Exception as e:
+                        logger.warning(f"[Migration] Erreur ajout colonne '{col_name}': {e}")
+
     # =========================================================================
     # FICHIERS
     # =========================================================================
@@ -81,13 +111,13 @@ class PrepFilesDB:
         mime_type: Optional[str] = None,
     ) -> int:
         """
-        Ajoute un fichier découvert.
+        Ajoute ou met à jour un fichier découvert.
 
         Returns:
-            ID du fichier créé
+            ID du fichier créé ou existant
         """
         with self._get_conn() as conn:
-            cursor = conn.execute(
+            conn.execute(
                 """
                 INSERT INTO files (
                     task_id, filename, relative_path, absolute_path,
@@ -107,7 +137,13 @@ class PrepFilesDB:
                 )
             )
             conn.commit()
-            return cursor.lastrowid
+
+            # v3.3.0: Récupérer l'ID correct (lastrowid = 0 lors d'un UPDATE)
+            row = conn.execute(
+                "SELECT id FROM files WHERE task_id = ? AND relative_path = ?",
+                (task_id, relative_path)
+            ).fetchone()
+            return row[0] if row else 0
 
     def get_file(self, file_id: int) -> Optional[File]:
         """Récupère un fichier par son ID."""
@@ -153,7 +189,7 @@ class PrepFilesDB:
         framerate: Optional[str] = None,
         codec_name: Optional[str] = None,
         codec_profile: Optional[str] = None,
-        pixel_format: Optional[str] = None,
+        pix_fmt: Optional[str] = None,
         bit_depth: Optional[int] = None,
         color_space: Optional[str] = None,
         color_transfer: Optional[str] = None,
@@ -161,6 +197,13 @@ class PrepFilesDB:
         audio_codec: Optional[str] = None,
         audio_channels: Optional[int] = None,
         audio_sample_rate: Optional[int] = None,
+        # v12.9.0: Métadonnées temporelles
+        timecode_start: Optional[str] = None,
+        timecode_end: Optional[str] = None,
+        datetime_recorded: Optional[str] = None,
+        # v3.3.0: Dates fichier système
+        file_created_at: Optional[str] = None,
+        file_modified_at: Optional[str] = None,
     ):
         """Met à jour les métadonnées d'un fichier (ffprobe)."""
         with self._get_conn() as conn:
@@ -174,7 +217,7 @@ class PrepFilesDB:
                     framerate = COALESCE(?, framerate),
                     codec_name = COALESCE(?, codec_name),
                     codec_profile = COALESCE(?, codec_profile),
-                    pixel_format = COALESCE(?, pixel_format),
+                    pix_fmt = COALESCE(?, pix_fmt),
                     bit_depth = COALESCE(?, bit_depth),
                     color_space = COALESCE(?, color_space),
                     color_transfer = COALESCE(?, color_transfer),
@@ -182,14 +225,21 @@ class PrepFilesDB:
                     audio_codec = COALESCE(?, audio_codec),
                     audio_channels = COALESCE(?, audio_channels),
                     audio_sample_rate = COALESCE(?, audio_sample_rate),
+                    timecode_start = COALESCE(?, timecode_start),
+                    timecode_end = COALESCE(?, timecode_end),
+                    datetime_recorded = COALESCE(?, datetime_recorded),
+                    file_created_at = COALESCE(?, file_created_at),
+                    file_modified_at = COALESCE(?, file_modified_at),
                     analyzed_at = ?
                 WHERE id = ?
                 """,
                 (
                     duration_ms, width, height, framerate, codec_name,
-                    codec_profile, pixel_format, bit_depth, color_space,
+                    codec_profile, pix_fmt, bit_depth, color_space,
                     color_transfer, bitrate, audio_codec, audio_channels,
-                    audio_sample_rate, now, file_id
+                    audio_sample_rate, timecode_start, timecode_end,
+                    datetime_recorded, file_created_at, file_modified_at,
+                    now, file_id
                 )
             )
             conn.commit()
@@ -454,6 +504,69 @@ class PrepFilesDB:
                 (source_hash, proxy_id, proxy_path, source_size, source_duration_ms)
             )
             conn.commit()
+
+    def reindex_dedup_cache(self) -> Dict[str, Any]:
+        """
+        Reconstruit le cache de déduplication depuis les proxies existants.
+
+        Scanne la table proxies et ajoute au cache tous les proxies DONE
+        qui ont un source_hash valide.
+
+        Returns:
+            Dict avec le nombre d'entrées ajoutées et détails
+        """
+        results = {
+            "proxies_scanned": 0,
+            "entries_added": 0,
+            "entries_skipped_no_hash": 0,
+            "entries_skipped_no_path": 0,
+        }
+
+        with self._get_conn() as conn:
+            # Récupérer tous les proxies DONE avec leur source_hash
+            rows = conn.execute("""
+                SELECT p.id, p.proxy_path, p.source_hash, p.proxy_size,
+                       f.file_size as source_size, f.duration_ms as source_duration_ms
+                FROM proxies p
+                LEFT JOIN files f ON p.file_id = f.id
+                WHERE p.status = 'DONE'
+            """).fetchall()
+
+            results["proxies_scanned"] = len(rows)
+
+            for row in rows:
+                source_hash = row["source_hash"]
+                proxy_path = row["proxy_path"]
+
+                if not source_hash:
+                    results["entries_skipped_no_hash"] += 1
+                    continue
+
+                if not proxy_path:
+                    results["entries_skipped_no_path"] += 1
+                    continue
+
+                # Ajouter au cache (upsert)
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO deduplication_cache (
+                        source_hash, proxy_id, proxy_path, source_size, source_duration_ms
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        source_hash,
+                        row["id"],
+                        proxy_path,
+                        row["source_size"],
+                        row["source_duration_ms"]
+                    )
+                )
+                results["entries_added"] += 1
+
+            conn.commit()
+
+        logger.info(f"🔄 [REINDEX] Cache déduplication reconstruit: {results}")
+        return results
 
     # =========================================================================
     # SYMBIOTES

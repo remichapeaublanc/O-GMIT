@@ -382,7 +382,7 @@ class PrepTasksDB:
         task_id: int,
         files_total: int,
         files_video_master: int,
-        files_video_proxy: int = 0,
+        files_camera_proxy: int = 0,
         files_audio: int = 0,
         files_photo: int = 0,
         files_symbiote: int = 0,
@@ -404,7 +404,7 @@ class PrepTasksDB:
                     scan_error = ?,
                     files_total = ?,
                     files_video_master = ?,
-                    files_video_proxy = ?,
+                    files_camera_proxy = ?,
                     files_audio = ?,
                     files_photo = ?,
                     files_symbiote = ?,
@@ -415,7 +415,7 @@ class PrepTasksDB:
                 """,
                 (
                     new_status, now, error,
-                    files_total, files_video_master, files_video_proxy,
+                    files_total, files_video_master, files_camera_proxy,
                     files_audio, files_photo, files_symbiote, files_system,
                     files_unknown,
                     files_video_master,  # proxies_total = nombre de vidéos master
@@ -877,3 +877,57 @@ class PrepTasksDB:
             completed = row["completed"] or 0
 
             return max(0, total_masters - completed)
+
+    # =========================================================================
+    # CLEANUP ORPHAN TASKS (v3.3.0)
+    # =========================================================================
+
+    def cleanup_orphan_tasks(self) -> Dict[str, Any]:
+        """
+        Reset les tâches orphelines au démarrage de l'API.
+
+        Une tâche est orpheline si:
+        - PROXYING sans worker actif → reset QUEUED
+        - SCANNING sans scanner actif → reset READY
+
+        Appelé après cleanup_orphan_workers() au startup.
+
+        Returns:
+            Dict avec le nombre de tâches réinitialisées
+        """
+        results = {
+            "proxying_to_queued": 0,
+            "scanning_to_ready": 0,
+        }
+
+        with self._get_conn() as conn:
+            # 1. Reset PROXYING → QUEUED
+            cursor = conn.execute("""
+                UPDATE tasks
+                SET status = 'QUEUED',
+                    assigned_worker_id = NULL,
+                    assigned_at = NULL
+                WHERE status = 'PROXYING'
+            """)
+            results["proxying_to_queued"] = cursor.rowcount
+
+            # Ajouter historique pour chaque tâche reset
+            if results["proxying_to_queued"] > 0:
+                now = datetime.utcnow().isoformat()
+                for row in conn.execute("SELECT id FROM tasks WHERE status = 'QUEUED' AND assigned_at IS NULL AND proxy_started_at IS NOT NULL").fetchall():
+                    self._add_history(conn, row["id"], "PROXYING", "QUEUED", "api_startup", "Reset orphan task")
+
+            # 2. Reset SCANNING → READY
+            cursor = conn.execute("""
+                UPDATE tasks
+                SET status = 'READY'
+                WHERE status = 'SCANNING'
+            """)
+            results["scanning_to_ready"] = cursor.rowcount
+
+            conn.commit()
+
+        if results["proxying_to_queued"] > 0 or results["scanning_to_ready"] > 0:
+            logger.warning(f"🔧 [STARTUP] Cleanup orphan tasks: {results}")
+
+        return results

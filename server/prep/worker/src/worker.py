@@ -349,8 +349,14 @@ def ffmpeg_stderr_reader(
         pipe.close()
 
 # Configuration logging
+# v3.3.2: Validation du LOG_LEVEL avec whitelist
+_VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+_log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
+if _log_level not in _VALID_LOG_LEVELS:
+    _log_level = "INFO"  # Fallback sécurisé
+
 logging.basicConfig(
-    level=os.environ.get("LOG_LEVEL", "INFO"),
+    level=_log_level,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger("prep-worker")
@@ -359,11 +365,19 @@ logger = logging.getLogger("prep-worker")
 # Configuration
 # =============================================================================
 
+def _safe_int(env_var: str, default: int) -> int:
+    """Parse int depuis env var avec fallback sécurisé (v3.3.2)."""
+    try:
+        return int(os.environ.get(env_var, str(default)))
+    except (ValueError, TypeError):
+        logging.warning(f"Invalid {env_var} value, using default: {default}")
+        return default
+
 PREP_API_URL = os.environ.get("PREP_API_URL", "http://ogmit-prep-api:9002")
 NAS_ROOT = os.environ.get("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/app/config")
-POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "5"))  # secondes
-MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "1"))  # proxies simultanés par fichier
+POLL_INTERVAL = _safe_int("POLL_INTERVAL", 5)  # secondes
+MAX_CONCURRENT = _safe_int("MAX_CONCURRENT", 1)  # proxies simultanés par fichier
 
 # -----------------------------------------------------------------------------
 # Configuration Workers depuis constants.yaml (v3.2.1)
@@ -387,10 +401,9 @@ def _load_workers_config() -> dict:
 _WORKERS_CONFIG = _load_workers_config()
 
 # Timeout FFmpeg configurable (défaut 2h = 7200s)
-FFMPEG_TIMEOUT = int(os.environ.get(
-    "FFMPEG_TIMEOUT",
-    _WORKERS_CONFIG.get("ffmpeg_timeout_seconds", 7200)
-))
+# v3.3.2: Utilise _safe_int pour validation robuste
+_ffmpeg_timeout_default = _WORKERS_CONFIG.get("ffmpeg_timeout_seconds", 7200)
+FFMPEG_TIMEOUT = _safe_int("FFMPEG_TIMEOUT", _ffmpeg_timeout_default)
 
 # Device QSV configurable (défaut /dev/dri/renderD128)
 QSV_DEVICE = os.environ.get(
@@ -404,7 +417,8 @@ QSV_DEVICE = os.environ.get(
 # WORKER_ID : Identifiant unique du worker (1, 2 ou 3)
 # Chaque worker Docker a son propre WORKER_ID défini dans docker-compose.yml
 # Le worker n'est actif que si enabled=True dans workers_state
-WORKER_ID = int(os.environ.get("WORKER_ID", "1"))
+# v3.3.2: Utilise _safe_int pour validation robuste
+WORKER_ID = _safe_int("WORKER_ID", 1)
 
 
 @dataclass
@@ -845,20 +859,36 @@ class PrepAPIClient:
         """
         Libère une tâche (fin normale, erreur, ou worker désactivé).
 
+        Utilise un retry avec backoff exponentiel pour gérer les indisponibilités
+        temporaires de l'API (ex: redémarrage).
+
         Args:
             worker_id: ID du worker
             task_id: ID de la tâche à libérer
             new_status: QUEUED, COMPLETED, COMPLETED_WITH_ERRORS, ERROR
         """
-        try:
-            resp = self.session.post(
-                f"{self.base_url}/api/workers/{worker_id}/release",
-                params={"task_id": task_id, "new_status": new_status},
-                timeout=10
-            )
-            return resp.status_code == 200
-        except Exception as e:
-            logger.error(f"Erreur release_task: {e}")
+        max_retries = 5
+        for attempt in range(max_retries):
+            try:
+                resp = self.session.post(
+                    f"{self.base_url}/api/workers/{worker_id}/release",
+                    params={"task_id": task_id, "new_status": new_status},
+                    timeout=10
+                )
+                if resp.status_code == 200:
+                    return True
+                else:
+                    logger.warning(f"Release task failed with status {resp.status_code}")
+            except Exception as e:
+                wait_time = min(2 ** attempt, 30)  # 1, 2, 4, 8, 16, max 30s
+                logger.warning(
+                    f"Erreur release_task (attempt {attempt + 1}/{max_retries}): {e}. "
+                    f"Retry in {wait_time}s..."
+                )
+                if attempt < max_retries - 1:
+                    time.sleep(wait_time)
+
+        logger.error(f"Release task failed after {max_retries} attempts")
         return False
 
     def get_rushes_for_task(self, task_id: str) -> List[Dict[str, Any]]:
@@ -896,6 +926,80 @@ class PrepAPIClient:
         except Exception as e:
             logger.error(f"Erreur get_rushes_for_task: {e}")
         return []
+
+    # =========================================================================
+    # DÉDUPLICATION (v3.3.0)
+    # =========================================================================
+
+    def check_dedup(self, source_hash: str) -> Optional[Dict[str, Any]]:
+        """
+        Vérifie si un proxy existe déjà pour ce hash source.
+
+        Args:
+            source_hash: Hash SHA256 du fichier source
+
+        Returns:
+            Dict avec proxy_id et proxy_path si trouvé, None sinon
+        """
+        try:
+            resp = self.session.get(
+                f"{self.base_url}/api/dedup/check",
+                params={"hash": source_hash},
+                timeout=5
+            )
+
+            if resp.status_code == 200:
+                data = resp.json()
+                if data.get("found"):
+                    return {
+                        "proxy_id": data.get("proxy_id"),
+                        "proxy_path": data.get("proxy_path")
+                    }
+
+        except Exception as e:
+            logger.debug(f"Check dedup error: {e}")
+
+        return None
+
+    def add_to_dedup_cache(
+        self,
+        source_hash: str,
+        proxy_id: int,
+        proxy_path: str,
+        source_size: int,
+        source_duration_ms: Optional[int] = None
+    ) -> bool:
+        """
+        Ajoute un proxy au cache de déduplication.
+
+        Args:
+            source_hash: Hash SHA256 du fichier source
+            proxy_id: ID du proxy généré
+            proxy_path: Chemin du proxy
+            source_size: Taille du fichier source en bytes
+            source_duration_ms: Durée du fichier source en ms
+
+        Returns:
+            True si ajout réussi
+        """
+        try:
+            resp = self.session.post(
+                f"{self.base_url}/api/dedup/add",
+                json={
+                    "source_hash": source_hash,
+                    "proxy_id": proxy_id,
+                    "proxy_path": proxy_path,
+                    "source_size": source_size,
+                    "source_duration_ms": source_duration_ms
+                },
+                timeout=5
+            )
+            return resp.status_code == 200
+
+        except Exception as e:
+            logger.warning(f"Add to dedup cache error: {e}")
+
+        return False
 
 
 # =============================================================================
@@ -1337,11 +1441,42 @@ def generate_proxy(
 
     except subprocess.TimeoutExpired:
         stop_reader.set()
+        # v3.3.2: Fermer stderr pour débloquer le reader thread
+        if process and process.stderr:
+            try:
+                process.stderr.close()
+            except Exception:
+                pass
+        # v3.3.1: Cleanup - tuer le processus FFmpeg pour éviter les zombies
+        if process and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
         _current_ffmpeg_process = None
         unregister_progress(rush_id)
         return False, "Timeout FFmpeg", None
     except Exception as e:
         stop_reader.set()
+        # v3.3.2: Fermer stderr pour débloquer le reader thread
+        if process and process.stderr:
+            try:
+                process.stderr.close()
+            except Exception:
+                pass
+        # v3.3.1: Cleanup - tuer le processus FFmpeg pour éviter les zombies
+        if process and process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=5)
+            except Exception:
+                try:
+                    process.kill()
+                    process.wait()
+                except Exception:
+                    pass  # Process déjà terminé
         _current_ffmpeg_process = None
         unregister_progress(rush_id)
         return False, str(e), None
@@ -1455,6 +1590,31 @@ def process_rush(
 
     # Calculer le chemin de sortie
     output_path = get_proxy_output_path(source_path, NAS_ROOT, config)
+
+    # ==========================================================================
+    # ÉTAPE 1.5: Vérifier si le proxy existe déjà physiquement (SKIP)
+    # ==========================================================================
+    if os.path.exists(output_path):
+        proxy_size = os.path.getsize(output_path)
+        # Proxy valide si > 500 KB (évite fichiers vides/corrompus)
+        if proxy_size > 500_000:
+            logger.info(f"✓ SKIP: Proxy existe déjà ({proxy_size:,} bytes): {filename}")
+            proxy_path_for_api = output_path.replace(NAS_ROOT, "/nas")
+
+            # Créer l'entrée proxy avec type "skipped"
+            proxy_id = api.create_proxy_entry(
+                rush_id=rush_id,
+                proxy_path=proxy_path_for_api,
+                proxy_size=proxy_size,
+                generation_type="skipped",
+                generation_duration_ms=0,
+            )
+
+            api.update_rush_proxy_status(rush_id, "SKIPPED", proxy_id=proxy_id)
+            api.check_task_completion(task_id)
+            return True, False  # Succès, pas killed
+        else:
+            logger.warning(f"Proxy existant trop petit ({proxy_size} bytes), régénération: {filename}")
 
     # ==========================================================================
     # ÉTAPE 2: Vérifier le cache de déduplication

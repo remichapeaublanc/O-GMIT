@@ -480,7 +480,8 @@ export interface WorkerStatus {
   seconds_since_heartbeat: number;
   current_file: string | null;
   stop_requested: boolean;
-  encoding_progress: EncodingProgress | null;
+  // v12.8.0: Map par task_id pour supporter plusieurs workers en parallèle
+  encoding_progress: Record<string, EncodingProgress>;
   message: string;
 }
 

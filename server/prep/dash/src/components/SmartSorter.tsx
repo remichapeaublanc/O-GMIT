@@ -24,7 +24,8 @@ type GroupBy = 'status' | 'date' | 'project' | 'operator' | 'camera';
 interface SmartSorterProps {
   tasks: PrepTask[];
   pipelineMode: PipelineMode;
-  encodingProgress?: EncodingProgress | null;
+  // v12.8.0: Map par task_id pour supporter plusieurs workers en parallèle
+  encodingProgress?: Record<string, EncodingProgress>;
   onStartScan: (taskId: string) => void;
   onStartProxy: (taskId: string) => void;
   onProcess: (taskId: string) => void;
@@ -566,7 +567,7 @@ export function SmartSorter({
                       key={task.id}
                       task={task}
                       pipelineMode={pipelineMode}
-                      encodingProgress={encodingProgress?.task_id === task.id ? encodingProgress : null}
+                      encodingProgress={encodingProgress?.[task.id] ?? null}
                       onStartScan={onStartScan}
                       onStartProxy={onStartProxy}
                       onProcess={onProcess}

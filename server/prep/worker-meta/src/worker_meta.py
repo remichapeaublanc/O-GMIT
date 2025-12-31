@@ -33,11 +33,28 @@ import yaml
 # Configuration
 # =============================================================================
 
-LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
+
+def _safe_int(env_var: str, default: int) -> int:
+    """Parse int depuis env var avec fallback sécurisé (v2.0.1)."""
+    try:
+        return int(os.environ.get(env_var, str(default)))
+    except (ValueError, TypeError):
+        logging.warning(f"Invalid {env_var} value, using default: {default}")
+        return default
+
+
+# v2.0.1: Validation du LOG_LEVEL avec whitelist
+_VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+_log_level_raw = os.environ.get("LOG_LEVEL", "INFO").upper()
+LOG_LEVEL = _log_level_raw if _log_level_raw in _VALID_LOG_LEVELS else "INFO"
+
 API_URL = os.environ.get("PREP_API_URL", "http://ogmit-prep-api:9002")
-POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "5"))
-MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
-FFPROBE_TIMEOUT = int(os.environ.get("FFPROBE_TIMEOUT", "30"))
+# v2.0.1: Utilise _safe_int pour validation robuste
+POLL_INTERVAL = _safe_int("POLL_INTERVAL", 5)
+MAX_CONCURRENT = _safe_int("MAX_CONCURRENT", 4)
+# v12.8.0: Timeout augmenté de 30s à 120s pour gros fichiers (25+ GB) sous charge NAS
+# v2.0.1: Utilise _safe_int pour validation robuste
+FFPROBE_TIMEOUT = _safe_int("FFPROBE_TIMEOUT", 120)
 
 # =============================================================================
 # Architecture Multi-Workers Meta v1.0 (2025-12-28)
@@ -46,7 +63,8 @@ FFPROBE_TIMEOUT = int(os.environ.get("FFPROBE_TIMEOUT", "30"))
 # Chaque worker Docker a son propre WORKER_META_ID défini dans docker-compose.yml
 # Le worker n'est actif que si enabled=True dans workers_meta_state
 # Si un worker tombe, l'autre peut continuer le traitement
-WORKER_META_ID = int(os.environ.get("WORKER_META_ID", "1"))
+# v2.0.1: Utilise _safe_int pour validation robuste
+WORKER_META_ID = _safe_int("WORKER_META_ID", 1)
 # Chemin du fichier de configuration des catégories de fichiers
 # En Docker: /app/config/file_categories.yaml (monté depuis shared/config/)
 # Si le fichier n'existe pas, _get_default_config() sera utilisé (voir load_config())
@@ -69,7 +87,7 @@ logger = logging.getLogger("worker-meta")
 class FileCategory(Enum):
     """Catégories de fichiers après classification."""
     VIDEO_MASTER = "video_master"
-    VIDEO_PROXY = "video_proxy"
+    CAMERA_PROXY = "camera_proxy"       # Proxy créé par la caméra (ex: SUB/ Sony)
     VIDEO_UNKNOWN = "video_unknown"
     AUDIO = "audio"
     PHOTO = "photo"
@@ -107,6 +125,10 @@ class FileResult:
     codec_audio: Optional[str] = None
     framerate: Optional[str] = None
     resolution: Optional[str] = None
+    # v3.3.0: Métadonnées codec avancées
+    codec_profile: Optional[str] = None
+    pix_fmt: Optional[str] = None
+    bit_depth: Optional[int] = None
 
     # Métadonnées couleur
     color_profile: Optional[str] = None
@@ -123,6 +145,13 @@ class FileResult:
     avg_bitrate: Optional[int] = None
     creation_time: Optional[str] = None
     timecode_start: Optional[str] = None
+    # v12.9.0: Métadonnées temporelles pour B4 Edit
+    timecode_end: Optional[str] = None
+    datetime_recorded: Optional[str] = None
+
+    # v3.3.0: Dates fichier système
+    file_created_at: Optional[str] = None
+    file_modified_at: Optional[str] = None
 
     # Informations classification
     is_in_proxy_folder: bool = False
@@ -138,7 +167,7 @@ class ScanResult:
 
     # Fichiers par catégorie
     video_masters: List[FileResult]
-    video_proxies: List[FileResult]
+    camera_proxies: List[FileResult]
     video_unknown: List[FileResult]
     audio_files: List[FileResult]
     photo_files: List[FileResult]
@@ -211,9 +240,9 @@ def _get_default_config() -> Dict:
         'proxy_directories': ['SUB', 'Sub'],
         'video_classification': {
             'min_height_master': 1080,
-            'max_height_proxy': 720,
-            'min_size_master_bytes': 10485760,
-            'ffprobe_timeout': 30,
+            # v12.8.0: Timeout augmenté de 30s à 120s (2 min) pour éviter les faux négatifs
+            # sur gros fichiers (25+ GB) quand le NAS est sous charge
+            'ffprobe_timeout': 120,
         }
     }
 
@@ -302,6 +331,130 @@ def _derive_color_profile(color_primaries: str, color_transfer: str, color_space
     return None
 
 
+def _calculate_timecode_end(timecode_start: str, duration_ms: int, framerate: Optional[str]) -> Optional[str]:
+    """
+    v12.9.0: Calcule le timecode de fin à partir du start + durée.
+
+    Args:
+        timecode_start: Timecode au format "HH:MM:SS:FF" ou "HH:MM:SS;FF" (drop-frame)
+        duration_ms: Durée en millisecondes
+        framerate: Framerate (ex: "23.976", "25", "29.97")
+
+    Returns:
+        Timecode de fin au même format, ou None si calcul impossible
+    """
+    if not timecode_start or not duration_ms:
+        return None
+
+    try:
+        # Parser le timecode start (supporte : et ; pour drop-frame)
+        separator = ";" if ";" in timecode_start else ":"
+        parts = timecode_start.replace(";", ":").split(":")
+        if len(parts) != 4:
+            return None
+
+        hours, minutes, seconds, frames = map(int, parts)
+
+        # Déterminer le framerate
+        fps = 25.0  # Défaut
+        if framerate:
+            try:
+                fps = float(framerate)
+            except ValueError:
+                pass
+
+        # Convertir start en frames totales
+        total_frames_start = (hours * 3600 + minutes * 60 + seconds) * fps + frames
+
+        # Ajouter la durée en frames
+        duration_frames = (duration_ms / 1000.0) * fps
+        total_frames_end = int(total_frames_start + duration_frames)
+
+        # Reconvertir en timecode
+        fps_int = int(round(fps))
+        frames_end = total_frames_end % fps_int
+        total_seconds = total_frames_end // fps_int
+        seconds_end = total_seconds % 60
+        total_minutes = total_seconds // 60
+        minutes_end = total_minutes % 60
+        hours_end = total_minutes // 60
+
+        return f"{hours_end:02d}:{minutes_end:02d}:{seconds_end:02d}{separator}{frames_end:02d}"
+
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _run_ffprobe_with_retry(
+    file_path: str,
+    timeout: int = 30,
+    max_attempts: int = 2
+) -> Optional[Dict[str, Any]]:
+    """
+    Exécute FFprobe avec retry et timeout doublé en cas d'échec (v2.0.1).
+
+    Pour les gros fichiers (25+ GB) sur NAS sous charge, le premier appel
+    peut timeout. On retry avec un timeout doublé.
+
+    Args:
+        file_path: Chemin du fichier à analyser
+        timeout: Timeout initial en secondes
+        max_attempts: Nombre max de tentatives (défaut: 2)
+
+    Returns:
+        Dict JSON FFprobe ou None si échec après tous les essais
+    """
+    cmd = [
+        "ffprobe",
+        "-v", "quiet",
+        "-print_format", "json",
+        "-show_format",
+        "-show_streams",
+        file_path
+    ]
+
+    current_timeout = timeout
+    last_error = None
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=current_timeout
+            )
+
+            if result.returncode == 0:
+                return json.loads(result.stdout)
+
+            # FFprobe a retourné une erreur (fichier corrompu, etc.)
+            logger.warning(
+                f"FFprobe échec (code {result.returncode}, attempt {attempt}): {file_path}"
+            )
+            last_error = f"returncode {result.returncode}"
+
+        except subprocess.TimeoutExpired:
+            logger.warning(
+                f"FFprobe timeout ({current_timeout}s, attempt {attempt}/{max_attempts}): {file_path}"
+            )
+            last_error = f"timeout {current_timeout}s"
+            # Double le timeout pour le retry
+            current_timeout *= 2
+
+        except json.JSONDecodeError as e:
+            logger.warning(f"FFprobe JSON invalide (attempt {attempt}): {file_path}: {e}")
+            last_error = f"JSON decode error"
+
+        except Exception as e:
+            logger.error(f"FFprobe erreur inattendue (attempt {attempt}): {file_path}: {e}")
+            last_error = str(e)
+
+    # Tous les essais ont échoué
+    logger.error(f"FFprobe échec définitif après {max_attempts} essais ({last_error}): {file_path}")
+    return None
+
+
 def extract_video_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[str, Any]]:
     """
     Extrait TOUTES les métadonnées d'un fichier vidéo avec FFprobe.
@@ -314,23 +467,12 @@ def extract_video_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[s
         logger.warning(f"Fichier non trouvé: {file_path}")
         return None
 
+    # v2.0.1: Utilise _run_ffprobe_with_retry pour gestion robuste des timeouts
+    data = _run_ffprobe_with_retry(file_path, timeout)
+    if data is None:
+        return None
+
     try:
-        cmd = [
-            "ffprobe",
-            "-v", "quiet",
-            "-print_format", "json",
-            "-show_format",
-            "-show_streams",
-            file_path
-        ]
-
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-
-        if result.returncode != 0:
-            logger.warning(f"FFprobe échec (code {result.returncode}): {file_path}")
-            return None
-
-        data = json.loads(result.stdout)
         metadata = {}
 
         # Format général
@@ -347,7 +489,13 @@ def extract_video_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[s
                 pass
 
         fmt_tags = fmt.get("tags", {})
-        metadata["creation_time"] = fmt_tags.get("creation_time")
+        creation_time = fmt_tags.get("creation_time")
+        metadata["creation_time"] = creation_time
+        # v12.9.0: datetime_recorded pour B4 (fallback si pas de timecode)
+        metadata["datetime_recorded"] = creation_time
+
+        # v12.9.0: Chercher timecode dans format tags d'abord (présent sur certaines caméras)
+        timecode_from_format = fmt_tags.get("timecode")
 
         # Streams
         for stream in data.get("streams", []):
@@ -356,6 +504,26 @@ def extract_video_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[s
             # Stream VIDÉO
             if codec_type == "video" and "codec_video" not in metadata:
                 metadata["codec_video"] = stream.get("codec_name")
+
+                # v3.3.0: Métadonnées codec avancées
+                metadata["codec_profile"] = stream.get("profile")
+                metadata["pix_fmt"] = stream.get("pix_fmt")
+                # bit_depth: bits_per_raw_sample ou déduit de pix_fmt
+                bits_raw = stream.get("bits_per_raw_sample")
+                if bits_raw:
+                    try:
+                        metadata["bit_depth"] = int(bits_raw)
+                    except ValueError:
+                        pass
+                elif stream.get("pix_fmt"):
+                    # Déduire bit_depth depuis pix_fmt si possible
+                    pix = stream.get("pix_fmt", "").lower()
+                    if "10le" in pix or "10be" in pix or "p010" in pix:
+                        metadata["bit_depth"] = 10
+                    elif "12le" in pix or "12be" in pix:
+                        metadata["bit_depth"] = 12
+                    elif "yuv420p" in pix or "yuv422p" in pix or "yuv444p" in pix:
+                        metadata["bit_depth"] = 8
 
                 width = stream.get("width")
                 height = stream.get("height")
@@ -385,9 +553,10 @@ def extract_video_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[s
                     metadata.get("color_space")
                 )
 
-                # Timecode
+                # Timecode depuis stream vidéo tags
                 stream_tags = stream.get("tags", {})
-                metadata["timecode_start"] = stream_tags.get("timecode")
+                if not metadata.get("timecode_start"):
+                    metadata["timecode_start"] = stream_tags.get("timecode")
 
             # Stream AUDIO
             elif codec_type == "audio" and "codec_audio" not in metadata:
@@ -401,16 +570,154 @@ def extract_video_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[s
                     except ValueError:
                         pass
 
+            # v12.9.0: Stream DATA (Sony FX3, certaines caméras stockent le TC ici)
+            elif codec_type == "data":
+                stream_tags = stream.get("tags", {})
+                tc_from_data = stream_tags.get("timecode")
+                if tc_from_data and not metadata.get("timecode_start"):
+                    metadata["timecode_start"] = tc_from_data
+
+        # v12.9.0: Fallback timecode depuis format tags si pas trouvé dans streams
+        if not metadata.get("timecode_start") and timecode_from_format:
+            metadata["timecode_start"] = timecode_from_format
+
+        # v12.9.0: Calculer timecode_end si on a un timecode_start
+        if metadata.get("timecode_start") and metadata.get("duration_ms"):
+            metadata["timecode_end"] = _calculate_timecode_end(
+                metadata["timecode_start"],
+                metadata["duration_ms"],
+                metadata.get("framerate")
+            )
+
         return metadata
 
-    except subprocess.TimeoutExpired:
-        logger.warning(f"FFprobe timeout ({timeout}s): {file_path}")
-        return None
-    except json.JSONDecodeError:
-        logger.warning(f"FFprobe JSON invalide: {file_path}")
-        return None
     except Exception as e:
-        logger.error(f"FFprobe erreur: {file_path}: {e}")
+        # v2.0.1: TimeoutExpired et JSONDecodeError sont gérés par _run_ffprobe_with_retry
+        logger.error(f"Erreur extraction métadonnées vidéo: {file_path}: {e}")
+        return None
+
+
+def extract_audio_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[str, Any]]:
+    """
+    Extrait les métadonnées d'un fichier audio avec FFprobe.
+
+    v3.4.0: Nouvelle fonction pour extraire les métadonnées audio.
+    Supporte les fichiers BWF (Broadcast Wave Format) avec timecode.
+
+    Args:
+        file_path: Chemin du fichier audio
+        timeout: Timeout FFprobe en secondes
+
+    Returns:
+        Dict avec les métadonnées ou None si échec
+    """
+    if not os.path.exists(file_path):
+        logger.warning(f"Fichier audio non trouvé: {file_path}")
+        return None
+
+    # v2.0.1: Utilise _run_ffprobe_with_retry pour gestion robuste des timeouts
+    data = _run_ffprobe_with_retry(file_path, timeout)
+    if data is None:
+        return None
+
+    try:
+        metadata = {}
+
+        # Format général
+        fmt = data.get("format", {})
+        duration_sec = float(fmt.get("duration", 0))
+        metadata["duration_ms"] = int(duration_sec * 1000) if duration_sec else None
+        metadata["container_format"] = fmt.get("format_name")
+
+        bitrate = fmt.get("bit_rate")
+        if bitrate:
+            try:
+                metadata["avg_bitrate"] = int(bitrate)
+            except ValueError:
+                pass
+
+        # Tags du format (BWF, iXML, etc.)
+        fmt_tags = fmt.get("tags", {})
+
+        # Timecode - BWF/iXML stockent souvent le timecode dans les tags
+        # Clés possibles: time_reference (samples), timecode, tc
+        timecode = fmt_tags.get("timecode") or fmt_tags.get("tc")
+        if timecode:
+            metadata["timecode_start"] = timecode
+
+        # time_reference = position en samples depuis minuit (BWF)
+        time_ref = fmt_tags.get("time_reference")
+        if time_ref and not metadata.get("timecode_start"):
+            # Convertir time_reference en timecode si on a le sample rate
+            # On le fera après avoir récupéré le sample rate
+            metadata["_time_reference"] = time_ref
+
+        # Dates
+        creation_time = fmt_tags.get("creation_time") or fmt_tags.get("date")
+        metadata["creation_time"] = creation_time
+        metadata["datetime_recorded"] = creation_time
+
+        # Streams audio
+        for stream in data.get("streams", []):
+            codec_type = stream.get("codec_type")
+
+            if codec_type == "audio":
+                metadata["codec_audio"] = stream.get("codec_name")
+                metadata["audio_channels"] = stream.get("channels")
+
+                sample_rate = stream.get("sample_rate")
+                if sample_rate:
+                    try:
+                        metadata["audio_sample_rate"] = int(sample_rate)
+                    except ValueError:
+                        pass
+
+                # Bit depth audio
+                bits = stream.get("bits_per_sample") or stream.get("bits_per_raw_sample")
+                if bits:
+                    try:
+                        metadata["bit_depth"] = int(bits)
+                    except ValueError:
+                        pass
+
+                # Timecode depuis stream tags (certains formats)
+                stream_tags = stream.get("tags", {})
+                if not metadata.get("timecode_start"):
+                    tc = stream_tags.get("timecode") or stream_tags.get("tc")
+                    if tc:
+                        metadata["timecode_start"] = tc
+
+                break  # Premier stream audio suffit
+
+        # Convertir time_reference en timecode si présent et pas de timecode direct
+        if metadata.get("_time_reference") and not metadata.get("timecode_start"):
+            sample_rate = metadata.get("audio_sample_rate", 48000)
+            try:
+                time_ref_samples = int(metadata["_time_reference"])
+                total_seconds = time_ref_samples / sample_rate
+                hours = int(total_seconds // 3600)
+                minutes = int((total_seconds % 3600) // 60)
+                seconds = int(total_seconds % 60)
+                # Frames à 25fps par défaut pour audio
+                frames = int((total_seconds % 1) * 25)
+                metadata["timecode_start"] = f"{hours:02d}:{minutes:02d}:{seconds:02d}:{frames:02d}"
+            except (ValueError, ZeroDivisionError):
+                pass
+            del metadata["_time_reference"]
+
+        # Calculer timecode_end si on a start et duration
+        if metadata.get("timecode_start") and metadata.get("duration_ms"):
+            metadata["timecode_end"] = _calculate_timecode_end(
+                metadata["timecode_start"],
+                metadata["duration_ms"],
+                "25"  # 25fps par défaut pour audio
+            )
+
+        return metadata
+
+    except Exception as e:
+        # v2.0.1: TimeoutExpired et JSONDecodeError sont gérés par _run_ffprobe_with_retry
+        logger.error(f"Erreur extraction métadonnées audio: {file_path}: {e}")
         return None
 
 
@@ -419,29 +726,72 @@ def classify_video_by_resolution(
     file_size: int,
     config: Dict
 ) -> Tuple[FileCategory, str, str]:
-    """Classifie une vidéo en MASTER/PROXY/UNKNOWN basé sur sa résolution."""
+    """
+    Classifie une vidéo en MASTER ou PROXY basé sur sa résolution.
+
+    v12.8.0: Simplification de la logique (plus de zone grise VIDEO_UNKNOWN)
+    - >= 1080p → VIDEO_MASTER (à transcoder en proxy)
+    - < 1080p → CAMERA_PROXY (déjà basse résolution, pas besoin de proxy)
+    - FFprobe échoué → VIDEO_UNKNOWN (erreur à remonter à l'utilisateur)
+    """
     video_config = config.get('video_classification', {})
     min_height_master = video_config.get('min_height_master', 1080)
-    max_height_proxy = video_config.get('max_height_proxy', 720)
-    min_size_master = video_config.get('min_size_master_bytes', 10485760)
 
+    # v12.8.0: Si FFprobe échoue, on ne peut pas classifier correctement
+    # Cela arrive si le fichier est corrompu ou si le timeout est dépassé
+    # L'utilisateur doit être informé car les métadonnées sont manquantes pour B4
     if height is None:
-        if file_size >= min_size_master:
-            return (FileCategory.VIDEO_UNKNOWN, "low",
-                    f"FFprobe échoué, taille ({file_size/1e6:.1f} Mo) suggère master")
-        return (FileCategory.VIDEO_UNKNOWN, "low",
-                f"FFprobe échoué, taille insuffisante")
+        return (FileCategory.VIDEO_UNKNOWN, "error",
+                f"⚠️ FFprobe n'a pas pu analyser ce fichier ({file_size/1e9:.2f} GB). "
+                f"Métadonnées manquantes - vérifiez que le fichier n'est pas corrompu.")
 
+    # v12.8.0: Classification binaire simple
     if height >= min_height_master:
         return (FileCategory.VIDEO_MASTER, "high",
-                f"Résolution {height}p >= {min_height_master}p")
+                f"Résolution {height}p (>= {min_height_master}p) → Master")
 
-    if height <= max_height_proxy:
-        return (FileCategory.VIDEO_PROXY, "high",
-                f"Résolution {height}p <= {max_height_proxy}p")
+    return (FileCategory.CAMERA_PROXY, "high",
+            f"Résolution {height}p (< {min_height_master}p) → Proxy existant")
 
-    return (FileCategory.VIDEO_UNKNOWN, "medium",
-            f"Résolution {height}p entre {max_height_proxy}p et {min_height_master}p")
+
+# =============================================================================
+# Extraction dates fichier système
+# =============================================================================
+
+def get_file_dates(file_path: str) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Extrait les dates de création et modification d'un fichier.
+
+    Returns:
+        Tuple[file_created_at, file_modified_at] en format ISO 8601
+    """
+    from datetime import datetime, timezone
+
+    try:
+        stat = os.stat(file_path)
+
+        # Modification time (disponible sur tous les systèmes)
+        mtime = stat.st_mtime
+        file_modified_at = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+
+        # Creation time (st_birthtime sur macOS, st_ctime sur Linux)
+        # Note: st_ctime = changement d'inode sur Linux, création sur Windows/macOS
+        file_created_at = None
+        if hasattr(stat, 'st_birthtime'):
+            # macOS/BSD - vrai temps de création
+            ctime = stat.st_birthtime
+            file_created_at = datetime.fromtimestamp(ctime, tz=timezone.utc).isoformat()
+        else:
+            # Linux - st_ctime est le dernier changement d'inode, pas la création
+            # On utilise quand même comme fallback mais c'est moins fiable
+            ctime = stat.st_ctime
+            file_created_at = datetime.fromtimestamp(ctime, tz=timezone.utc).isoformat()
+
+        return file_created_at, file_modified_at
+
+    except OSError as e:
+        logger.warning(f"Impossible de lire les dates fichier: {file_path}: {e}")
+        return None, None
 
 
 # =============================================================================
@@ -481,7 +831,7 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
     if pre_cat == PreCategory.PROXY_KNOWN:
         return FileResult(
             file_path=file_path, filename=filename, extension=ext,
-            file_size=file_size, category=FileCategory.VIDEO_PROXY.value,
+            file_size=file_size, category=FileCategory.CAMERA_PROXY.value,
             pre_category=pre_cat.value, is_in_proxy_folder=in_proxy_folder,
             confidence="high", reason=f"Extension proxy ({ext})"
         )
@@ -494,12 +844,38 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
             pre_category=pre_cat.value, reason="Extension métadonnées"
         )
 
-    # AUDIO
+    # AUDIO - v3.4.0: Extraction métadonnées FFprobe + dates système
     if pre_cat == PreCategory.AUDIO:
+        # FFprobe pour extraire les métadonnées audio (durée, codec, timecode BWF, etc.)
+        timeout = config.get('video_classification', {}).get('ffprobe_timeout', 30)
+        metadata = extract_audio_metadata(file_path, timeout)
+
+        # Dates fichier système
+        file_created_at, file_modified_at = get_file_dates(file_path)
+
         return FileResult(
             file_path=file_path, filename=filename, extension=ext,
             file_size=file_size, category=FileCategory.AUDIO.value,
-            pre_category=pre_cat.value, reason="Extension audio"
+            pre_category=pre_cat.value,
+            # Métadonnées audio FFprobe
+            duration_ms=metadata.get('duration_ms') if metadata else None,
+            codec_audio=metadata.get('codec_audio') if metadata else None,
+            audio_channels=metadata.get('audio_channels') if metadata else None,
+            audio_sample_rate=metadata.get('audio_sample_rate') if metadata else None,
+            bit_depth=metadata.get('bit_depth') if metadata else None,
+            # Format
+            container_format=metadata.get('container_format') if metadata else None,
+            avg_bitrate=metadata.get('avg_bitrate') if metadata else None,
+            creation_time=metadata.get('creation_time') if metadata else None,
+            # Timecode (BWF/iXML)
+            timecode_start=metadata.get('timecode_start') if metadata else None,
+            timecode_end=metadata.get('timecode_end') if metadata else None,
+            datetime_recorded=metadata.get('datetime_recorded') if metadata else None,
+            # Dates fichier système
+            file_created_at=file_created_at,
+            file_modified_at=file_modified_at,
+            confidence="high",
+            reason="Extension audio + métadonnées FFprobe"
         )
 
     # PHOTO
@@ -516,7 +892,7 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
         if in_proxy_folder:
             return FileResult(
                 file_path=file_path, filename=filename, extension=ext,
-                file_size=file_size, category=FileCategory.VIDEO_PROXY.value,
+                file_size=file_size, category=FileCategory.CAMERA_PROXY.value,
                 pre_category=pre_cat.value, is_in_proxy_folder=True,
                 confidence="high", reason="Dans dossier proxy (SUB/)"
             )
@@ -527,6 +903,9 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
 
         height = metadata.get('height') if metadata else None
         category, confidence, reason = classify_video_by_resolution(height, file_size, config)
+
+        # v3.3.0: Extraire dates fichier système
+        file_created_at, file_modified_at = get_file_dates(file_path)
 
         return FileResult(
             file_path=file_path, filename=filename, extension=ext,
@@ -540,16 +919,29 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
             codec_audio=metadata.get('codec_audio') if metadata else None,
             framerate=metadata.get('framerate') if metadata else None,
             resolution=metadata.get('resolution') if metadata else None,
+            # v3.3.0: Métadonnées codec avancées
+            codec_profile=metadata.get('codec_profile') if metadata else None,
+            pix_fmt=metadata.get('pix_fmt') if metadata else None,
+            bit_depth=metadata.get('bit_depth') if metadata else None,
+            # Couleur
             color_profile=metadata.get('color_profile') if metadata else None,
             color_primaries=metadata.get('color_primaries') if metadata else None,
             color_transfer=metadata.get('color_transfer') if metadata else None,
             color_space=metadata.get('color_space') if metadata else None,
+            # Audio
             audio_channels=metadata.get('audio_channels') if metadata else None,
             audio_sample_rate=metadata.get('audio_sample_rate') if metadata else None,
+            # Format
             container_format=metadata.get('container_format') if metadata else None,
             avg_bitrate=metadata.get('avg_bitrate') if metadata else None,
             creation_time=metadata.get('creation_time') if metadata else None,
             timecode_start=metadata.get('timecode_start') if metadata else None,
+            # v12.9.0: Métadonnées temporelles pour B4 Edit
+            timecode_end=metadata.get('timecode_end') if metadata else None,
+            datetime_recorded=metadata.get('datetime_recorded') if metadata else None,
+            # v3.3.0: Dates fichier système
+            file_created_at=file_created_at,
+            file_modified_at=file_modified_at,
             is_in_proxy_folder=False,
             confidence=confidence,
             reason=reason
@@ -583,7 +975,7 @@ def scan_folder(source_path: str, task_id: str, progress_callback=None) -> ScanR
     result = ScanResult(
         source_path=source_path,
         task_id=task_id,
-        video_masters=[], video_proxies=[], video_unknown=[],
+        video_masters=[], camera_proxies=[], video_unknown=[],
         audio_files=[], photo_files=[], symbiotes=[], system_files=[],
         unknown_files=[]
     )
@@ -612,8 +1004,8 @@ def scan_folder(source_path: str, task_id: str, progress_callback=None) -> ScanR
             cat = file_result.category
             if cat == FileCategory.VIDEO_MASTER.value:
                 result.video_masters.append(file_result)
-            elif cat == FileCategory.VIDEO_PROXY.value:
-                result.video_proxies.append(file_result)
+            elif cat == FileCategory.CAMERA_PROXY.value:
+                result.camera_proxies.append(file_result)
             elif cat == FileCategory.VIDEO_UNKNOWN.value:
                 result.video_unknown.append(file_result)
             elif cat == FileCategory.AUDIO.value:
@@ -639,7 +1031,7 @@ def scan_folder(source_path: str, task_id: str, progress_callback=None) -> ScanR
 
     logger.info(
         f"Scan terminé: {len(result.video_masters)} masters, "
-        f"{len(result.video_proxies)} proxies, "
+        f"{len(result.camera_proxies)} proxies, "
         f"{len(result.video_unknown)} video_unknown, "
         f"{len(result.audio_files)} audio, "
         f"{len(result.photo_files)} photos, "
@@ -708,7 +1100,7 @@ class PrepAPIClient:
                 "task_id": task_id,
                 "source_path": scan_result.source_path,
                 "video_masters": [asdict(f) for f in scan_result.video_masters],
-                "video_proxies": [asdict(f) for f in scan_result.video_proxies],
+                "camera_proxies": [asdict(f) for f in scan_result.camera_proxies],
                 "video_unknown": [asdict(f) for f in scan_result.video_unknown],
                 "audio_files": [asdict(f) for f in scan_result.audio_files],
                 "photo_files": [asdict(f) for f in scan_result.photo_files],
@@ -893,7 +1285,7 @@ def process_scan_task(api: PrepAPIClient, task: Dict[str, Any]) -> Tuple[bool, i
             logger.info(
                 f"=== Scan terminé: {task_id} ===\n"
                 f"  Masters: {len(scan_result.video_masters)}\n"
-                f"  Proxies: {len(scan_result.video_proxies)}\n"
+                f"  Proxies: {len(scan_result.camera_proxies)}\n"
                 f"  Video Unknown: {len(scan_result.video_unknown)}\n"
                 f"  Audio: {len(scan_result.audio_files)}\n"
                 f"  Photos: {len(scan_result.photo_files)}\n"
