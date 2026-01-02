@@ -1,143 +1,135 @@
-import { Star, User, Camera, Clock, Flag, Users, Link2 } from 'lucide-react'
-import type { Note } from '../App'
+/**
+ * NotesList - Vue liste des notes avec groupement et filtres
+ *
+ * Utilise les composants partagés NoteCard et GroupControls
+ * Inspiré du HistoryPanel de B1 Backup
+ */
 
-interface NotesListProps {
+import { useState, useMemo, useEffect } from 'react'
+import { ChevronDown, ChevronRight, ChevronsUpDown, ChevronsDownUp } from 'lucide-react'
+import type { Note } from '../App'
+import NoteCard from './NoteCard'
+import GroupControls, {
+  type GroupBy,
+  type SortBy,
+  type SortOrder,
+  groupNotes,
+  sortNotes,
+  getGroupLabel,
+  getGroupIcon
+} from './GroupControls'
+
+export interface NotesListProps {
   notes: Note[]
   selectedNote: Note | null
-  onSelect: (note: Note) => void
+  onDetail: (note: Note) => void
   onLink: (note: Note) => void
+  onEdit: (note: Note) => void
   isLoading: boolean
 }
 
-function StarRating({ rating }: { rating: number }) {
-  return (
-    <div className="flex">
-      {[1, 2, 3, 4, 5].map(i => (
-        <Star
-          key={i}
-          className={`w-3 h-3 ${i <= rating ? 'fill-amber-400 text-amber-400' : 'text-ogmit-text-muted'}`}
-        />
-      ))}
-    </div>
-  )
-}
+export default function NotesList({
+  notes,
+  selectedNote,
+  onDetail,
+  onLink,
+  onEdit,
+  isLoading
+}: NotesListProps) {
+  // State pour groupement et tri
+  const [groupBy, setGroupBy] = useState<GroupBy>('day')
+  const [sortBy, setSortBy] = useState<SortBy>('time')
+  const [sortOrder, setSortOrder] = useState<SortOrder>('desc')
 
-// Formate une date ISO en JJ/MM
-function formatDate(isoDate: string) {
-  const date = new Date(isoDate)
-  const day = date.getDate().toString().padStart(2, '0')
-  const month = (date.getMonth() + 1).toString().padStart(2, '0')
-  return `${day}/${month}`
-}
+  // State pour filtres locaux
+  const [filterOperators, setFilterOperators] = useState<Set<string>>(new Set())
+  const [filterCameras, setFilterCameras] = useState<Set<string>>(new Set())
+  const [filterLinked, setFilterLinked] = useState<'all' | 'linked' | 'unlinked'>('all')
 
-function NoteCard({ note, isSelected, onSelect, onLink }: {
-  note: Note
-  isSelected: boolean
-  onSelect: () => void
-  onLink: () => void
-}) {
-  const isLinked = note.linked_task_id || note.linked_file_id
+  // State pour groupes dépliés (le premier groupe sera auto-expandu)
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
 
-  return (
-    <div
-      onClick={onSelect}
-      className={`px-3 py-2 rounded-lg border cursor-pointer transition-all ${
-        isSelected
-          ? 'bg-ogmit-border border-ogmit-accent'
-          : 'bg-ogmit-card border-ogmit-border hover:bg-ogmit-card-hover hover:border-ogmit-accent'
-      }`}
-    >
-      {/* Ligne 1 */}
-      <div className="flex items-center gap-2 flex-wrap">
-        {/* Opérateur */}
-        <div className="flex items-center gap-1 text-sm">
-          <User className="w-3.5 h-3.5 text-purple-400" />
-          <span className="font-medium text-white">{note.operator || '?'}</span>
-        </div>
+  // Appliquer les filtres locaux
+  const filteredNotes = useMemo(() => {
+    return notes.filter(note => {
+      // Filtre opérateur
+      if (filterOperators.size > 0 && !filterOperators.has(note.operator)) {
+        return false
+      }
+      // Filtre caméra
+      if (filterCameras.size > 0 && (!note.camera || !filterCameras.has(note.camera))) {
+        return false
+      }
+      // Filtre liaison
+      if (filterLinked === 'linked' && !note.linked_task_id && !note.linked_file_id) {
+        return false
+      }
+      if (filterLinked === 'unlinked' && (note.linked_task_id || note.linked_file_id)) {
+        return false
+      }
+      return true
+    })
+  }, [notes, filterOperators, filterCameras, filterLinked])
 
-        {/* Caméra */}
-        {note.camera && (
-          <div className="flex items-center gap-1 text-sm text-ogmit-text-muted">
-            <Camera className="w-3.5 h-3.5" />
-            <span>{note.camera}</span>
-          </div>
-        )}
+  // Grouper et trier les notes
+  const groupedNotes = useMemo(() => {
+    const groups = groupNotes(filteredNotes, groupBy)
+    // Trier chaque groupe
+    groups.forEach((groupNotes, key) => {
+      groups.set(key, sortNotes(groupNotes, sortBy, sortOrder))
+    })
+    // Trier les clés des groupes (dates décroissantes, autres alphabétiques)
+    const sortedKeys = [...groups.keys()].sort((a, b) => {
+      if (groupBy === 'day') {
+        return sortOrder === 'desc' ? b.localeCompare(a) : a.localeCompare(b)
+      }
+      return a.localeCompare(b)
+    })
+    const sortedGroups = new Map<string, Note[]>()
+    sortedKeys.forEach(key => {
+      sortedGroups.set(key, groups.get(key)!)
+    })
+    return sortedGroups
+  }, [filteredNotes, groupBy, sortBy, sortOrder])
 
-        {/* Date création + heure rush */}
-        <div className="flex items-center gap-1 text-sm text-ogmit-text-muted">
-          <Clock className="w-3.5 h-3.5" />
-          <span>{formatDate(note.created_at)}{note.time ? ` ${note.time}` : ''}</span>
-        </div>
+  // Auto-expand le premier groupe quand les donnees changent
+  useEffect(() => {
+    const firstKey = [...groupedNotes.keys()][0]
+    if (firstKey) {
+      setExpandedGroups(new Set([firstKey]))
+    }
+  }, [groupedNotes.size, groupBy])
 
-        {/* Étoiles */}
-        <StarRating rating={note.rating} />
+  // Toggle groupe
+  const toggleGroup = (key: string) => {
+    const newExpanded = new Set(expandedGroups)
+    if (newExpanded.has(key)) {
+      newExpanded.delete(key)
+    } else {
+      newExpanded.add(key)
+    }
+    setExpandedGroups(newExpanded)
+  }
 
-        {/* Numéros participants (max 6, puis "...") */}
-        {note.competitors && note.competitors.length > 0 && (
-          <div className="flex items-center gap-1">
-            <Flag className="w-3.5 h-3.5 text-rose-400" />
-            {note.competitors.slice(0, 6).map(pilot => (
-              <span key={pilot} className="px-1.5 py-0.5 bg-rose-900/50 text-rose-300 border border-rose-700 rounded text-xs font-medium">
-                {pilot}
-              </span>
-            ))}
-            {note.competitors.length > 6 && (
-              <span className="text-rose-400 text-xs">(...)</span>
-            )}
-          </div>
-        )}
+  // Tout déplier
+  const expandAll = () => {
+    setExpandedGroups(new Set(groupedNotes.keys()))
+  }
 
-        {/* Autres cadreurs (max 3, puis "...") */}
-        {note.other_operators && note.other_operators.length > 0 && (
-          <div className="flex items-center gap-1">
-            <Users className="w-3.5 h-3.5 text-purple-400" />
-            {note.other_operators.slice(0, 3).map(op => (
-              <span key={op} className="px-1.5 py-0.5 bg-purple-900/50 text-purple-300 border border-purple-700 rounded text-xs">
-                {op}
-              </span>
-            ))}
-            {note.other_operators.length > 3 && (
-              <span className="text-purple-400 text-xs">(...)</span>
-            )}
-          </div>
-        )}
+  // Tout replier
+  const collapseAll = () => {
+    setExpandedGroups(new Set())
+  }
 
-        {/* Spacer + Bouton Lier (à droite) */}
-        <div className="flex-1" />
-        {isLinked ? (
-          <span className={`px-2 py-0.5 rounded text-xs font-medium ${
-            note.match_confidence === 'HIGH' ? 'bg-emerald-900/50 text-emerald-300 border border-emerald-700' :
-            note.match_confidence === 'MEDIUM' ? 'bg-amber-900/50 text-amber-300 border border-amber-700' :
-            'bg-blue-900/50 text-blue-300 border border-blue-700'
-          }`}>
-            <Link2 className="w-3 h-3 inline mr-1" />
-            {note.match_confidence || 'MANUAL'}
-          </span>
-        ) : (
-          <button
-            onClick={(e) => { e.stopPropagation(); onLink() }}
-            className="px-2 py-0.5 bg-ogmit-border hover:bg-ogmit-accent rounded text-xs font-medium text-ogmit-text-muted hover:text-white transition flex items-center gap-1"
-          >
-            <Link2 className="w-3 h-3" />
-            Lier
-          </button>
-        )}
-      </div>
+  // Nombre de groupes
+  const groupCount = groupedNotes.size
 
-      {/* Ligne 2: Description */}
-      {note.content && (
-        <p className="text-ogmit-text text-sm mt-1 line-clamp-1">
-          {note.content}
-        </p>
-      )}
-    </div>
-  )
-}
-
-export default function NotesList({ notes, selectedNote, onSelect, onLink, isLoading }: NotesListProps) {
   if (isLoading) {
     return (
       <div className="space-y-4">
+        <div className="bg-ogmit-card rounded-lg border border-ogmit-border p-2 animate-pulse">
+          <div className="h-8 bg-ogmit-border rounded"></div>
+        </div>
         {[1, 2, 3].map(i => (
           <div key={i} className="bg-ogmit-card rounded-lg p-4 animate-pulse">
             <div className="h-4 bg-ogmit-border rounded w-1/3 mb-3"></div>
@@ -161,20 +153,128 @@ export default function NotesList({ notes, selectedNote, onSelect, onLink, isLoa
     )
   }
 
+  const GroupIcon = getGroupIcon(groupBy)
+
   return (
-    <div className="space-y-2">
-      <div className="text-xs text-ogmit-text-muted mb-1">
-        {notes.length} note{notes.length > 1 ? 's' : ''}
+    <div className="space-y-4">
+      {/* Barre de contrôles */}
+      <GroupControls
+        notes={notes}
+        groupBy={groupBy}
+        onGroupByChange={setGroupBy}
+        sortBy={sortBy}
+        onSortByChange={setSortBy}
+        sortOrder={sortOrder}
+        onSortOrderChange={setSortOrder}
+        filterOperators={filterOperators}
+        onFilterOperatorsChange={setFilterOperators}
+        filterCameras={filterCameras}
+        onFilterCamerasChange={setFilterCameras}
+        filterLinked={filterLinked}
+        onFilterLinkedChange={setFilterLinked}
+      />
+
+      {/* Compteur + boutons expand/collapse */}
+      <div className="flex items-center justify-between">
+        <div className="text-xs text-ogmit-text-muted">
+          {filteredNotes.length} note{filteredNotes.length > 1 ? 's' : ''}
+          {filteredNotes.length !== notes.length && ` (sur ${notes.length})`}
+        </div>
+        {groupBy !== 'none' && groupCount > 1 && (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={expandAll}
+              disabled={expandedGroups.size === groupCount}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition ${
+                expandedGroups.size === groupCount
+                  ? 'bg-ogmit-border/50 text-ogmit-text-muted cursor-not-allowed'
+                  : 'bg-ogmit-border hover:bg-ogmit-card-hover text-ogmit-text-muted hover:text-white'
+              }`}
+              title="Tout déplier"
+            >
+              <ChevronsUpDown className="w-3.5 h-3.5" />
+              Tout déplier
+            </button>
+            <button
+              onClick={collapseAll}
+              disabled={expandedGroups.size === 0}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition ${
+                expandedGroups.size === 0
+                  ? 'bg-ogmit-border/50 text-ogmit-text-muted cursor-not-allowed'
+                  : 'bg-ogmit-border hover:bg-ogmit-card-hover text-ogmit-text-muted hover:text-white'
+              }`}
+              title="Tout replier"
+            >
+              <ChevronsDownUp className="w-3.5 h-3.5" />
+              Tout replier
+            </button>
+          </div>
+        )}
       </div>
-      {notes.map(note => (
-        <NoteCard
-          key={note.id}
-          note={note}
-          isSelected={selectedNote?.id === note.id}
-          onSelect={() => onSelect(note)}
-          onLink={() => onLink(note)}
-        />
-      ))}
+
+      {/* Groupes */}
+      {groupBy === 'none' ? (
+        // Liste plate
+        <div className="space-y-2">
+          {sortNotes(filteredNotes, sortBy, sortOrder).map(note => (
+            <NoteCard
+              key={note.id}
+              note={note}
+              variant="list"
+              isSelected={selectedNote?.id === note.id}
+              onClick={() => onDetail(note)}
+              onLink={() => onLink(note)}
+              onEdit={() => onEdit(note)}
+            />
+          ))}
+        </div>
+      ) : (
+        // Groupes avec accordéon
+        <div className="space-y-3">
+          {[...groupedNotes.entries()].map(([key, groupNotesList]) => {
+            const isExpanded = expandedGroups.has(key)
+            return (
+              <div key={key} className="bg-ogmit-card rounded-lg border border-ogmit-border overflow-hidden">
+                {/* Header du groupe */}
+                <button
+                  onClick={() => toggleGroup(key)}
+                  className="w-full flex items-center gap-3 px-4 py-3 hover:bg-ogmit-card-hover transition-colors"
+                >
+                  {isExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-ogmit-text-muted" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-ogmit-text-muted" />
+                  )}
+                  <GroupIcon className="w-4 h-4 text-ogmit-accent" />
+                  <span className="font-medium text-white">
+                    {getGroupLabel(key, groupBy)}
+                  </span>
+                  <span className="text-xs text-ogmit-text-muted">
+                    ({groupNotesList.length} note{groupNotesList.length > 1 ? 's' : ''})
+                  </span>
+                </button>
+
+                {/* Contenu du groupe */}
+                {isExpanded && (
+                  <div className="px-4 pb-4 space-y-2">
+                    {groupNotesList.map(note => (
+                      <NoteCard
+                        key={note.id}
+                        note={note}
+                        variant="list"
+                        isSelected={selectedNote?.id === note.id}
+                        onClick={() => onDetail(note)}
+                        onLink={() => onLink(note)}
+                        onEdit={() => onEdit(note)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

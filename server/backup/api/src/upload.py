@@ -60,9 +60,70 @@ NAS_ROOT_MOUNT_POINT = os.environ.get("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
 # Lock pour les opérations concurrentes
 _uploads_lock = threading.RLock()
 
+# v12.8.0: Cache mémoire pour l'activité des uploads PWA
+# Évite les I/O JSON à chaque requête update-status (cause de surcharge API)
+# Structure: {upload_id: {"job_id": str, "updated_at": float}}
+_uploads_activity_cache: Dict[str, Dict[str, Any]] = {}
+_activity_cache_lock = threading.Lock()
+
 # SEC: Locks par fichier pour éviter les race conditions lors de l'écriture des chunks
 _file_locks: Dict[str, threading.Lock] = {}
 _file_locks_lock = threading.Lock()  # Lock pour accéder au dictionnaire de locks
+
+# v12.8.0: Fonctions helper pour le cache d'activité uploads
+def _register_upload_activity(upload_id: str, job_id: str):
+    """Enregistre un nouvel upload dans le cache d'activité."""
+    with _activity_cache_lock:
+        _uploads_activity_cache[upload_id] = {
+            "job_id": job_id,
+            "updated_at": time.time()
+        }
+
+
+def _update_upload_activity(upload_id: str) -> Optional[str]:
+    """
+    Met à jour le timestamp d'activité et retourne le job_id.
+    Retourne None si l'upload n'est pas dans le cache.
+    """
+    with _activity_cache_lock:
+        if upload_id in _uploads_activity_cache:
+            _uploads_activity_cache[upload_id]["updated_at"] = time.time()
+            return _uploads_activity_cache[upload_id]["job_id"]
+    return None
+
+
+def _get_job_id_for_upload(upload_id: str) -> Optional[str]:
+    """
+    Récupère le job_id depuis le cache (rapide) ou le JSON (fallback).
+    Peuple le cache si nécessaire.
+    """
+    # 1. Essayer le cache d'abord (rapide, pas de lock lourd)
+    with _activity_cache_lock:
+        if upload_id in _uploads_activity_cache:
+            return _uploads_activity_cache[upload_id]["job_id"]
+
+    # 2. Fallback: lire le JSON (pour uploads créés avant redémarrage)
+    with _uploads_lock:
+        state = _load_uploads_state()
+        upload_info = state["uploads"].get(upload_id)
+        if upload_info:
+            job_id = upload_info.get("job_id")
+            if job_id:
+                # Peupler le cache pour les prochains appels
+                with _activity_cache_lock:
+                    _uploads_activity_cache[upload_id] = {
+                        "job_id": job_id,
+                        "updated_at": time.time()
+                    }
+                return job_id
+    return None
+
+
+def _remove_upload_activity(upload_id: str):
+    """Supprime un upload du cache d'activité."""
+    with _activity_cache_lock:
+        _uploads_activity_cache.pop(upload_id, None)
+
 
 def _get_file_lock(file_key: str) -> threading.Lock:
     """
@@ -611,6 +672,10 @@ def init_upload(
     }
 
     add_new_job(job_data)
+
+    # v12.8.0: Enregistrer dans le cache d'activité pour éviter I/O JSON sur update-status
+    _register_upload_activity(upload_id, job_id)
+
     logger.info(f"🆕 Upload initialisé: {upload_id} / Job: {job_id} ({total_files} fichiers, {total_size / (1024**3):.2f} GB)")
 
     return {
@@ -1226,6 +1291,10 @@ def update_job_from_pwa(
     Met à jour le statut du job depuis la PWA (PAUSED, RUNNING, etc.) - v10.10.
     v10.12.1: Ajout speed et eta pour affichage dans le dashboard.
 
+    v12.8.0: OPTIMISATION - Utilise le cache mémoire au lieu du JSON I/O
+    Élimine le goulot d'étranglement qui causait la déconnexion de l'agent macOS
+    sous charge (bursts de requêtes PWA saturant le lock global).
+
     Args:
         upload_id: ID de l'upload
         status: Statut (RUNNING, PAUSED, CANCELLED)
@@ -1233,31 +1302,27 @@ def update_job_from_pwa(
         speed: Vitesse formatée (ex: "125.5 MB/s")
         eta: Temps restant estimé (ex: "05:23")
     """
-    with _uploads_lock:
-        state = _load_uploads_state()
-        upload_info = state["uploads"].get(upload_id)
+    # v12.8.0: Utiliser le cache d'activité au lieu du JSON I/O
+    # Cela évite d'acquérir _uploads_lock et de faire des lectures/écritures disque
+    job_id = _get_job_id_for_upload(upload_id)
+    if not job_id:
+        return False
 
-        if not upload_info:
-            return False
+    # Mettre à jour le timestamp d'activité dans le cache (pas le JSON)
+    _update_upload_activity(upload_id)
 
-        job_id = upload_info.get("job_id")
-        if not job_id:
-            return False
+    # Construire les updates pour le job
+    updates = {"status": status}
+    if progress is not None:
+        updates["progress"] = progress
+    if speed is not None:
+        updates["speed"] = speed
+    if eta is not None:
+        updates["eta"] = eta
 
-        # Mettre à jour le timestamp d'activité
-        upload_info["updated_at"] = time.time()
-        _save_uploads_state(state)
-
-        updates = {"status": status}
-        if progress is not None:
-            updates["progress"] = progress
-        if speed is not None:
-            updates["speed"] = speed
-        if eta is not None:
-            updates["eta"] = eta
-
-        update_job_status(job_id, updates)
-        return True
+    # update_job_status utilise déjà ProgressCacheManager (pas d'I/O bloquant)
+    update_job_status(job_id, updates)
+    return True
 
 
 def resume_upload(upload_id: str, token_name: str) -> Dict[str, Any]:
@@ -1520,6 +1585,7 @@ def get_active_pwa_clients(timeout_seconds: int = 120) -> Dict[str, Dict[str, An
     Retourne les clients PWA actifs (avec upload récent).
 
     v11.1: Ajout du role pour cohérence avec dashboard_sessions.
+    v12.8.0: Utilise le cache d'activité pour les timestamps (plus précis).
 
     Args:
         timeout_seconds: Délai d'inactivité avant de considérer un client inactif
@@ -1539,7 +1605,13 @@ def get_active_pwa_clients(timeout_seconds: int = 120) -> Dict[str, Dict[str, An
             if status in ["completed", "error"]:
                 continue
 
+            # v12.8.0: Récupérer le timestamp depuis le cache (prioritaire) ou le JSON
             last_activity = upload_info.get("updated_at", 0)
+            with _activity_cache_lock:
+                if upload_id in _uploads_activity_cache:
+                    cached_time = _uploads_activity_cache[upload_id].get("updated_at", 0)
+                    last_activity = max(last_activity, cached_time)
+
             age = now - last_activity
 
             # Client actif si activité récente
@@ -1562,6 +1634,8 @@ def get_active_pwa_uploads(timeout_seconds: int = 120) -> List[Dict[str, Any]]:
     """
     Retourne les uploads PWA en cours avec leur progression (v10.9).
     Utilisé pour afficher les transferts PWA dans le dashboard.
+
+    v12.8.0: Utilise le cache d'activité pour les timestamps (plus précis).
 
     Args:
         timeout_seconds: Délai d'inactivité avant de considérer un upload abandonné
@@ -1596,7 +1670,13 @@ def get_active_pwa_uploads(timeout_seconds: int = 120) -> List[Dict[str, Any]]:
             if status in ["completed", "error"]:
                 continue
 
+            # v12.8.0: Récupérer le timestamp depuis le cache (prioritaire) ou le JSON
             last_activity = upload_info.get("updated_at", 0)
+            with _activity_cache_lock:
+                if upload_id in _uploads_activity_cache:
+                    cached_time = _uploads_activity_cache[upload_id].get("updated_at", 0)
+                    last_activity = max(last_activity, cached_time)
+
             age = now - last_activity
 
             # Upload actif si activité récente

@@ -213,6 +213,8 @@ services:
       - BACKUP_API_TOKEN=${API_TOKEN}
       - TZ=Europe/Paris
       - PYTHONUNBUFFERED=1
+      # Dev: activer les endpoints de debug (reset DB, etc.)
+      - DEBUG_ENDPOINTS_ENABLED=true
     depends_on:
       - backup-api
     healthcheck:
@@ -280,7 +282,8 @@ services:
       - CONFIG_DIR=/app/config
       - POLL_INTERVAL=5
       - MAX_CONCURRENT=4
-      - FFPROBE_TIMEOUT=30
+      # v12.8.0: Timeout augmenté pour gros fichiers (25+ GB) sous charge NAS
+      - FFPROBE_TIMEOUT=120
       - TZ=Europe/Paris
       - PYTHONUNBUFFERED=1
     depends_on:
@@ -309,7 +312,8 @@ services:
       - CONFIG_DIR=/app/config
       - POLL_INTERVAL=5
       - MAX_CONCURRENT=4
-      - FFPROBE_TIMEOUT=30
+      # v12.8.0: Timeout augmenté pour gros fichiers (25+ GB) sous charge NAS
+      - FFPROBE_TIMEOUT=120
       - TZ=Europe/Paris
       - PYTHONUNBUFFERED=1
     depends_on:

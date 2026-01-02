@@ -18,7 +18,7 @@ O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les profess
 | **B0** | Hub | Prototype | 8000 | Control Center - Vue unifiée |
 | **B1** | Backup | **Production** | 9001 | Ingest sécurisé des cartes mémoire |
 | **B2** | Prep | Développement | 9002 | Génération de proxies et organisation |
-| **B3** | Notes | Prototype | 9003 | PWA de prise de notes terrain |
+| **B3** | Notes | **Production** | 9003 | PWA de prise de notes terrain |
 | **B4** | Edit | Prototype | 9004 | Assistant monteur (XML FCP7/Premiere) |
 
 ### Public cible
@@ -134,7 +134,7 @@ ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
 |------|---------|---------|
 | Hub | 8000 | Control Center unique |
 | API | 900X | 9001, 9002, 9003, 9004 |
-| Dashboard | 850X | 8501, 8502, 8504 |
+| Dashboard | 850X | 8501, 8502, 8503, 8504 |
 | PWA | 80X0 | 8010, 8030 |
 
 ### Containers Docker
@@ -148,8 +148,9 @@ ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
 | `ogmit-prep-api` | B2 | 9002 | Dev |
 | `ogmit-prep-dash` | B2 | 8502 | Dev |
 | `ogmit-prep-worker` | B2 | - | Dev |
-| `ogmit-notes-api` | B3 | 9003 | Prototype |
-| `ogmit-notes-pwa` | B3 | 8030 | Prototype |
+| `ogmit-notes-api` | B3 | 9003 | Production |
+| `ogmit-notes-pwa` | B3 | 8030 | Production |
+| `ogmit-notes-dash` | B3 | 8503 | Production |
 | `ogmit-edit-api` | B4 | 9004 | Prototype |
 | `ogmit-edit-dash` | B4 | 8504 | Prototype |
 
@@ -211,7 +212,7 @@ VERSION GLOBALE : v12.5.0 (tag release GitHub)
   ├── B0 Hub    : v0.2.0 (prototype)
   ├── B1 Backup : v1.5.0 (production)
   ├── B2 Prep   : v0.3.0 (développement)
-  ├── B3 Notes  : v0.1.0 (prototype)
+  ├── B3 Notes  : v0.4.1 (production)
   ├── B4 Edit   : v0.1.0 (prototype)
   └── Agent     : v1.2.0 (production)
 ```
@@ -304,9 +305,11 @@ rsync -av /Users/example/Documents/O-GMIT_Master/agent/ \
 │   ├── dash/                   # Streamlit dashboard
 │   ├── worker/                 # Worker FFmpeg
 │   └── CLAUDE.md               # Contexte B2
-├── notes/                      # B3 - Prototype
+├── notes/                      # B3 - Production
 │   ├── api/src/                # FastAPI backend
 │   ├── pwa/                    # PWA offline-first
+│   ├── dash/                   # Dashboard React
+│   ├── app/                    # Application Capacitor iOS/Android
 │   └── CLAUDE.md               # Contexte B3
 ├── edit/                       # B4 - Prototype
 │   ├── api/src/                # FastAPI + XML generator

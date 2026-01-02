@@ -125,6 +125,26 @@ class NoteCreate(BaseModel):
     updated_at: str = Field(..., description="Date modification ISO 8601")
 
 
+class NoteUpdate(BaseModel):
+    """Modèle pour mise à jour partielle d'une note (tous champs optionnels)"""
+    content: Optional[str] = Field(None, description="Contenu texte de la note")
+    operator: Optional[str] = Field(None, description="Nom du cadreur principal")
+    camera: Optional[str] = Field(None, description="Caméra utilisée")
+    day: Optional[str] = Field(None, description="Date de tournage YYYY-MM-DD")
+    rating: Optional[int] = Field(None, ge=0, le=5, description="Notation 0-5 étoiles")
+    time: Optional[str] = Field(None, description="Heure du rush HH:MM")
+    time_of_day: Optional[str] = Field(None, description="Moment: matin, midi, soir...")
+    other_operators: Optional[List[str]] = Field(None, description="Autres cadreurs présents")
+    competitors: Optional[List[str]] = Field(None, description="Numéros de pilotes/concurrents")
+    location_tags: Optional[List[str]] = Field(None, description="Tags de lieu: désert, mer, route...")
+    custom_tags: Optional[List[str]] = Field(None, description="Tags personnalisés")
+    latitude: Optional[float] = Field(None, description="Latitude GPS")
+    longitude: Optional[float] = Field(None, description="Longitude GPS")
+    gps_accuracy: Optional[float] = Field(None, description="Précision GPS en mètres")
+    scene: Optional[str] = Field(None, description="Numéro de scène")
+    shot: Optional[str] = Field(None, description="Numéro de plan")
+
+
 class NoteResponse(BaseModel):
     """Modèle de réponse pour une note"""
     id: str
@@ -905,10 +925,10 @@ async def get_note(
 @app.put("/api/notes/{note_id}")
 async def update_note(
     note_id: str,
-    note: NoteCreate,
+    updates: NoteUpdate,
     token_info: Dict = Depends(verify_token)
 ):
-    """Met à jour une note"""
+    """Met à jour une note (mise à jour partielle)"""
     with get_db() as conn:
         cursor = conn.cursor()
 
@@ -916,47 +936,51 @@ async def update_note(
         if not cursor.fetchone():
             raise HTTPException(404, "Note non trouvée")
 
-        cursor.execute("""
-            UPDATE notes SET
-                content = ?,
-                operator = ?,
-                camera = ?,
-                day = ?,
-                rating = ?,
-                time = ?,
-                time_of_day = ?,
-                other_operators = ?,
-                competitors = ?,
-                location_tags = ?,
-                custom_tags = ?,
-                latitude = ?,
-                longitude = ?,
-                gps_accuracy = ?,
-                scene = ?,
-                shot = ?,
-                updated_at = ?,
-                version = version + 1
+        # Construire dynamiquement la requête UPDATE avec les champs fournis
+        update_fields = []
+        values = []
+
+        update_data = updates.model_dump(exclude_unset=True)
+
+        field_mapping = {
+            'content': 'content',
+            'operator': 'operator',
+            'camera': 'camera',
+            'day': 'day',
+            'rating': 'rating',
+            'time': 'time',
+            'time_of_day': 'time_of_day',
+            'other_operators': 'other_operators',
+            'competitors': 'competitors',
+            'location_tags': 'location_tags',
+            'custom_tags': 'custom_tags',
+            'latitude': 'latitude',
+            'longitude': 'longitude',
+            'gps_accuracy': 'gps_accuracy',
+            'scene': 'scene',
+            'shot': 'shot'
+        }
+
+        for field, column in field_mapping.items():
+            if field in update_data:
+                update_fields.append(f"{column} = ?")
+                value = update_data[field]
+                # JSON encode les listes
+                if field in ['other_operators', 'competitors', 'location_tags', 'custom_tags']:
+                    value = json.dumps(value) if value else None
+                values.append(value)
+
+        # Toujours mettre à jour updated_at et version
+        update_fields.append("updated_at = ?")
+        values.append(datetime.now().isoformat())
+        update_fields.append("version = version + 1")
+
+        values.append(note_id)
+
+        cursor.execute(f"""
+            UPDATE notes SET {', '.join(update_fields)}
             WHERE id = ?
-        """, (
-            note.content,
-            note.operator,
-            note.camera,
-            note.day,
-            note.rating,
-            note.time,
-            note.time_of_day,
-            json.dumps(note.other_operators) if note.other_operators else None,
-            json.dumps(note.competitors) if note.competitors else None,
-            json.dumps(note.location_tags) if note.location_tags else None,
-            json.dumps(note.custom_tags) if note.custom_tags else None,
-            note.latitude,
-            note.longitude,
-            note.gps_accuracy,
-            note.scene,
-            note.shot,
-            datetime.now().isoformat(),
-            note_id
-        ))
+        """, tuple(values))
 
         conn.commit()
 

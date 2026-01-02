@@ -1,14 +1,13 @@
 import React, { useState, useMemo } from 'react'
-import { Star, User, Camera, Flag, ChevronDown, ChevronRight, RotateCcw } from 'lucide-react'
+import { ChevronDown, ChevronRight, RotateCcw, ChevronsUpDown, ChevronsDownUp } from 'lucide-react'
 import type { Note } from '../App'
-import NoteDetail from './NoteDetail'
+import NoteCard from './NoteCard'
 
-interface TimelineViewProps {
+export interface TimelineViewProps {
   notes: Note[]
   selectedNote: Note | null
   onSelect: (note: Note) => void
-  onDeselect: () => void
-  onLink: (note: Note) => void
+  onDetail: (note: Note) => void
   isLoading: boolean
 }
 
@@ -50,19 +49,6 @@ function formatDay(day: string): string {
 function getNoteDay(note: Note): string {
   if (note.day) return note.day
   return note.created_at.split('T')[0]
-}
-
-function StarRating({ rating }: { rating: number }) {
-  return (
-    <div className="flex">
-      {[1, 2, 3, 4, 5].map(i => (
-        <Star
-          key={i}
-          className={`w-2.5 h-2.5 ${i <= rating ? 'fill-amber-400 text-amber-400' : 'text-ogmit-text-muted'}`}
-        />
-      ))}
-    </div>
-  )
 }
 
 // Double Range Slider - avec evenements souris pour un suivi precis
@@ -176,96 +162,17 @@ function TimeRangeSlider({ startTime, endTime, onChange }: TimeRangeSliderProps)
   )
 }
 
-interface MarkerProps {
-  note: Note
-  position: number
-  isAbove: boolean
-  isSelected: boolean
-  onClick: () => void
-}
-
-function TimelineMarker({ note, position, isAbove, isSelected, onClick }: MarkerProps) {
-  return (
-    <div
-      className={`absolute cursor-pointer transition-all hover:z-20 ${
-        isSelected ? 'z-30' : 'z-10'
-      }`}
-      style={{
-        left: `${position}%`,
-        bottom: isAbove ? '17px' : 'auto',
-        top: isAbove ? 'auto' : '17px',
-        transform: 'translateX(-50%)'
-      }}
-      onClick={onClick}
-    >
-      {/* Ligne verticale vers la timeline */}
-      <div
-        className="absolute left-1/2 w-px bg-ogmit-border h-4"
-        style={{
-          top: isAbove ? '100%' : 'auto',
-          bottom: isAbove ? 'auto' : '100%'
-        }}
-      />
-
-      {/* Carte marqueur */}
-      <div
-        className={`px-2 py-1.5 rounded-lg border text-xs whitespace-nowrap transition-colors ${
-          isSelected
-            ? 'bg-amber-900/80 border-amber-500 shadow-lg shadow-amber-500/20'
-            : 'bg-ogmit-border border-ogmit-card hover:bg-ogmit-card-hover hover:border-ogmit-accent'
-        }`}
-      >
-        <div className="flex items-center gap-1.5 mb-1">
-          <User className="w-3 h-3 text-purple-400" />
-          <span className="font-medium text-white">{note.operator || '?'}</span>
-          {note.camera && (
-            <>
-              <Camera className="w-3 h-3 text-ogmit-text-muted ml-1" />
-              <span className="text-ogmit-text-muted">{note.camera}</span>
-            </>
-          )}
-        </div>
-
-        {note.competitors && note.competitors.length > 0 && (
-          <div className="flex items-center gap-1 mb-1">
-            <Flag className="w-3 h-3 text-rose-400" />
-            {note.competitors.slice(0, 3).map(pilot => (
-              <span
-                key={pilot}
-                className="px-1 py-0.5 bg-rose-900/50 text-rose-300 border border-rose-700 rounded text-[10px] font-medium"
-              >
-                {pilot}
-              </span>
-            ))}
-            {note.competitors.length > 3 && (
-              <span className="text-rose-400 text-[10px]">+{note.competitors.length - 3}</span>
-            )}
-          </div>
-        )}
-
-        <StarRating rating={note.rating} />
-
-        {note.time && (
-          <div className="text-[10px] text-ogmit-text-muted mt-0.5">{note.time}</div>
-        )}
-      </div>
-    </div>
-  )
-}
-
 interface DayTimelineProps {
   day: string
   notes: Note[]
   selectedNote: Note | null
   onSelect: (note: Note) => void
-  onDeselect: () => void
-  onLink: (note: Note) => void
+  onDetail: (note: Note) => void
   isExpanded: boolean
   onToggle: () => void
-  showDetail: boolean // true si la note selectionnee appartient a ce jour
 }
 
-function DayTimeline({ day, notes, selectedNote, onSelect, onDeselect, onLink, isExpanded, onToggle, showDetail }: DayTimelineProps) {
+function DayTimeline({ day, notes, selectedNote, onSelect, onDetail, isExpanded, onToggle }: DayTimelineProps) {
   // Calculer les bornes par defaut basees sur les notes
   const defaultRange = useMemo(() => {
     if (notes.length === 0) return { start: 0, end: 1440 }
@@ -335,11 +242,16 @@ function DayTimeline({ day, notes, selectedNote, onSelect, onDeselect, onLink, i
   return (
     <div className="mb-4 bg-ogmit-bg rounded-lg border border-ogmit-border">
       {/* Header */}
-      <div className="flex items-center gap-4 p-3 hover:bg-ogmit-card/30 transition-colors rounded-t-lg">
-        {/* Zone cliquable pour replier: Chevron + Date + Count */}
+      <div
+        className={`flex items-center gap-4 p-3 transition-colors rounded-t-lg ${
+          !isExpanded ? 'cursor-pointer hover:bg-ogmit-card/30' : ''
+        }`}
+        onClick={!isExpanded ? onToggle : undefined}
+      >
+        {/* Zone cliquable pour replier (quand déplié): Chevron + Date + Count */}
         <div
-          className="flex items-center gap-3 cursor-pointer hover:opacity-80 transition"
-          onClick={onToggle}
+          className={`flex items-center gap-3 ${isExpanded ? 'cursor-pointer hover:opacity-80' : ''} transition`}
+          onClick={isExpanded ? onToggle : undefined}
         >
           {/* Chevron */}
           {isExpanded ? (
@@ -356,11 +268,11 @@ function DayTimeline({ day, notes, selectedNote, onSelect, onDeselect, onLink, i
         </div>
 
         {/* Bouton reset + Slider (seulement si expande) */}
-        {isExpanded && (
+        {isExpanded ? (
           <>
             {/* Bouton reset */}
             <button
-              onClick={() => setTimeRange(defaultRange)}
+              onClick={(e) => { e.stopPropagation(); setTimeRange(defaultRange) }}
               className={`p-1.5 rounded transition ${
                 isRangeModified
                   ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
@@ -372,8 +284,8 @@ function DayTimeline({ day, notes, selectedNote, onSelect, onDeselect, onLink, i
               <RotateCcw className="w-4 h-4" />
             </button>
 
-            {/* Slider de plage horaire */}
-            <div className="flex-1">
+            {/* Slider de plage horaire - ne déclenche pas le toggle */}
+            <div className="flex-1" onClick={(e) => e.stopPropagation()}>
               <TimeRangeSlider
                 startTime={timeRange.start}
                 endTime={timeRange.end}
@@ -381,6 +293,11 @@ function DayTimeline({ day, notes, selectedNote, onSelect, onDeselect, onLink, i
               />
             </div>
           </>
+        ) : (
+          /* Indicateur visuel quand replié */
+          <div className="flex-1 flex justify-end">
+            <span className="text-xs text-ogmit-text-muted">Cliquer pour déplier</span>
+          </div>
         )}
       </div>
 
@@ -395,7 +312,7 @@ function DayTimeline({ day, notes, selectedNote, onSelect, onDeselect, onLink, i
           )}
 
           {/* Container de la timeline avec marges pour les cartes */}
-          <div className="relative px-4 mt-28 mb-24">
+          <div className="relative px-4 mt-36 mb-32">
             {/* Barre de timeline - les marqueurs sont positionnes dedans */}
             <div className="relative h-1 bg-ogmit-border rounded-full">
               {/* Marqueurs d'heure dynamiques */}
@@ -433,42 +350,51 @@ function DayTimeline({ day, notes, selectedNote, onSelect, onDeselect, onLink, i
                 )
               })}
 
-              {/* Marqueurs avec infos - maintenant enfants de la barre */}
+              {/* Marqueurs avec NoteCard - simple clic ouvre le detail */}
               {sortedNotes.map((note, index) => {
                 const position = getNotePosition(note)
                 const isAbove = index % 2 === 0
 
                 return (
-                  <TimelineMarker
+                  <div
                     key={note.id}
-                    note={note}
-                    position={position}
-                    isAbove={isAbove}
-                    isSelected={selectedNote?.id === note.id}
-                    onClick={() => onSelect(note)}
-                  />
+                    className={`absolute transition-all hover:z-20 ${
+                      selectedNote?.id === note.id ? 'z-30' : 'z-10'
+                    }`}
+                    style={{
+                      left: `${position}%`,
+                      bottom: isAbove ? '20px' : 'auto',
+                      top: isAbove ? 'auto' : '20px',
+                      transform: 'translateX(-50%)'
+                    }}
+                  >
+                    {/* Ligne verticale vers la timeline */}
+                    <div
+                      className="absolute left-1/2 w-px bg-ogmit-border h-4"
+                      style={{
+                        top: isAbove ? '100%' : 'auto',
+                        bottom: isAbove ? 'auto' : '100%'
+                      }}
+                    />
+                    {/* NoteCard en mode timeline - clic ouvre detail */}
+                    <NoteCard
+                      note={note}
+                      variant="timeline"
+                      isSelected={selectedNote?.id === note.id}
+                      onClick={() => onDetail(note)}
+                    />
+                  </div>
                 )
               })}
             </div>
           </div>
         </div>
       )}
-
-      {/* Detail de la note selectionnee - affiche en dessous de cette timeline */}
-      {showDetail && selectedNote && (
-        <div className="px-3 pb-4">
-          <NoteDetail
-            note={selectedNote}
-            onClose={onDeselect}
-            onLink={() => onLink(selectedNote)}
-          />
-        </div>
-      )}
     </div>
   )
 }
 
-export default function TimelineView({ notes, selectedNote, onSelect, onDeselect, onLink, isLoading }: TimelineViewProps) {
+export default function TimelineView({ notes, selectedNote, onSelect, onDetail, isLoading }: TimelineViewProps) {
   // Grouper les notes par jour
   const notesByDay = useMemo(() => {
     return notes.reduce((acc, note) => {
@@ -500,8 +426,20 @@ export default function TimelineView({ notes, selectedNote, onSelect, onDeselect
     }))
   }
 
-  // Determiner a quel jour appartient la note selectionnee
-  const selectedNoteDay = selectedNote ? getNoteDay(selectedNote) : null
+  const expandAll = () => {
+    const allExpanded: Record<string, boolean> = {}
+    sortedDays.forEach(day => { allExpanded[day] = true })
+    setExpandedDays(allExpanded)
+  }
+
+  const collapseAll = () => {
+    const allCollapsed: Record<string, boolean> = {}
+    sortedDays.forEach(day => { allCollapsed[day] = false })
+    setExpandedDays(allCollapsed)
+  }
+
+  // Compte les jours dépliés
+  const expandedCount = Object.values(expandedDays).filter(Boolean).length
 
   if (isLoading) {
     return (
@@ -530,22 +468,53 @@ export default function TimelineView({ notes, selectedNote, onSelect, onDeselect
 
   return (
     <div>
-      <div className="text-xs text-ogmit-text-muted mb-4">
-        {notes.length} note{notes.length > 1 ? 's' : ''} sur {sortedDays.length} jour{sortedDays.length > 1 ? 's' : ''}
+      {/* Header avec compteur et boutons expand/collapse */}
+      <div className="flex items-center justify-between mb-4">
+        <div className="text-xs text-ogmit-text-muted">
+          {notes.length} note{notes.length > 1 ? 's' : ''} sur {sortedDays.length} jour{sortedDays.length > 1 ? 's' : ''}
+        </div>
+        {sortedDays.length > 1 && (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={expandAll}
+              disabled={expandedCount === sortedDays.length}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition ${
+                expandedCount === sortedDays.length
+                  ? 'bg-ogmit-border/50 text-ogmit-text-muted cursor-not-allowed'
+                  : 'bg-ogmit-border hover:bg-ogmit-card-hover text-ogmit-text-muted hover:text-white'
+              }`}
+              title="Tout déplier"
+            >
+              <ChevronsUpDown className="w-3.5 h-3.5" />
+              Tout déplier
+            </button>
+            <button
+              onClick={collapseAll}
+              disabled={expandedCount === 0}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition ${
+                expandedCount === 0
+                  ? 'bg-ogmit-border/50 text-ogmit-text-muted cursor-not-allowed'
+                  : 'bg-ogmit-border hover:bg-ogmit-card-hover text-ogmit-text-muted hover:text-white'
+              }`}
+              title="Tout replier"
+            >
+              <ChevronsDownUp className="w-3.5 h-3.5" />
+              Tout replier
+            </button>
+          </div>
+        )}
       </div>
 
-      {sortedDays.map(day => (
+      {sortedDays.map((day, index) => (
         <DayTimeline
           key={day}
           day={day}
           notes={notesByDay[day]}
           selectedNote={selectedNote}
           onSelect={onSelect}
-          onDeselect={onDeselect}
-          onLink={onLink}
-          isExpanded={expandedDays[day] ?? false}
+          onDetail={onDetail}
+          isExpanded={expandedDays[day] ?? (index === 0)}
           onToggle={() => toggleDay(day)}
-          showDetail={selectedNoteDay === day}
         />
       ))}
     </div>

@@ -14,6 +14,10 @@
 // POLLING DES COMMANDES
 // ============================================================
 
+// v12.8.0: Debouncing pour éviter les appels concurrents à syncStatusToServer
+// Empêche les bursts de requêtes qui saturent l'API
+let _syncInProgress = false;
+
 /**
  * Démarre le polling des commandes serveur.
  * Utilise SSE en priorité, HTTP polling en fallback.
@@ -32,9 +36,15 @@ function startCommandPolling() {
         if (!uploadState.uploadId) return;
 
         try {
-            // Envoyer les métriques avec chaque poll
-            if (uploadState.isUploading && !uploadState.isPaused) {
-                syncStatusToServer('RUNNING', true);
+            // v12.8.0: Envoyer les métriques avec debouncing + await
+            // Évite les appels concurrents qui saturent l'API
+            if (uploadState.isUploading && !uploadState.isPaused && !_syncInProgress) {
+                _syncInProgress = true;
+                try {
+                    await syncStatusToServer('RUNNING', true);
+                } finally {
+                    _syncInProgress = false;
+                }
             }
 
             // Si SSE connecté, pas besoin de vérifier les commandes via HTTP

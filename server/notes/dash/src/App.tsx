@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback } from 'react'
-import { RefreshCw, Filter, Search, Link2, FileText, BarChart3, Clock, LogOut } from 'lucide-react'
+import { RefreshCw, Filter, Search, Link2, FileText, Clock, LogOut } from 'lucide-react'
 import NotesList from './components/NotesList'
-import NoteDetail from './components/NoteDetail'
-import StatsPanel from './components/StatsPanel'
+import NoteDetailModal from './components/NoteDetailModal'
+import NoteEditModal from './components/NoteEditModal'
 import TimelineView from './components/TimelineView'
 import LinkingModal from './components/LinkingModal'
 import { LoginForm } from './components/LoginForm'
@@ -56,7 +56,7 @@ export interface Stats {
   recent_syncs: number
 }
 
-type View = 'list' | 'timeline' | 'stats'
+type View = 'list' | 'timeline'
 type FilterType = 'all' | 'unlinked' | 'linked' | 'high_rating'
 
 function App() {
@@ -65,11 +65,13 @@ function App() {
   const [userName, setUserNameState] = useState(getUserName() || '')
 
   // Dashboard state
-  const [view, setView] = useState<View>('list')
+  const [view, setView] = useState<View>('timeline')
   const [notes, setNotes] = useState<Note[]>([])
   const [stats, setStats] = useState<Stats | null>(null)
   const [tasks, setTasks] = useState<Task[]>([])
   const [selectedNote, setSelectedNote] = useState<Note | null>(null)
+  const [detailNote, setDetailNote] = useState<Note | null>(null)
+  const [editingNote, setEditingNote] = useState<Note | null>(null)
   const [linkingNote, setLinkingNote] = useState<Note | null>(null)
   const [filter, setFilter] = useState<FilterType>('all')
   const [searchQuery, setSearchQuery] = useState('')
@@ -77,7 +79,7 @@ function App() {
   const [dayFilter, setDayFilter] = useState<string>('')
   const [isLoading, setIsLoading] = useState(true)
 
-  const { fetchNotes, fetchStats, fetchTasks, linkNoteToTask, autoMatch } = useApi()
+  const { fetchNotes, fetchStats, fetchTasks, linkNoteToTask, autoMatch, updateNote } = useApi()
 
   // Login handler - SSO: stocker le nom dans le cookie partagé
   const handleLoginSuccess = (name: string) => {
@@ -167,6 +169,13 @@ function App() {
     }
   }
 
+  // Mettre a jour une note
+  const handleUpdateNote = async (noteId: string, updates: Partial<Note>) => {
+    await updateNote(noteId, updates)
+    setEditingNote(null)
+    loadData()
+  }
+
   // Obtenir les opérateurs uniques
   const operators = [...new Set(notes.map(n => n.operator))].filter(Boolean).sort()
 
@@ -186,17 +195,23 @@ function App() {
           </div>
 
           <div className="flex items-center gap-3">
+            {/* Stats rapides dans le header */}
+            {stats && (
+              <div className="flex items-center gap-3 text-sm">
+                <span className="text-ogmit-text-muted">
+                  <span className="font-medium text-white">{stats.total_notes}</span> notes
+                </span>
+                <span className="text-emerald-400">
+                  <span className="font-medium">{stats.linked_notes}</span> liées
+                </span>
+                <span className="text-amber-400">
+                  <span className="font-medium">{stats.unlinked_notes}</span> à lier
+                </span>
+              </div>
+            )}
+
             {/* Boutons de vue */}
             <div className="flex bg-ogmit-border rounded-lg p-1">
-              <button
-                onClick={() => setView('list')}
-                className={`px-3 py-1.5 rounded-md text-sm font-medium transition ${
-                  view === 'list' ? 'bg-ogmit-accent text-white' : 'text-ogmit-text-muted hover:text-white'
-                }`}
-                title="Liste"
-              >
-                <FileText className="w-4 h-4" />
-              </button>
               <button
                 onClick={() => setView('timeline')}
                 className={`px-3 py-1.5 rounded-md text-sm font-medium transition ${
@@ -207,13 +222,13 @@ function App() {
                 <Clock className="w-4 h-4" />
               </button>
               <button
-                onClick={() => setView('stats')}
+                onClick={() => setView('list')}
                 className={`px-3 py-1.5 rounded-md text-sm font-medium transition ${
-                  view === 'stats' ? 'bg-ogmit-accent text-white' : 'text-ogmit-text-muted hover:text-white'
+                  view === 'list' ? 'bg-ogmit-accent text-white' : 'text-ogmit-text-muted hover:text-white'
                 }`}
-                title="Statistiques"
+                title="Liste"
               >
-                <BarChart3 className="w-4 h-4" />
+                <FileText className="w-4 h-4" />
               </button>
             </div>
 
@@ -309,29 +324,14 @@ function App() {
       {/* Main Content (scrollable) */}
       <main className="flex-1 overflow-auto p-6">
         {view === 'list' && (
-          <div className="flex gap-6">
-            {/* Liste des notes */}
-            <div className={`flex-1 ${selectedNote ? 'max-w-2xl' : ''}`}>
-              <NotesList
-                notes={filteredNotes}
-                selectedNote={selectedNote}
-                onSelect={setSelectedNote}
-                onLink={setLinkingNote}
-                isLoading={isLoading}
-              />
-            </div>
-
-            {/* Détail de la note */}
-            {selectedNote && (
-              <div className="w-96">
-                <NoteDetail
-                  note={selectedNote}
-                  onClose={() => setSelectedNote(null)}
-                  onLink={() => setLinkingNote(selectedNote)}
-                />
-              </div>
-            )}
-          </div>
+          <NotesList
+            notes={filteredNotes}
+            selectedNote={selectedNote}
+            onDetail={setDetailNote}
+            onLink={setLinkingNote}
+            onEdit={setEditingNote}
+            isLoading={isLoading}
+          />
         )}
 
         {view === 'timeline' && (
@@ -339,16 +339,28 @@ function App() {
             notes={filteredNotes}
             selectedNote={selectedNote}
             onSelect={setSelectedNote}
-            onDeselect={() => setSelectedNote(null)}
-            onLink={setLinkingNote}
+            onDetail={setDetailNote}
             isLoading={isLoading}
           />
         )}
-
-        {view === 'stats' && (
-          <StatsPanel stats={stats} />
-        )}
       </main>
+
+      {/* Modal de détail */}
+      {detailNote && (
+        <NoteDetailModal
+          note={detailNote}
+          isOpen={true}
+          onClose={() => setDetailNote(null)}
+          onLink={() => {
+            setDetailNote(null)
+            setLinkingNote(detailNote)
+          }}
+          onEdit={() => {
+            setDetailNote(null)
+            setEditingNote(detailNote)
+          }}
+        />
+      )}
 
       {/* Modal de liaison */}
       {linkingNote && (
@@ -357,6 +369,16 @@ function App() {
           tasks={tasks}
           onLink={handleLink}
           onClose={() => setLinkingNote(null)}
+        />
+      )}
+
+      {/* Modal d'edition */}
+      {editingNote && (
+        <NoteEditModal
+          note={editingNote}
+          isOpen={true}
+          onClose={() => setEditingNote(null)}
+          onSave={handleUpdateNote}
         />
       )}
     </div>
