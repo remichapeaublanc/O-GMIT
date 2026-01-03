@@ -1,0 +1,2 @@
+﻿Problème de translation :
+	Elément synthétique <Vidéo noire> non traduit, ligne-bloc utilisée comme espace réservé.
