@@ -89,6 +89,31 @@ class MediaInfo:
     audio_depth: int = 16
 
 
+@dataclass
+class MarkerInfo:
+    """Information sur un marker Premiere Pro."""
+    name: str  # Titre affiché du marker
+    comment: str  # Description détaillée
+    in_frame: int  # Position en frames (dans le clip source)
+    out_frame: int  # Position fin (= in_frame + durée, souvent +3000 frames ~120s)
+    color: Optional[int] = None  # pproColor (ARGB integer)
+
+
+# Couleurs Premiere Pro pour markers/labels (pproColor ARGB)
+PREMIERE_MARKER_COLORS = {
+    "green": 4278255360,      # Vert
+    "blue": 4278190335,       # Bleu
+    "cyan": 4278255615,       # Cyan
+    "magenta": 4294902015,    # Magenta
+    "yellow": 4294967040,     # Jaune
+    "orange": 4294944768,     # Orange
+    "red": 4294901760,        # Rouge
+    "purple": 4286578816,     # Violet
+    "iris": 4281740498,       # Iris (vert-bleu)
+    "caribbean": 4289825711,  # Caribbean (rose-violet)
+}
+
+
 def get_media_info(file_path: str) -> Optional[MediaInfo]:
     """
     Extrait les métadonnées d'un fichier média via FFprobe.
@@ -254,6 +279,7 @@ class FCP7XMLGenerator:
         metadata: Optional[Dict] = None,
         label_color: Optional[str] = None,
         is_audio_only: bool = False,
+        markers: Optional[List['MarkerInfo']] = None,
     ) -> str:
         """
         Ajoute un clip maître avec structure complète Tentacle.
@@ -274,6 +300,7 @@ class FCP7XMLGenerator:
             metadata: Dict avec scene, shot, note, good, etc.
             label_color: Couleur du label (Violet, Iris, etc.)
             is_audio_only: True pour fichier audio seul (WAV, etc.)
+            markers: Liste de MarkerInfo pour ajouter des markers visibles
 
         Returns:
             ID du clip créé
@@ -332,6 +359,16 @@ class FCP7XMLGenerator:
                 duration_frames, timebase, ntsc,
                 audio_channels
             )
+
+        # Markers (visibles dans Premiere, contrairement à lognote)
+        if markers:
+            for marker in markers:
+                self._add_marker(clip, marker)
+
+        # Labels (couleur du clip dans Premiere)
+        if label_color:
+            labels = etree.SubElement(clip, "labels")
+            etree.SubElement(labels, "label2").text = label_color
 
         # Enregistrer pour référence
         self._clips.append({
@@ -533,6 +570,31 @@ class FCP7XMLGenerator:
         if metadata.get("good"):
             etree.SubElement(logging, "good").text = "TRUE"
 
+    def _add_marker(self, parent, marker: 'MarkerInfo'):
+        """
+        Ajoute un marker Premiere Pro au clip.
+
+        Format Premiere:
+        <marker>
+            <comment>Description</comment>
+            <name>Titre du marker</name>
+            <in>4130</in>
+            <out>7130</out>
+            <pproColor>4281740498</pproColor>
+        </marker>
+
+        Args:
+            parent: Élément parent (clipitem)
+            marker: MarkerInfo avec les données du marker
+        """
+        marker_elem = etree.SubElement(parent, "marker")
+        etree.SubElement(marker_elem, "comment").text = marker.comment or ""
+        etree.SubElement(marker_elem, "name").text = marker.name
+        etree.SubElement(marker_elem, "in").text = str(marker.in_frame)
+        etree.SubElement(marker_elem, "out").text = str(marker.out_frame)
+        if marker.color:
+            etree.SubElement(marker_elem, "pproColor").text = str(marker.color)
+
     def _get_or_create_file_id(self, path: str, name: str) -> str:
         """Retourne l'ID du fichier, le crée si nécessaire."""
         if path not in self._files:
@@ -611,6 +673,7 @@ class FCP7XMLGenerator:
         file_path: str,
         metadata: Optional[Dict] = None,
         label_color: Optional[str] = None,
+        markers: Optional[List['MarkerInfo']] = None,
     ) -> Optional[str]:
         """
         Ajoute un clip en extrayant automatiquement les métadonnées via FFprobe.
@@ -620,6 +683,7 @@ class FCP7XMLGenerator:
             file_path: Chemin du fichier média
             metadata: Métadonnées additionnelles
             label_color: Couleur du label
+            markers: Liste de MarkerInfo pour markers visibles
 
         Returns:
             ID du clip ou None si erreur
@@ -645,6 +709,7 @@ class FCP7XMLGenerator:
             audio_depth=media_info.audio_depth,
             metadata=metadata,
             label_color=label_color,
+            markers=markers,
         )
 
     def add_sequence(
@@ -739,6 +804,9 @@ class FCP7XMLGenerator:
         clip_index_counter = {}  # Pour numéroter les clips par piste
         for vtrack in video_tracks:
             track_elem = etree.SubElement(video, "track")
+            # Nom de piste Premiere Pro (visible dans le panel Timeline)
+            if vtrack.name:
+                track_elem.set("MZ.TrackName", vtrack.name)
 
             for clip in vtrack.clips:
                 # Générer un ID unique pour ce clipitem dans la séquence
@@ -818,11 +886,29 @@ class FCP7XMLGenerator:
         etree.SubElement(audio, "out").text = "-1"
 
         # Pistes audio (2 par piste vidéo: A1, A2 pour V1, A3, A4 pour V2, etc.)
+        # Format Premiere: pistes stéréo "explodées" avec attributs spécifiques
         audio_clip_index_counter = {}
         for vtrack in video_tracks:
-            for audio_ch in range(1, 3):  # 2 canaux audio par piste vidéo
+            # Nombre de canaux pour cette piste (2 pour stéréo, 1 pour mono)
+            num_audio_channels = 2  # Par défaut stéréo pour vidéo
+            if vtrack.clips:
+                # Utiliser le nombre de canaux du premier clip
+                num_audio_channels = min(vtrack.clips[0].audio_channels, 2)
+
+            for audio_ch in range(1, num_audio_channels + 1):
                 audio_track_idx = (vtrack.track_index - 1) * 2 + audio_ch
                 track_elem = etree.SubElement(audio, "track")
+
+                # Attributs Premiere Pro pour pistes stéréo
+                track_elem.set("premiereTrackType", "Stereo")
+                track_elem.set("PannerName", "Balance")
+                track_elem.set("PannerCurrentValue", "0.5")
+                track_elem.set("currentExplodedTrackIndex", str(audio_ch - 1))
+                track_elem.set("totalExplodedTrackCount", str(num_audio_channels))
+
+                # Nom de piste audio Premiere (même nom pour les deux canaux stéréo)
+                if vtrack.name:
+                    track_elem.set("MZ.TrackName", vtrack.name)
 
                 for clip in vtrack.clips:
                     clip_idx = audio_clip_index_counter.get((vtrack.track_index, audio_ch), 0) + 1
@@ -832,6 +918,10 @@ class FCP7XMLGenerator:
                     video_clipitem_id = f"{self._sanitize_id(clip.name)}_V{vtrack.track_index}_{clip_idx}"
 
                     clipitem = etree.SubElement(track_elem, "clipitem", id=clipitem_id)
+                    # Attribut Premiere pour type de canal (stereo ou mono)
+                    channel_type = "stereo" if clip.audio_channels >= 2 else "mono"
+                    clipitem.set("premiereChannelType", channel_type)
+
                     etree.SubElement(clipitem, "name").text = clip.name
                     etree.SubElement(clipitem, "duration").text = str(clip.duration_frames)
                     self._add_rate(clipitem, clip.timebase, clip.ntsc)

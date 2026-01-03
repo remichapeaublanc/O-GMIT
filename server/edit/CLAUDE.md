@@ -1,9 +1,9 @@
 # B4 EDIT - Contexte Claude Code
 
-**Version brique:** v0.3.0
-**Version globale:** v12.6.0
+**Version brique:** v0.4.0
+**Version globale:** v12.7.0
 **Statut:** DÉVELOPPEMENT
-**Date:** 2025-12-29
+**Date:** 2026-01-03
 
 ---
 
@@ -234,7 +234,8 @@ open http://192.168.1.200:8504
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-29 | **v0.3.0** | **XML Generation** - B2 comme source primaire des chemins, config centralisée, chemins SMB configurables, endpoint `/api/xml/generate-from-days` |
+| 2026-01-03 | **v0.4.0** | **XML Premiere Pro** - Labels/couleurs clips, markers visibles, noms de pistes (MZ.TrackName), audio stéréo Premiere (premiereTrackType, premiereChannelType), support mono pour fichiers audio |
+| 2025-12-29 | v0.3.0 | XML Generation - B2 comme source primaire des chemins, config centralisée, chemins SMB configurables, endpoint `/api/xml/generate-from-days` |
 | 2025-12-28 | v0.2.0 | DEEP ANALYSIS - Port corrige (9003→9004), path traversal protection, CORS securise, error handling XML |
 | 2025-12-06 | v0.1.0 | Structure initiale, XML generator |
 
@@ -246,7 +247,11 @@ open http://192.168.1.200:8504
 - [x] Génération XML FCP7 complète
 - [x] Chemins configurables (settings.yaml)
 - [x] Lecture B2 prep_files.db (chemins absolus)
-- [ ] Sync multicam par timecode
+- [x] Labels/couleurs clips Premiere Pro
+- [x] Markers visibles Premiere Pro
+- [x] Noms de pistes (MZ.TrackName)
+- [x] Audio stéréo Premiere (premiereTrackType, premiereChannelType)
+- [ ] Sync multicam par timecode (SyncMap)
 - [ ] Import LUTs par caméra
 - [ ] Interface dashboard (actuellement placeholder)
 - [ ] Export Premiere Pro (.prproj natif)
