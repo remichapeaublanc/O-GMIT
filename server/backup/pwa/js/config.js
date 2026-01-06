@@ -22,7 +22,7 @@ const DUPLICATE_HISTORY_DAYS = 90;
 
 // v13.0: Token invité préchargé pour mode simplifié
 // Ce token doit être activé dans tokens.yaml (guest_enabled: true + active: true)
-const GUEST_TOKEN = 'guest_public_access_2024';
+const GUEST_TOKEN = 'demo_guest_xxxxxxxxxxxxxxxx';
 
 // Clés localStorage pour mode invité
 const GUEST_NOM_KEY = 'ogmit_guest_nom';
