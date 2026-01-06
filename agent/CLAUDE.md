@@ -1,9 +1,9 @@
 # AGENT MACOS - Contexte Claude Code
 
-**Version brique:** v1.2.0
+**Version brique:** v1.3.0
 **Version globale:** v12.5.0
 **Statut:** PRODUCTION
-**Date:** 2025-12-09
+**Date:** 2026-01-06
 
 ---
 
@@ -124,8 +124,8 @@ L'agent ne prend **JAMAIS** de décision métier :
 
 ```
 ┌─────────────────────┐         ┌─────────────────────┐
-│     AGENT MACOS     │         │    API SERVEUR      │
-│   (192.168.1.x)     │         │  (192.168.1.200)    │
+│     AGENT MACOS     │         │   API SERVEUR       │
+│   (Mac local)       │         │  (10.10.1.1:9001)   │
 ├─────────────────────┤         ├─────────────────────┤
 │                     │         │                     │
 │  1. Détecte carte   │         │                     │
@@ -244,19 +244,34 @@ COMMANDS = {
 
 ### .env (requis)
 
+**Configuration Unraid (active depuis 2026-01-06) :**
 ```bash
-# URL de l'API serveur
-API_URL=http://192.168.1.200:9001
+# URL via Thunderbolt (recommandé pour performance)
+API_BASE_URL=http://10.10.1.1:9001
+# Alternative WiFi plateau: http://192.168.0.1:9001
 
-# Token d'authentification
-API_TOKEN=beta_agent_xxxxx
+# Token d'authentification (format: lrt_<role>_<id>_<hash>)
+API_TOKEN=demo_admin_xxxxxxxxxxxxxxxx
 
-# ID unique de cet agent (généré automatiquement)
-DEVICE_ID=macos_remi_macbook
+# ID unique de cet agent
+AGENT_ID=MacBook-Pro-Demo
+
+# Point de montage SMB
+NAS_LOCAL_MOUNT=/Volumes/DATA
+
+# SMB: smb://10.10.1.1/DATA
+# User: ogmit / Pass: ogmitagent
 
 # Intervalle de polling (secondes)
-POLL_INTERVAL=1
+POLLING_INTERVAL=1
 ```
+
+**Interfaces réseau Unraid disponibles :**
+| Interface | IP | Usage |
+|-----------|-----|-------|
+| Thunderbolt | 10.10.1.1 | Agent Mac (recommandé) |
+| WiFi plateau | 192.168.0.1 | iPads, clients terrain |
+| Ethernet | 192.168.1.100 | Internet, accès externe |
 
 ### setup_wizard.py
 
@@ -291,11 +306,14 @@ DEBUG=1 python3 src/main.py
 ### Vérification
 
 ```bash
-# Test connexion API
-curl -s -H "X-API-Token: $API_TOKEN" http://192.168.1.200:9001/api/health
+# Test connexion API (Thunderbolt)
+curl -s -H "X-API-Token: $API_TOKEN" http://10.10.1.1:9001/api/health
+
+# Test connexion API (WiFi)
+curl -s -H "X-API-Token: $API_TOKEN" http://192.168.0.1:9001/api/health
 
 # Logs agent (dans le terminal de lancement)
-# Pas de fichier de log par défaut
+# Si LOG_TO_FILE=TRUE, voir agent.log dans le dossier agent/
 ```
 
 ### Synchronisation vers NAS
@@ -364,6 +382,7 @@ headers = {
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-06 | **v1.3.0** | Migration Unraid (Thunderbolt 10.10.1.1, SMB DATA) |
 | 2025-12-09 | v1.2.0 | Fix DELTA cross-agent |
 | 2025-12-06 | v1.1.0 | Intégration v12 |
 | 2025-12-03 | v1.0.0 | Version stable |

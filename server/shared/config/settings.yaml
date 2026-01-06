@@ -7,9 +7,9 @@
 # Ces valeurs doivent correspondre à celles du .env
 network:
   # IP locale du NAS (réseau studio)
-  nas_local_ip: "192.168.1.200"
+  nas_local_ip: "192.168.0.1"
   # Nom mDNS du NAS
-  nas_local_name: "nas-wwp.local"
+  nas_local_name: "unraid-ogmit.local"
   # Nom Tailscale du NAS (accès VPN)
   nas_vpn_name: "nas-wwp"
   # Port API Backup
@@ -20,11 +20,11 @@ network:
 # IMPORTANT: Modifier ces valeurs selon l'environnement (dev/staging/prod)
 urls:
   # URL de l'API (utilisée par PWA et agents pour les appels API)
-  api: "https://api-ingest.example.com"
+  api: "https://api-backup.example.com"
   # URL de la PWA (pour les liens dans les emails, QR codes, etc.)
   pwa: "https://upload.example.com"
   # URL du Dashboard (pour les admins)
-  dashboard: "https://dashboard-ingest.example.com"
+  dashboard: "https://dashboard-backup.example.com"
 
 # --- CORS (origines autorisées) ---
 # Liste des origines autorisées pour les requêtes cross-origin.
