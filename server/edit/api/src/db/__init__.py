@@ -585,7 +585,12 @@ class DatabaseManager:
                 width,
                 height,
                 framerate,
-                codec_name
+                codec_name,
+                timecode_start,
+                datetime_recorded,
+                audio_channels,
+                audio_sample_rate,
+                file_created_at
             FROM files
             WHERE task_id IN ({placeholders})
             {classification_filter}
@@ -597,12 +602,15 @@ class DatabaseManager:
         result = []
         for f in files:
             task_data = task_info.get(f["task_id"], {})
+            # Déterminer si audio-only depuis classification
+            is_audio_only = (f.get("classification", "") == "AUDIO")
             result.append({
                 **f,
                 "camera": task_data.get("camera_name", ""),
                 "operator": task_data.get("operator_name", ""),
                 "shoot_date": task_data.get("shoot_date", shoot_date),
                 "source_path": task_data.get("source_path", ""),
+                "is_audio_only": is_audio_only,
             })
 
         logger.debug(f"Found {len(result)} B2 files for day {shoot_date}")

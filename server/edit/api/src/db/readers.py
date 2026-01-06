@@ -96,13 +96,24 @@ class ClipInfo:
     width: int = 1920
     height: int = 1080
 
+    # Métadonnées audio (B2 ffprobe)
+    audio_channels: int = 2
+    audio_sample_rate: int = 48000
+    is_audio_only: bool = False
+
+    # Métadonnées temporelles (B2 - pour sync timeline)
+    datetime_recorded: Optional[str] = None  # ISO format: "2024-12-25T14:32:17Z"
+    file_created_at: Optional[str] = None    # Fallback si pas de datetime_recorded
+
     # Métadonnées descriptives (B3)
     scene: Optional[str] = None
     shot: Optional[str] = None
     take: Optional[str] = None
     camera: Optional[str] = None
+    operator: Optional[str] = None  # NOUVEAU: nom du cadreur
     day: Optional[str] = None
     notes: List[str] = field(default_factory=list)
+    notes_times: List[str] = field(default_factory=list)  # Heures des notes pour markers
     rating: int = 0
     good: bool = False
     label_color: Optional[str] = None
@@ -308,13 +319,35 @@ def get_clips_for_day(day: str) -> List[ClipInfo]:
             if proxy_data:
                 proxy_path = convert_docker_to_macos_path(proxy_data.get("proxy_path", ""))
 
+            # Métadonnées audio depuis B2 ffprobe
+            audio_channels = file_data.get("audio_channels", 2) or 2
+            audio_sample_rate = file_data.get("audio_sample_rate", 48000) or 48000
+            is_audio_only = file_data.get("is_audio_only", False)
+
+            # Timecode source depuis B2 ffprobe
+            timecode_start = file_data.get("timecode_start", "") or ""
+            if not timecode_start or timecode_start == "00:00:00:00":
+                # Fallback: construire TC approximatif depuis datetime_recorded
+                timecode_start = "00:00:00:00"
+
+            # Métadonnées temporelles pour sync
+            datetime_recorded = file_data.get("datetime_recorded", "")
+            file_created_at = file_data.get("file_created_at", "")
+
+            # Opérateur depuis B2 task
+            operator = file_data.get("operator", "")
+
             # Enrichir avec notes B3
             notes_content = []
+            notes_times = []
             rating = 0
             if camera in notes_by_camera:
                 for note in notes_by_camera[camera]:
                     if note.get("content"):
                         notes_content.append(note.get("content"))
+                        # Garder l'heure de la note pour calculer position marker
+                        note_time = note.get("time", "") or note.get("created_at", "")
+                        notes_times.append(note_time)
                     note_rating = note.get("rating", 0)
                     if note_rating > rating:
                         rating = note_rating
@@ -329,12 +362,19 @@ def get_clips_for_day(day: str) -> List[ClipInfo]:
                 duration_frames=duration_frames,
                 timebase=timebase,
                 ntsc=False,
-                timecode="00:00:00:00",
+                timecode=timecode_start,
                 width=width,
                 height=height,
+                audio_channels=audio_channels,
+                audio_sample_rate=audio_sample_rate,
+                is_audio_only=is_audio_only,
+                datetime_recorded=datetime_recorded,
+                file_created_at=file_created_at,
                 camera=camera,
+                operator=operator,
                 day=shoot_date,
                 notes=notes_content,
+                notes_times=notes_times,
                 rating=rating,
                 good=rating >= 4,
             )

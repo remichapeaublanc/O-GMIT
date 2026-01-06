@@ -338,27 +338,21 @@ class FCP7XMLGenerator:
             etree.SubElement(logging, "lognote")
 
         # Media structure
+        # IMPORTANT: Premiere Pro attend TOUJOURS la structure <video><track> suivi de <audio><track>
+        # même pour les fichiers audio-only (WAV). Ne pas utiliser de structure différente !
         media = etree.SubElement(clip, "media")
 
-        if is_audio_only:
-            # Fichier audio seul
-            self._add_audio_only_tracks(
-                media, clip_id, file_id, name, path,
-                duration_frames, timebase, ntsc, timecode,
-                audio_channels, audio_samplerate, audio_depth
-            )
-        else:
-            # Fichier vidéo (avec audio)
-            self._add_video_track(
-                media, clip_id, file_id, name, path,
-                duration_frames, timebase, ntsc, timecode,
-                width, height, audio_channels, audio_samplerate, audio_depth
-            )
-            self._add_audio_tracks(
-                media, clip_id, file_id, name,
-                duration_frames, timebase, ntsc,
-                audio_channels
-            )
+        # Même structure pour tous les fichiers (vidéo ET audio)
+        self._add_video_track(
+            media, clip_id, file_id, name, path,
+            duration_frames, timebase, ntsc, timecode,
+            width, height, audio_channels, audio_samplerate, audio_depth
+        )
+        self._add_audio_tracks(
+            media, clip_id, file_id, name,
+            duration_frames, timebase, ntsc,
+            audio_channels
+        )
 
         # Markers (visibles dans Premiere, contrairement à lognote)
         if markers:
@@ -366,9 +360,10 @@ class FCP7XMLGenerator:
                 self._add_marker(clip, marker)
 
         # Labels (couleur du clip dans Premiere)
-        if label_color:
-            labels = etree.SubElement(clip, "labels")
-            etree.SubElement(labels, "label2").text = label_color
+        # TEMP DISABLED: Pas présent dans le fichier qui fonctionnait, peut causer des erreurs d'import
+        # if label_color:
+        #     labels = etree.SubElement(clip, "labels")
+        #     etree.SubElement(labels, "label2").text = label_color
 
         # Enregistrer pour référence
         self._clips.append({
@@ -434,6 +429,8 @@ class FCP7XMLGenerator:
         etree.SubElement(video_sample, "height").text = str(height)
 
         # Audio samplecharacteristics (pour chaque canal)
+        # Note: Premiere attend des sections audio séparées pour chaque canal
+        # même pour les fichiers stéréo (format xmeml bins/clips)
         for channel in range(1, audio_channels + 1):
             file_audio = etree.SubElement(file_media, "audio")
             audio_sample = etree.SubElement(file_audio, "samplecharacteristics")

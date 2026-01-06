@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from xml_generator import FCP7XMLGenerator, get_media_info
+from xml_generator import FCP7XMLGenerator, get_media_info, MarkerInfo, PREMIERE_MARKER_COLORS
 from db import get_db
 from db.readers import ClipInfo, get_clips_for_task, get_project_info
 
@@ -222,11 +222,11 @@ def generate_project_from_days(
             clip_info = _add_clip_to_xml(gen, day_bin, clip, options, report)
 
             if clip_info and options.generate_sequences:
-                # Créer la clé caméra + opérateur
+                # Créer la clé opérateur + caméra (format "REMI - Ronin4D")
                 camera = clip_info.get("camera", "Unknown")
                 operator = clip_info.get("operator", "")
                 if operator:
-                    track_name = f"{camera} - {operator}"
+                    track_name = f"{operator} - {camera}"
                 else:
                     track_name = camera
 
@@ -425,7 +425,7 @@ def _add_clip_to_xml(
         if clip.take:
             metadata["take"] = clip.take
 
-        # Ajouter les notes
+        # Ajouter les notes au logginginfo (pour compatibilité)
         if options.include_notes and clip.notes:
             metadata["note"] = " | ".join(clip.notes)
             report.notes_attached += 1
@@ -444,6 +444,50 @@ def _add_clip_to_xml(
         if clip.proxy_path:
             report.proxies_found += 1
 
+        # === MARKERS VISIBLES (depuis notes B3) ===
+        # TEMPORAIREMENT DÉSACTIVÉ pour debug - les markers causent peut-être l'erreur d'import
+        markers = []
+        if False and options.include_notes and clip.notes:  # Désactivé temporairement
+            # Construire le nom du marker: "★★★★ / OPERATOR / CAMERA / Note..."
+            operator = clip.operator or ""
+            camera = clip.camera or ""
+            rating_stars = "★" * clip.rating if clip.rating > 0 else ""
+
+            for i, note_content in enumerate(clip.notes):
+                # Construire le titre du marker
+                marker_parts = []
+                if rating_stars:
+                    marker_parts.append(rating_stars)
+                if operator:
+                    marker_parts.append(operator)
+                if camera:
+                    marker_parts.append(camera)
+
+                # Tronquer la note pour le titre (50 chars max)
+                note_preview = note_content[:50] + "..." if len(note_content) > 50 else note_content
+                marker_parts.append(note_preview)
+
+                marker_name = " / ".join(marker_parts)
+
+                # Couleur: iris (vert-bleu) pour les bons clips
+                marker_color = PREMIERE_MARKER_COLORS.get("iris") if clip.good else None
+
+                # Position: début du clip (frame 0)
+                # Durée: ~2 minutes (3000 frames à 25fps)
+                marker = MarkerInfo(
+                    name=marker_name,
+                    comment=note_content,
+                    in_frame=0,
+                    out_frame=3000,  # ~2 minutes
+                    color=marker_color
+                )
+                markers.append(marker)
+
+        # === Audio metadata ===
+        audio_channels = getattr(clip, 'audio_channels', 2) or 2
+        audio_samplerate = getattr(clip, 'audio_sample_rate', 48000) or 48000
+        is_audio_only = getattr(clip, 'is_audio_only', False)
+
         # Ajouter le clip et récupérer l'ID
         clip_id = gen.add_clip(
             parent=parent,
@@ -452,11 +496,16 @@ def _add_clip_to_xml(
             duration_frames=clip.duration_frames or 1,
             timebase=clip.timebase or options.default_timebase,
             ntsc=clip.ntsc if clip.ntsc is not None else options.default_ntsc,
-            timecode=clip.timecode or "00:00:00:00",
+            # TEMP DEBUG: Forcer timecode à 00:00:00:00 pour tester si c'est la cause de l'erreur d'import
+            timecode="00:00:00:00",  # clip.timecode or "00:00:00:00",
             width=clip.width or options.sequence_width,
             height=clip.height or options.sequence_height,
+            audio_channels=audio_channels,
+            audio_samplerate=audio_samplerate,
             metadata=metadata if metadata else None,
-            label_color=label_color
+            label_color=label_color,
+            is_audio_only=is_audio_only,
+            markers=markers if markers else None,
         )
 
         report.clips_added += 1
@@ -470,9 +519,9 @@ def _add_clip_to_xml(
             "timebase": clip.timebase or options.default_timebase,
             "ntsc": clip.ntsc if clip.ntsc is not None else options.default_ntsc,
             "timecode": clip.timecode or "00:00:00:00",
-            "audio_channels": 2,  # Par défaut
+            "audio_channels": audio_channels,
             "camera": clip.camera or "Unknown",
-            "operator": getattr(clip, 'operator', '') or "",
+            "operator": clip.operator or "",
             "width": clip.width or options.sequence_width,
             "height": clip.height or options.sequence_height,
         }
