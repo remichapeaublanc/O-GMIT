@@ -56,3 +56,4 @@ packages/*.tar.gz
 # Node.js
 node_modules/
 package-lock.json
+server/notes/api/.venv/

@@ -239,7 +239,51 @@ def get_api_port() -> int:
 def get_nas_ip() -> str:
     """Retourne l'IP du NAS."""
     network = get_network()
-    return network.get("network", {}).get("nas_ip", "192.168.1.200")
+    return network.get("network", {}).get("nas_ip", "10.10.1.1")
+
+
+def get_all_interfaces() -> list:
+    """Retourne toutes les interfaces réseau Unraid."""
+    network = get_network()
+    return network.get("network", {}).get("all_interfaces", ["10.10.1.1", "192.168.0.1"])
+
+
+def get_cors_origins() -> list:
+    """
+    Construit la liste des origines CORS depuis network.yaml.
+    Inclut toutes les interfaces Unraid + localhost + Docker.
+    v13.0: Support multi-interface Unraid
+    """
+    network = get_network()
+    origins = []
+
+    # Récupérer toutes les IPs et les ports B2
+    all_ips = get_all_interfaces()
+    ports = network.get("ports", {}).get("prep", {})
+    api_port = ports.get("api", 9002)
+    dash_port = ports.get("dash", 8502)
+
+    # Développement local
+    origins.extend([
+        f"http://localhost:{dash_port}",
+        f"http://127.0.0.1:{dash_port}",
+        f"http://localhost:{api_port}",
+    ])
+
+    # Toutes les interfaces Unraid
+    for ip in all_ips:
+        origins.append(f"http://{ip}:{dash_port}")
+        origins.append(f"http://{ip}:{api_port}")
+
+    # Docker interne
+    origins.extend([
+        "http://ogmit-prep-dash",
+        "http://ogmit-prep-dash:80",
+        "http://b2-prep-dash",
+        "http://b2-prep-dash:80",
+    ])
+
+    return origins
 
 
 # =============================================================================

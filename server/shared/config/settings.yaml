@@ -1,17 +1,21 @@
 # O-GMIT - Configuration Centralisée
 # ===================================
 # Ce fichier est la SOURCE DE VÉRITÉ pour toutes les URLs et paramètres métier.
-# MIGRATION: Modifier ce fichier + .env lors d'un changement de NAS/domaine.
+# MIGRATION UNRAID: 2026-01-07 - Orico CF56 Pro
+#
+# NOTE: Pour les IPs réseau, voir network.yaml (source de vérité réseau)
 
-# --- Réseau NAS (utilisé pour CORS et connexions locales) ---
-# Ces valeurs doivent correspondre à celles du .env
+# --- Réseau NAS (références vers network.yaml) ---
+# Ces valeurs sont des aliases pour compatibilité avec le code existant
 network:
-  # IP locale du NAS (réseau studio)
-  nas_local_ip: "192.168.0.1"
+  # IP principale (Thunderbolt - voir network.yaml pour toutes les interfaces)
+  nas_local_ip: "10.10.1.1"
+  # IP fallback WiFi (accessible depuis iPads/terrain)
+  nas_fallback_ip: "192.168.0.1"
   # Nom mDNS du NAS
   nas_local_name: "unraid-ogmit.local"
   # Nom Tailscale du NAS (accès VPN)
-  nas_vpn_name: "nas-wwp"
+  nas_vpn_name: "unraid-ogmit"
   # Port API Backup
   api_port: 9001
 
@@ -41,19 +45,20 @@ cors:
 # Configuration centralisée des chemins pour toutes les briques.
 # IMPORTANT: Ces chemins doivent correspondre aux volumes Docker mappés.
 paths:
-  # Chemin réel sur le NAS (pour référence/documentation)
-  nas_data_root: "/volume1/O-GMIT_Data"
+  # Chemin réel sur Unraid (pour référence/documentation)
+  nas_data_root: "/mnt/user/DATA"
   # Chemin de montage dans les containers Docker (utilisé dans le code)
   data_mount: "/app/mnt_data"
-  # Chemin de montage SMB sur macOS (pour les fichiers XML/Premiere)
-  # L'utilisateur peut changer ce chemin selon son point de montage SMB local
-  macos_smb_mount: "/Volumes/O-GMIT_Data"
+  # Chemin de montage SMB sur macOS
+  # Thunderbolt: smb://10.10.1.1/DATA -> /Volumes/DATA
+  # WiFi: smb://192.168.0.1/DATA -> /Volumes/DATA
+  macos_smb_mount: "/Volumes/DATA"
   # Ancien préfixe (pour migration - NE PLUS UTILISER dans nouveau code)
   legacy_prefix: "/nas"
 
 # --- Projet ---
 project:
-  name: "O-GMIT v12.0.0 Beta - DEMO-PROJECT"
+  name: "O-GMIT v13.0.0 - DEMO-PROJECT"
   location: "Maroc"
 
 # --- Configuration de la date de tournage ---
@@ -65,7 +70,7 @@ date_validation:
 # --- Brique 2 : Preparation ---
 prep:
   # Dossiers racine (structure miroir des originaux)
-  # Note: Chemins dans le container, mappés vers /volume1/O-GMIT_Data/* sur le NAS
+  # Note: Chemins dans le container, mappés vers /mnt/user/DATA/* sur Unraid
   proxy_root: "/app/mnt_data/PROXIES"    # Proxies vidéo générés
   photos_root: "/app/mnt_data/PHOTOS"    # Photos dupliquées
   sounds_root: "/app/mnt_data/SOUNDS"    # Sons dupliqués

@@ -1,7 +1,8 @@
 # O-GMIT - Guide Claude Code (Global)
 
-**Version globale:** v12.6.0
-**Date de mise à jour:** 2025-12-28
+**Version globale:** v13.0.0
+**Date de mise à jour:** 2026-01-07
+**Serveur:** Unraid Orico CF56 Pro (migration depuis Synology DS920+)
 
 ---
 
@@ -15,9 +16,9 @@ O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les profess
 
 | Brique | Nom | Statut | Port API | Fonction |
 |--------|-----|--------|----------|----------|
-| **B0** | Hub | Prototype | 8000 | Control Center - Vue unifiée |
+| **B0** | Hub | Prototype | 8090 | Control Center - Vue unifiée |
 | **B1** | Backup | **Production** | 9001 | Ingest sécurisé des cartes mémoire |
-| **B2** | Prep | **Production** | 9002 | Génération de proxies et organisation |
+| **B2** | Prep | Développement | 9002 | Génération de proxies et organisation |
 | **B3** | Notes | **Production** | 9003 | PWA de prise de notes terrain |
 | **B4** | Edit | Prototype | 9004 | Assistant monteur (XML FCP7/Premiere) |
 
@@ -39,20 +40,21 @@ O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les profess
 │                    SOURCE DE VÉRITÉ - OÙ ÉDITER                         │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
-│  SERVEUR NAS (/Volumes/O-GMIT_Server/)                                  │
-│  ═══════════════════════════════════                                    │
+│  SERVEUR UNRAID (/Volumes/appdata/o-gmit/)                              │
+│  ═════════════════════════════════════════                              │
 │  → ÉDITER ICI : backup/, prep/, notes/, edit/, hub/, shared/            │
-│  → Les fichiers sont EN PRODUCTION sur le NAS                           │
+│  → Les fichiers sont EN PRODUCTION sur Unraid                           │
 │  → Chaque brique a son propre CLAUDE.md dans son dossier                │
+│  → Chemin Unraid: /mnt/system/appdata/o-gmit/                           │
 │                                                                         │
 │  MAC LOCAL (/Users/.../O-GMIT_Master/)                                  │
 │  ════════════════════════════════════                                   │
-│  → COPIE pour Git uniquement (sync NAS → Mac avant push)                │
+│  → COPIE pour Git uniquement (sync Unraid → Mac avant push)             │
 │  → EXCEPTION UNIQUE : agent/ est édité ICI                              │
 │                                                                         │
 │  FLUX DE SYNCHRONISATION :                                              │
-│  • Code serveur : NAS → Mac local → Git push                            │
-│  • Agent macOS  : Mac local → NAS (copie) → Git push                    │
+│  • Code serveur : Unraid → Mac local → Git push                         │
+│  • Agent macOS  : Mac local → Git push                                  │
 │                                                                         │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
@@ -73,11 +75,11 @@ O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les profess
 **Quand on travaille sur une brique, on NE TOUCHE PAS aux autres.**
 
 Chaque brique a son propre fichier `CLAUDE.md` avec son contexte :
-- `/Volumes/O-GMIT_Server/backup/CLAUDE.md` → B1 Backup
-- `/Volumes/O-GMIT_Server/prep/CLAUDE.md` → B2 Prep
-- `/Volumes/O-GMIT_Server/notes/CLAUDE.md` → B3 Notes
-- `/Volumes/O-GMIT_Server/edit/CLAUDE.md` → B4 Edit
-- `/Volumes/O-GMIT_Server/hub/CLAUDE.md` → B0 Hub
+- `/Volumes/appdata/o-gmit/backup/CLAUDE.md` → B1 Backup
+- `/Volumes/appdata/o-gmit/prep/CLAUDE.md` → B2 Prep
+- `/Volumes/appdata/o-gmit/notes/CLAUDE.md` → B3 Notes
+- `/Volumes/appdata/o-gmit/edit/CLAUDE.md` → B4 Edit
+- `/Volumes/appdata/o-gmit/hub/CLAUDE.md` → B0 Hub
 - `/Users/.../O-GMIT_Master/agent/CLAUDE.md` → Agent macOS (exception)
 
 ### RÈGLE #4 : Préfixe de contexte obligatoire
@@ -93,8 +95,9 @@ Pour clarifier sur quelle brique on travaille :
 ### RÈGLE #5 : Logs Docker AVANT toute correction
 
 ```bash
-# TOUJOURS vérifier les logs en premier
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
+# TOUJOURS vérifier les logs en premier (via Dockge ou SSH)
+ssh nas-ogmit "docker logs ogmit-backup-api --tail 100"
+# Ou via l'interface Dockge: http://10.10.1.1:5001
 ```
 
 **Méthodologie obligatoire :**
@@ -112,7 +115,7 @@ ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
 ```
                     ┌─────────────────────────────────────┐
                     │           O-GMIT HUB (B0)           │
-                    │         Control Center :8000        │
+                    │         Control Center :8090        │
                     └─────────────────────────────────────┘
                                      │
        ┌─────────────┬───────────────┼───────────────┬─────────────┐
@@ -132,48 +135,28 @@ ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
 
 | Type | Pattern | Exemple |
 |------|---------|---------|
-| Hub | 8000 | Control Center unique |
+| Hub | 8090 | Control Center unique |
 | API | 900X | 9001, 9002, 9003, 9004 |
-| Dashboard | 850X | 8501, 8502, 8504 |
+| Dashboard | 850X | 8501, 8502, 8503, 8504 |
 | PWA | 80X0 | 8010, 8030 |
+| Dockge | 5001 | Interface gestion stacks |
 
-### URLs Publiques (Reverse Proxy Synology)
+### Containers Docker (Dockge Stacks)
 
-Toutes les briques sont accessibles en HTTPS via le reverse proxy Synology :
-
-| Brique | Service | URL HTTPS | Port local |
-|--------|---------|-----------|------------|
-| **B0 Hub** | Dashboard | `dashboard.example.com` | 8000 |
-| **B1 Backup** | PWA | `upload.example.com` | 8010 |
-| | Dashboard | `dashboard-backup.example.com` | 8501 |
-| | API | `api-backup.example.com` | 9001 |
-| | API (alias) | `api-ingest.example.com` | 9001 |
-| **B2 Prep** | Dashboard | `dashboard-prep.example.com` | 8502 |
-| | API | `api-prep.example.com` | 9002 |
-| **B3 Notes** | PWA | `notes.example.com` | 8030 |
-| | Dashboard | `dashboard-notes.example.com` | 8503 |
-| | API | `api-notes.example.com` | 9003 |
-| **B4 Edit** | Dashboard | `dashboard-edit.example.com` | 8504 |
-| | API | `api-edit.example.com` | 9004 |
-
-> **Note PWA** : Les PWA (B1 et B3) nécessitent HTTPS pour être installables sur mobile.
-> Utiliser les URLs publiques ci-dessus, pas les IPs locales.
-
-### Containers Docker
-
-| Container | Brique | Ports | Statut |
-|-----------|--------|-------|--------|
-| `ogmit-hub` | B0 | 8000 | Prototype |
-| `ogmit-backup-api` | B1 | 9001 | Production |
-| `ogmit-backup-dash` | B1 | 8501 | Production |
-| `ogmit-backup-pwa` | B1 | 8010 | Production |
-| `ogmit-prep-api` | B2 | 9002 | Dev |
-| `ogmit-prep-dash` | B2 | 8502 | Dev |
-| `ogmit-prep-worker` | B2 | - | Dev |
-| `ogmit-notes-api` | B3 | 9003 | Prototype |
-| `ogmit-notes-pwa` | B3 | 8030 | Prototype |
-| `ogmit-edit-api` | B4 | 9004 | Prototype |
-| `ogmit-edit-dash` | B4 | 8504 | Prototype |
+| Stack | Container | Ports | Statut |
+|-------|-----------|-------|--------|
+| b0-hub | `b0-hub-api` | 8090 | Prototype |
+| b1-backup | `b1-backup-api` | 9001 | Production |
+| b1-backup | `b1-backup-dash` | 8501 | Production |
+| b1-backup | `b1-backup-pwa` | 8010 | Production |
+| b2-prep | `b2-prep-api` | 9002 | Dev |
+| b2-prep | `b2-prep-dash` | 8502 | Dev |
+| b2-prep | `b2-prep-worker-*` | - | Dev |
+| b3-notes | `b3-notes-api` | 9003 | Production |
+| b3-notes | `b3-notes-pwa` | 8030 | Production |
+| b3-notes | `b3-notes-dash` | 8503 | Production |
+| b4-edit | `b4-edit-api` | 9004 | Prototype |
+| b4-edit | `b4-edit-dash` | 8504 | Prototype |
 
 ---
 
@@ -196,7 +179,7 @@ B4 Edit
 ### Ressources partagées (lecture/écriture)
 
 ```
-/Volumes/O-GMIT_Server/shared/
+/Volumes/appdata/o-gmit/shared/
 ├── config/                    # Configuration YAML (tous les containers)
 │   ├── settings.yaml          # URLs, chemins, paramètres métier
 │   ├── constants.yaml         # Timeouts, polling, limites
@@ -228,18 +211,18 @@ B4 Edit
 ### Version globale vs versions briques
 
 ```
-VERSION GLOBALE : v12.6.0 (tag release GitHub)
+VERSION GLOBALE : v13.0.0 (tag release GitHub)
   │
   ├── B0 Hub    : v0.3.0 (prototype)
   ├── B1 Backup : v1.9.2 (production)
-  ├── B2 Prep   : v3.2.2 (production)
-  ├── B3 Notes  : v0.4.1 (production)
-  ├── B4 Edit   : v0.2.0 (prototype)
-  └── Agent     : v1.2.0 (production)
+  ├── B2 Prep   : v3.3.0 (production)
+  ├── B3 Notes  : v1.0.0 (production)
+  ├── B4 Edit   : v0.4.0 (prototype)
+  └── Agent     : v1.3.0 (production)
 ```
 
 La version globale s'incrémente lors de :
-- Changements d'architecture (MAJOR)
+- Changements d'architecture (MAJOR) - ex: migration Unraid
 - Nouvelles fonctionnalités cross-briques (MINOR)
 - Corrections globales (PATCH)
 
@@ -250,15 +233,17 @@ La version globale s'incrémente lors de :
 ### Règle : DATA-FIRST, jamais UI-FIRST
 
 ```bash
-# ÉTAPE 1 : Logs Docker (immédiatement)
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
+# ÉTAPE 1 : Logs Docker (via interface réseau locale)
+ssh nas-ogmit "docker logs b1-backup-api --tail 100"
+# Ou via Dockge: http://10.10.1.1:5001 (Thunderbolt) / http://192.168.0.1:5001 (WiFi)
 
 # ÉTAPE 2 : Vérifier les données backend
-cat /Volumes/O-GMIT_Server/shared/data/tasks.json | python3 -m json.tool | head -50
+cat /Volumes/appdata/o-gmit/shared/data/tasks.json | python3 -m json.tool | head -50
 
-# ÉTAPE 3 : Vérifier ce que l'API renvoie
-curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" \
-  http://192.168.1.200:9001/api/jobs | python3 -m json.tool
+# ÉTAPE 3 : Vérifier ce que l'API renvoie (via interface disponible)
+curl -s -H "X-API-Token: demo_admin_xxx" http://10.10.1.1:9001/api/jobs | python3 -m json.tool
+# Alternative WiFi: http://192.168.0.1:9001
+# Alternative Ethernet: http://192.168.1.100:9001
 ```
 
 **Si les données sont NULL → Le problème est BACKEND, pas UI !**
@@ -267,68 +252,78 @@ curl -s -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" \
 
 ## COMMANDES UTILES
 
+### Interfaces réseau Unraid (choisir selon connexion)
+
+| Interface | IP | Usage |
+|-----------|-----|-------|
+| Thunderbolt | `10.10.1.1` | Mac direct (~200 Mo/s) |
+| Thunderbolt 2 | `10.10.2.1` | Mac secondaire |
+| WiFi plateau | `192.168.0.1` | iPads, clients terrain |
+| Ethernet | `192.168.1.100` | Internet, accès externe |
+
 ### Connexion et vérification
 
 ```bash
-# Vérifier NAS monté
-ls /Volumes/O-GMIT_Server/
+# Vérifier montages SMB
+ls /Volumes/appdata/o-gmit/    # Code serveur
+ls /Volumes/DATA/               # Données (rushes)
 
-# SSH vers NAS
+# SSH vers Unraid
 ssh nas-ogmit
 
-# Containers Docker
-ssh nas-ogmit "sudo /usr/local/bin/docker ps"
+# Containers Docker (via Dockge ou CLI)
+ssh nas-ogmit "docker ps"
+# Interface Dockge: http://10.10.1.1:5001
 ```
 
 ### Gestion des services
 
 ```bash
 # Logs d'une brique
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-api --tail 100"
+ssh nas-ogmit "docker logs b1-backup-api --tail 100"
+ssh nas-ogmit "docker logs b2-prep-api --tail 100"
 
-# Redémarrer une brique
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-backup-api"
+# Redémarrer une brique (via Dockge recommandé)
+ssh nas-ogmit "docker restart b1-backup-api"
 
-# Rebuild complet B1
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build backup-api backup-dash backup-pwa"
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose up -d backup-api backup-dash backup-pwa"
+# Rebuild via Dockge:
+# 1. Aller sur http://10.10.1.1:5001
+# 2. Sélectionner le stack (ex: b1-backup)
+# 3. Cliquer "Update" ou "Restart"
 ```
 
 ### Synchronisation Git
 
 ```bash
-# Sync NAS → Mac (pour push)
+# Sync Unraid → Mac (pour push)
 rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
-  /Volumes/O-GMIT_Server/ /Users/example/Documents/O-GMIT_Master/server/
+  /Volumes/appdata/o-gmit/ /Users/example/Documents/O-GMIT_Master/server/
 
-# Sync Agent Mac → NAS (copie de sauvegarde)
-rsync -av /Users/example/Documents/O-GMIT_Master/agent/ \
-  /Volumes/O-GMIT_Server/backup/agent/
+# L'agent est directement sur Mac (pas de sync nécessaire)
 ```
 
 ---
 
 ## STRUCTURE DES FICHIERS
 
-### NAS (Source de vérité)
+### Unraid - Code Serveur (Source de vérité)
 
 ```
-/Volumes/O-GMIT_Server/
+/Volumes/appdata/o-gmit/        # Mount SMB: smb://10.10.1.1/appdata/o-gmit
 ├── backup/                     # B1 - PRODUCTION
 │   ├── api/src/                # FastAPI backend
 │   ├── dash/src/               # React dashboard
 │   ├── pwa/js/                 # PWA vanilla JS
-│   ├── agent/                  # Copie agent (NE PAS ÉDITER)
 │   └── CLAUDE.md               # Contexte B1
-├── prep/                       # B2 - Développement
+├── prep/                       # B2 - Production
 │   ├── api/src/                # FastAPI + pipeline
-│   ├── dash/                   # Streamlit dashboard
+│   ├── dash/                   # React dashboard
 │   ├── worker/                 # Worker FFmpeg
 │   └── CLAUDE.md               # Contexte B2
-├── notes/                      # B3 - Prototype
+├── notes/                      # B3 - Production
 │   ├── api/src/                # FastAPI backend
 │   ├── pwa/                    # PWA offline-first
+│   ├── dash/                   # Dashboard React
 │   └── CLAUDE.md               # Contexte B3
 ├── edit/                       # B4 - Prototype
 │   ├── api/src/                # FastAPI + XML generator
@@ -339,23 +334,32 @@ rsync -av /Users/example/Documents/O-GMIT_Master/agent/ \
 ├── shared/                     # Ressources partagées
 │   ├── config/                 # YAML de configuration
 │   └── data/                   # Données runtime
-├── docs/                       # Documentation
-├── docker-compose.yml          # Orchestration
-├── .env                        # Variables d'environnement
-└── CLAUDE.md                   # CE FICHIER (global)
+└── docs/                       # Documentation
+```
+
+### Unraid - Données (Rushes)
+
+```
+/Volumes/DATA/                  # Mount SMB: smb://10.10.1.1/DATA
+├── PROJET/                     # Dossier projet
+│   └── RUSHES/                 # Rushes transférés par B1
+│       └── 2026-01-07/
+│           └── CADREUR/
+│               └── CARTE/
+└── PROXIES/                    # Proxies générés par B2
 ```
 
 ### Mac Local
 
 ```
 /Users/.../O-GMIT_Master/
-├── agent/                      # ÉDITER ICI (exception)
+├── agent/                      # ÉDITER ICI (exception unique)
 │   ├── src/                    # Code Python agent
 │   └── CLAUDE.md               # Contexte Agent
-├── server/                     # COPIE (NE PAS ÉDITER)
+├── server/                     # COPIE pour Git (sync depuis Unraid)
 ├── docs/                       # Documentation
 ├── .git/                       # Repository Git
-├── CLAUDE.md                   # Copie locale
+├── CLAUDE.md                   # CE FICHIER (copie locale)
 └── README.md
 ```
 
@@ -380,7 +384,7 @@ rsync -av /Users/example/Documents/O-GMIT_Master/agent/ \
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-28 | **v12.6.0** | **DEEP ANALYSIS** - Securite (CORS, path traversal), error handling, code legacy archive, memory leaks fixes sur toutes les briques |
+| 2026-01-07 | **v13.0.0** | **Migration Unraid** - Orico CF56 Pro, multi-interface réseau, Dockge |
 | 2025-12-09 | v12.5.0 | Architecture multi-CLAUDE.md, isolation briques, versioning dual |
 | 2025-12-08 | v12.2.0 | Nomenclature complète, convention ports |
 | 2025-12-06 | v12.0.0 | Architecture unifiée |

@@ -22,7 +22,7 @@ from typing import AsyncGenerator, Dict
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from config import get_prep_config
+from config import get_prep_config, get_cors_origins
 from db import get_db
 from auth import verify_token, reload_tokens
 from version import __version__
@@ -129,17 +129,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS - Origines autorisées (dashboard B2, workers internes)
-# En développement: accepter localhost et IP NAS
-CORS_ORIGINS = [
-    "http://localhost:8502",       # Dashboard B2 local
-    "http://127.0.0.1:8502",       # Dashboard B2 local
-    "http://192.168.1.200:8502",   # Dashboard B2 NAS
-    "http://ogmit-prep-dash",      # Dashboard B2 Docker interne
-    "http://ogmit-prep-dash:80",   # Dashboard B2 Docker interne
-    "http://localhost:9002",       # API elle-même (dev)
-    "http://192.168.1.200:9002",   # API NAS
-]
+# CORS - Origines autorisées (dynamiques depuis network.yaml)
+# v13.0: Support multi-interface Unraid (Thunderbolt, WiFi, Ethernet)
+CORS_ORIGINS = get_cors_origins()
 
 # En dev, ajouter wildcard si variable d'environnement
 if os.environ.get("CORS_ALLOW_ALL", "").lower() == "true":

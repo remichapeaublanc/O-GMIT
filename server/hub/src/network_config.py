@@ -50,14 +50,16 @@ def _get_default_config() -> Dict[str, Any]:
     """Configuration par défaut si le fichier n'existe pas."""
     return {
         "network": {
-            "nas_ip": "192.168.1.200",
-            "nas_hostname": "nas-wwp"
+            "nas_ip": "10.10.1.1",
+            "nas_ip_fallback": "192.168.0.1",
+            "nas_hostname": "unraid-ogmit.local",
+            "all_interfaces": ["10.10.1.1", "10.10.2.1", "192.168.0.1", "192.168.1.100"]
         },
         "ports": {
-            "hub": 8000,
+            "hub": 8090,
             "backup": {"api": 9001, "dash": 8501, "pwa": 8010},
             "prep": {"api": 9002, "dash": 8502},
-            "notes": {"api": 9003, "pwa": 8030},
+            "notes": {"api": 9003, "pwa": 8030, "dash": 8503},
             "edit": {"api": 9004, "dash": 8504}
         },
         "containers": {
@@ -85,7 +87,46 @@ def reload_config():
 def get_nas_ip() -> str:
     """Retourne l'IP du NAS."""
     config = _load_config()
-    return config.get("network", {}).get("nas_ip", "192.168.1.200")
+    return config.get("network", {}).get("nas_ip", "10.10.1.1")
+
+
+def get_all_interfaces() -> List[str]:
+    """Retourne toutes les interfaces réseau Unraid."""
+    config = _load_config()
+    return config.get("network", {}).get("all_interfaces", ["10.10.1.1", "192.168.0.1"])
+
+
+def get_cors_origins() -> List[str]:
+    """
+    Construit la liste des origines CORS depuis network.yaml.
+    Inclut toutes les interfaces Unraid + localhost + Docker.
+    """
+    config = _load_config()
+    origins = []
+
+    # Récupérer toutes les IPs et le port du Hub
+    all_ips = get_all_interfaces()
+    hub_port = get_port("hub")
+
+    # Développement local
+    origins.extend([
+        f"http://localhost:{hub_port}",
+        f"http://127.0.0.1:{hub_port}",
+    ])
+
+    # Toutes les interfaces Unraid
+    for ip in all_ips:
+        origins.append(f"http://{ip}:{hub_port}")
+
+    # Docker interne
+    origins.extend([
+        "http://ogmit-hub",
+        "http://ogmit-hub:80",
+        "http://b0-hub-api",
+        "http://b0-hub-api:80",
+    ])
+
+    return origins
 
 
 def get_nas_hostname() -> str:

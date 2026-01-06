@@ -245,7 +245,9 @@ video_classification:
   min_size_master_bytes: 10485760  # 10 Mo
 
   # Timeout FFprobe par fichier (secondes)
-  ffprobe_timeout: 10
+  # v12.5.1: Augmenté de 10s à 120s pour gros fichiers RAW/ProRes (80+ GB)
+  # sur NAS sous charge. Le système de retry double ce timeout si nécessaire.
+  ffprobe_timeout: 120
 
 # -----------------------------------------------------------------------------
 # RÈGLES PAR FABRICANT (optionnel, pour affinement futur)

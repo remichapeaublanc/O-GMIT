@@ -23,11 +23,13 @@ from typing import Optional, Dict
 import os
 
 # v12.6: Configuration centralisée via network_config.py (plus de yaml hardcodé)
+# v13.0: CORS dynamiques depuis network.yaml (multi-interface Unraid)
 from network_config import (
     get_nas_ip,
     get_port,
     get_local_url,
-    get_container_name
+    get_container_name,
+    get_cors_origins
 )
 
 # v12.7: Authentification par token
@@ -45,14 +47,9 @@ app = FastAPI(
     version=VERSION
 )
 
-# CORS - Origines autorisées (navigateur local, NAS)
-CORS_ORIGINS = [
-    "http://localhost:8000",       # Hub local
-    "http://127.0.0.1:8000",       # Hub local
-    "http://192.168.1.200:8000",   # Hub NAS
-    "http://ogmit-hub",            # Docker interne
-    "http://ogmit-hub:80",         # Docker interne
-]
+# CORS - Origines autorisées (dynamiques depuis network.yaml)
+# v13.0: Support multi-interface Unraid (Thunderbolt, WiFi, Ethernet)
+CORS_ORIGINS = get_cors_origins()
 
 # En dev, ajouter wildcard si variable d'environnement
 if os.environ.get("CORS_ALLOW_ALL", "").lower() == "true":

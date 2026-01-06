@@ -9,18 +9,20 @@
  * v1.3.0 - Support HTTPS automatique (same-origin)
  */
 
-// Détection du mode HTTPS (reverse proxy Synology)
+// Détection du mode HTTPS (reverse proxy Unraid)
 const IS_HTTPS = window.location.protocol === 'https:';
 
 // Configuration des serveurs
 // En HTTPS: utilise automatiquement le même domaine (nginx proxy)
 // En HTTP: utilise l'IP configurée avec port 8030
+// v13.0: Multi-interface Unraid (Thunderbolt/WiFi/Ethernet)
 const SERVER_CONFIG = {
     // En HTTPS, on utilise le même domaine (le nginx proxy vers l'API)
     httpsUrl: window.location.origin,
-    // En HTTP, URL par défaut avec port PWA
-    defaultUrl: 'http://192.168.1.200:8030',
-    fallbackUrl: 'http://192.168.1.1:8030',
+    // En HTTP, URL par défaut avec port PWA (Thunderbolt 10GbE)
+    defaultUrl: 'http://10.10.1.1:8030',
+    // Fallback vers WiFi plateau si Thunderbolt non accessible
+    fallbackUrl: 'http://192.168.0.1:8030',
     connectTimeout: 5000,
     // Intervalle de vérification réseau (ms)
     networkCheckIntervalMs: 30000
