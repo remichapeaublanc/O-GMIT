@@ -1,9 +1,9 @@
 # AGENT MACOS - Contexte Claude Code
 
 **Version brique:** v1.3.0
-**Version globale:** v12.5.0
+**Version globale:** v13.0.0
 **Statut:** PRODUCTION
-**Date:** 2026-01-06
+**Date:** 2026-01-07
 
 ---
 
@@ -32,13 +32,13 @@
 │  ⚠️  EXCEPTION UNIQUE DU PROJET O-GMIT                                  │
 │                                                                         │
 │  ✅ ÉDITER ICI : /Users/example/Documents/O-GMIT_Master/agent/ │
-│  ❌ NE JAMAIS ÉDITER : /Volumes/O-GMIT_Server/backup/agent/             │
+│  ❌ NE JAMAIS ÉDITER : /Volumes/appdata/o-gmit/backup/agent/             │
 │     (c'est une COPIE de sauvegarde, pas la source)                      │
 │                                                                         │
 │  WORKFLOW :                                                             │
 │  1. Éditer sur Mac local : agent/src/                                   │
 │  2. Tester : python3 src/main.py                                        │
-│  3. Sync vers NAS : rsync agent/ /Volumes/O-GMIT_Server/backup/agent/   │
+│  3. Sync vers NAS : rsync agent/ /Volumes/appdata/o-gmit/backup/agent/   │
 │  4. Git push depuis Mac local                                           │
 │                                                                         │
 │  POURQUOI ? L'agent tourne sur le Mac, pas sur le NAS.                  │
@@ -68,7 +68,7 @@
 ### Ce que l'agent NE PEUT PAS modifier
 
 ```
-❌ /Volumes/O-GMIT_Server/*               # TOUT le NAS
+❌ /Volumes/appdata/o-gmit/*               # TOUT le NAS
 ❌ /Users/.../O-GMIT_Master/server/*      # Code serveur (copie)
 ```
 
@@ -322,7 +322,7 @@ curl -s -H "X-API-Token: $API_TOKEN" http://192.168.0.1:9001/api/health
 # Copier l'agent vers le NAS (backup)
 rsync -av --exclude 'venv' --exclude '__pycache__' --exclude '.env' \
   /Users/example/Documents/O-GMIT_Master/agent/ \
-  /Volumes/O-GMIT_Server/backup/agent/
+  /Volumes/appdata/o-gmit/backup/agent/
 ```
 
 ---
@@ -403,5 +403,5 @@ headers = {
 
 Pour les questions spécifiques à l'Agent macOS :
 - Ce fichier pour le contexte
-- `/Volumes/O-GMIT_Server/backup/CLAUDE.md` pour le contexte B1 Backup
-- `/Volumes/O-GMIT_Server/CLAUDE.md` pour les règles globales
+- `/Volumes/appdata/o-gmit/backup/CLAUDE.md` pour le contexte B1 Backup
+- `/Volumes/appdata/o-gmit/CLAUDE.md` pour les règles globales

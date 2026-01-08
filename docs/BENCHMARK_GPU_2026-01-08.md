@@ -1,0 +1,857 @@
+# Benchmark GPU Encoding - O-GMIT B2 Prep
+
+**Date:** 2026-01-08
+**Serveur:** Orico CF56 Pro (Unraid)
+**GPU:** Intel Iris Xe Graphics (Alder Lake-P GT2)
+**Version O-GMIT:** v13.0.0
+
+---
+
+## Objectif
+
+Mesurer et comparer les performances d'encodage de proxies sur le nouveau serveur Orico CF56 Pro équipé d'un GPU Intel Iris Xe, afin d'optimiser le workflow de génération de proxies pour la brique B2 Prep.
+
+**Enjeu:** Avec 15 To de rushes à traiter par projet, chaque gain de vitesse se traduit en heures économisées.
+
+---
+
+## Configuration Matérielle
+
+### Serveur Orico CF56 Pro
+
+| Composant | Spécification |
+|-----------|---------------|
+| CPU | Intel Core (Alder Lake) |
+| GPU | Intel Iris Xe Graphics (intégré) |
+| RAM | À documenter |
+| Stockage | NVMe + HDD RAID |
+| OS | Unraid |
+
+### Capacités GPU Intel Iris Xe
+
+Profils VAAPI supportés (via `vainfo`) :
+- `VAProfileHEVCMain` : HEVC 8-bit (décode + encode)
+- `VAProfileHEVCMain10` : HEVC 10-bit (décode + encode)
+- `VAProfileHEVCMain422_10` : HEVC 4:2:2 10-bit (décode + encode)
+- `VAProfileH264Main/High` : H264 8-bit (décode + encode)
+- `VAProfileVP9Profile0/2` : VP9 (décode + encode)
+- `VAProfileAV1Profile0` : AV1 (décode uniquement)
+
+**Limitation importante:** Le décodage H264 4:2:2 10-bit n'est PAS supporté en hardware (seulement 8-bit).
+
+---
+
+## Problèmes Rencontrés et Solutions
+
+### Problème 1 : QSV ne fonctionne pas (erreur -17)
+
+**Symptôme:**
+```
+[QSV @ ...] Error setting child device handle: -17
+Device creation failed: -1313558101.
+No device available for decoder: device type qsv needed for codec hevc_qsv.Intel Core i5-1240P
+```
+
+**Cause:** FFmpeg compilé avec `--enable-libvpl` (oneVPL) mais le runtime oneVPL n'était pas installé dans le container.
+
+**Solution:**
+```bash
+docker exec <container> apt-get install -y libmfx-gen1.2 libvpl2 onevpl-tools
+```
+
+### Problème 2 : VAAPI ne s'initialise pas
+
+**Symptôme:**
+```
+[AVHWDeviceContext @ ...] Failed to initialise VAAPI connection: -1 (unknown libva error).
+```
+
+**Cause:** Les drivers Intel VA-API (`iHD_drv_video.so`) n'étaient pas installés.
+
+**Solution:**
+```bash
+docker exec <container> apt-get install -y intel-media-va-driver vainfo
+```
+
+### Problème 3 : GPU jamais actif selon monitoring
+
+**Symptôme:** `intel_gpu_top` et GPU Statistics montraient 0% d'utilisation GPU pendant les encodages "accélérés".
+
+**Cause:** FFmpeg faisait un fallback silencieux vers CPU quand l'accélération hardware échouait.
+
+**Diagnostic:** Utiliser `-v verbose` pour voir les messages d'initialisation hardware :
+```bash
+ffmpeg -v verbose -hwaccel vaapi ...
+```
+
+**Solution:** Installer les drivers et vérifier avec `vainfo` avant de lancer FFmpeg.
+
+### Problème 4 : Filtre VAAPI incompatible
+
+**Symptôme:**
+```
+Task finished with error code: -38 (Function not implemented)
+```
+
+**Cause:** Mauvaise chaîne de filtres. Avec `-hwaccel_output_format vaapi`, les frames sont déjà sur GPU, donc `format=nv12,hwupload` est incompatible.
+
+**Solution:**
+```bash
+# INCORRECT (CPU -> GPU mix)
+-vf "format=nv12,hwupload,scale_vaapi=w=1280:h=720"
+
+# CORRECT (GPU natif)
+-vf "scale_vaapi=w=1280:h=720:format=nv12"
+```
+
+---
+
+## Fichier de Test
+
+| Paramètre | Valeur |
+|-----------|--------|
+| Fichier | A0137.MP4 |
+| Codec | HEVC (hvc1) |
+| Profil | Main 4:2:2 10 (Rext) |
+| Résolution | 3840x2160 (4K UHD) |
+| Pixel Format | yuv422p10le |
+| Bitrate | ~200 Mbps |
+| Durée | 112 secondes |
+| Taille | 2.8 GB |
+| Source | Sony FX6 |
+
+Ce fichier est représentatif des rushes professionnels : 4K HEVC 4:2:2 10-bit à haut bitrate.
+
+---
+
+## Méthodologie de Test
+
+### Commandes FFmpeg utilisées
+
+#### Test CPU libx264 ultrafast 360p
+```bash
+ffmpeg -hide_banner -y \
+  -i "<input>" \
+  -vf "scale=640:360,format=yuv420p" \
+  -c:v libx264 -preset ultrafast -tune fastdecode -profile:v baseline -crf 35 \
+  -c:a copy \
+  -f null -
+```
+
+#### Test CPU libx264 medium 720p
+```bash
+ffmpeg -hide_banner -y \
+  -i "<input>" \
+  -vf "scale=1280:720,format=yuv420p" \
+  -c:v libx264 -preset medium -tune film -profile:v high -crf 20 \
+  -c:a copy \
+  -f null -
+```
+
+#### Test VAAPI hevc_vaapi 720p
+```bash
+ffmpeg -hide_banner -y \
+  -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi \
+  -i "<input>" \
+  -vf "scale_vaapi=w=1280:h=720:format=nv12" \
+  -c:v hevc_vaapi -profile:v main -global_quality 25 \
+  -c:a copy \
+  -f null -
+```
+
+#### Test QSV hevc_qsv 720p
+```bash
+ffmpeg -hide_banner -y \
+  -hwaccel qsv -hwaccel_device /dev/dri/renderD128 -hwaccel_output_format qsv \
+  -c:v hevc_qsv \
+  -i "<input>" \
+  -vf "scale_qsv=w=1280:h=720" \
+  -c:v hevc_qsv -preset fast -global_quality 25 \
+  -c:a copy \
+  -f null -
+```
+
+### Environnements testés
+
+1. **FFmpeg_Malin** : Container Docker communautaire avec FFmpeg pré-compilé et drivers Intel
+2. **Worker B2** : Container O-GMIT `ogmit-prep-worker-1` avec drivers installés manuellement
+
+---
+
+## Résultats du Benchmark
+
+### Tableau comparatif complet
+
+| # | Source | Configuration | Résolution | Codec | Vitesse | Temps | Notes |
+|---|--------|---------------|------------|-------|---------|-------|-------|
+| 1 | FFmpeg_Malin | CPU ultrafast | 360p | libx264 | **1.28x** | 89s | Référent (ancien profil Synology) |
+| 2 | FFmpeg_Malin | CPU medium | 720p | libx264 | **0.97x** | 117s | Plus lent que temps réel |
+| 3 | FFmpeg_Malin | VAAPI | 720p | hevc_vaapi | **3.72x** | 31s | GPU encoding |
+| 4 | FFmpeg_Malin | QSV | 720p | hevc_qsv | **3.56x** | 32s | GPU full pipeline |
+| 5 | Worker B2 | CPU ultrafast | 360p | libx264 | **1.30x** | 87s | Similaire à FFmpeg_Malin |
+| 6 | Worker B2 | CPU medium | 720p | libx264 | **0.93x** | 122s | Plus lent que temps réel |
+| 7 | Worker B2 | VAAPI | 720p | hevc_vaapi | **3.76x** | 30s | **Meilleur résultat** |
+| 8 | Worker B2 | QSV | 720p | hevc_qsv | ❌ | - | Incompatibilité libvpl |
+
+### Analyse des gains
+
+| Comparaison | Gain |
+|-------------|------|
+| VAAPI vs CPU ultrafast 360p | **+194%** (3x plus rapide) |
+| VAAPI vs CPU medium 720p | **+304%** (4x plus rapide) |
+| Worker B2 vs FFmpeg_Malin (VAAPI) | **+1%** |
+| QSV vs VAAPI (FFmpeg_Malin) | **-4%** (VAAPI plus rapide) |
+
+### Projection sur 15 To de rushes
+
+En supposant un ratio similaire de fichiers 4K HEVC :
+
+| Configuration | Temps estimé pour 15 To |
+|---------------|-------------------------|
+| CPU ultrafast 360p | ~78 heures |
+| CPU medium 720p | ~103 heures |
+| **VAAPI 720p** | **~27 heures** |
+
+**Économie avec VAAPI : ~51 heures** par rapport au profil CPU ultrafast, avec une **meilleure qualité** (720p HEVC vs 360p H264).
+
+---
+
+## Tests de Parallélisme Multi-Workers
+
+### Objectif
+
+Déterminer la stratégie optimale pour traiter un batch de fichiers mixtes :
+- Fichiers HEVC → GPU (VAAPI)
+- Fichiers H264 8-bit → GPU (VAAPI)
+- Fichiers H264 4:2:2 10-bit → CPU (pas de décodage hardware)
+
+### Configuration des tests
+
+- 3 workers disponibles : `ogmit-prep-worker-1`, `ogmit-prep-worker-2`, `ogmit-prep-worker-3`
+- Fichiers de test : 3 copies de A0137.MP4 (A0137_test1.MP4, A0137_test2.MP4, A0137_test3.MP4)
+- Drivers Intel installés sur les 3 workers
+
+### Résultats des tests parallèles
+
+#### Test 1 : 1 worker VAAPI seul (référence)
+
+| Worker | Mode | Vitesse | Temps |
+|--------|------|---------|-------|
+| Worker 1 | VAAPI | 3.76x | 30s |
+
+**Débit global : 3.76x**
+
+#### Test 2 : 2 workers VAAPI en parallèle
+
+| Worker | Mode | Vitesse | Temps |
+|--------|------|---------|-------|
+| Worker 1 | VAAPI | 2.95x | 38s |
+| Worker 2 | VAAPI | 2.95x | 38s |
+
+**Temps total : 39s pour 224s de vidéo**
+**Débit global : 5.74x** (+53% vs 1 worker)
+
+#### Test 3 : 3 workers VAAPI en parallèle
+
+| Worker | Mode | Vitesse | Temps |
+|--------|------|---------|-------|
+| Worker 1 | VAAPI | 1.97x | 57s |
+| Worker 2 | VAAPI | 1.97x | 57s |
+| Worker 3 | VAAPI | 1.97x | 57s |
+
+**Temps total : 58s pour 336s de vidéo**
+**Débit global : 5.79x** (+1% vs 2 workers)
+
+**Observation : Le GPU sature à 2 workers. Le 3ème worker n'apporte quasi rien.**
+
+#### Test 4 : 2 workers VAAPI + 1 worker CPU en parallèle
+
+| Worker | Mode | Vitesse | Temps individuel |
+|--------|------|---------|------------------|
+| Worker 1 | VAAPI | 1.42x | 80s |
+| Worker 2 | VAAPI | 1.41x | 80s |
+| Worker 3 | CPU | 1.09x | 104s |
+
+**Temps total (wall-clock) : 104s pour 336s de vidéo**
+**Débit global : 3.23x**
+
+**Observation : Les workers VAAPI sont ralentis par la compétition CPU (1.42x vs 2.95x).**
+
+#### Test 5 : 2 workers CPU en parallèle
+
+| Worker | Mode | Vitesse | Temps individuel |
+|--------|------|---------|------------------|
+| Worker 1 | CPU | 0.65x | 175s |
+| Worker 2 | CPU | 0.65x | 175s |
+
+**Temps total (wall-clock) : 175s pour 224s de vidéo**
+**Débit global : 1.28x**
+
+**Observation critique : Le parallélisme CPU est CONTRE-PRODUCTIF !**
+- 1 CPU seul : 1.30x
+- 2 CPU parallèle : 1.28x (inférieur !)
+
+Chaque worker CPU passe de 1.30x à 0.65x (-50%) en parallèle, pour un débit global légèrement inférieur.
+
+### Tableau récapitulatif parallélisme
+
+| Configuration | Temps total | Débit global | GPU saturé ? | CPU saturé ? |
+|---------------|-------------|--------------|--------------|--------------|
+| 1 VAAPI | 30s (112s vidéo) | 3.76x | Non | Non |
+| **2 VAAPI** | **39s (224s vidéo)** | **5.74x** | **Oui** | Non |
+| 3 VAAPI | 58s (336s vidéo) | 5.79x | Oui | Non |
+| 2 VAAPI + 1 CPU | 104s (336s vidéo) | 3.23x | Partiel | Oui |
+| 1 CPU | 87s (112s vidéo) | 1.30x | - | Non |
+| 2 CPU | 175s (224s vidéo) | **1.28x** | - | **Oui (saturé)** |
+
+### Impact de la compétition CPU sur GPU
+
+| Contexte | Vitesse VAAPI |
+|----------|---------------|
+| VAAPI seul | 3.76x |
+| 2 VAAPI parallèle | 2.95x (-22%) |
+| 2 VAAPI + 1 CPU parallèle | 1.42x (-62%) |
+
+**Le worker CPU impacte fortement les performances GPU**, probablement car le décodage HEVC utilise aussi le CPU même avec VAAPI.
+
+### Simulation : Stratégie pour 30 fichiers mixtes
+
+Scénario : 20 fichiers GPU + 10 fichiers CPU (H264 10-bit), chaque fichier = 112s
+
+#### Données de base par fichier
+
+| Mode | Contexte | Temps/fichier |
+|------|----------|---------------|
+| GPU | Seul | 30s |
+| GPU | 2 GPU parallèle | 38s |
+| GPU | Avec CPU en parallèle | 79s |
+| CPU | Seul | 87s |
+| CPU | 2 CPU parallèle | 175s (contre-productif) |
+| CPU | Avec GPU en parallèle | 103s |
+
+#### Comparaison des stratégies
+
+| Stratégie | Calcul | Temps total | Débit |
+|-----------|--------|-------------|-------|
+| 1 worker séquentiel | 20×30s + 10×87s | **1470s (24.5 min)** | 1.13x |
+| 2 workers GPU uniquement | 20×38s/2 + 10×87s | **1250s (20.8 min)** | 1.34x |
+| **2 GPU + 1 CPU spécialisés** | max(20×79s/2, 10×103s) | **1030s (17.2 min)** | **1.63x** |
+| 3 workers génériques (risque 2 CPU) | Variable | ~1200s (20 min) | ~1.4x |
+
+#### Stratégie optimale recommandée
+
+**2 workers GPU dédiés + 1 worker CPU dédié** avec les règles :
+1. Les fichiers GPU (HEVC, H264 8-bit) → Workers GPU uniquement
+2. Les fichiers CPU (H264 10-bit) → Worker CPU uniquement
+3. **JAMAIS** 2 workers CPU en parallèle (contre-productif)
+
+Cette stratégie garantit :
+- GPU utilisé à ~100% tant qu'il y a des fichiers GPU
+- CPU utilisé sans contention
+- Pas de risque de double-CPU qui ralentirait tout
+
+---
+
+## Tests CPU Pinning (P-cores vs E-cores)
+
+### Contexte : Architecture Hybride Intel Alder Lake
+
+Le CPU Intel i5-1240P utilise une architecture hybride :
+- **P-cores (Performance)** : cores 0-7 (4 cœurs × 2 threads), jusqu'à 4.4 GHz
+- **E-cores (Efficiency)** : cores 8-15 (8 cœurs), jusqu'à 3.3 GHz
+
+### Hypothèse
+
+Les workers GPU (VAAPI) sont limités par le GPU, pas le CPU. En les restreignant aux E-cores, on libère les P-cores pour les workers CPU gourmands en calcul.
+
+### Test CPU Pinning avec `taskset`
+
+```bash
+# Worker GPU sur E-cores uniquement
+taskset -c 8-15 ffmpeg ... -c:v hevc_vaapi ...
+
+# Worker CPU sur tous les cores sauf 14-15 (laissés pour Unraid)
+taskset -c 0-13 ffmpeg ... -c:v libx264 ...
+```
+
+### Résultats : 2 GPU + 1 CPU sans pinning (rappel)
+
+| Worker | Mode | Vitesse |
+|--------|------|---------|
+| GPU 1 | VAAPI | 1.42x |
+| GPU 2 | VAAPI | 1.41x |
+| CPU | libx264 | 1.09x |
+
+### Résultats : 2 GPU + 1 CPU avec pinning E-cores
+
+Test avec 3 fichiers, GPU sur E-cores (8-15), CPU sur tous :
+
+| Worker | Pinning | Vitesse |
+|--------|---------|---------|
+| GPU 1 | E-cores 8-15 | **2.66x** |
+| GPU 2 | E-cores 8-15 | **2.51x** |
+| CPU | Tous cores | 0.72x |
+
+**Amélioration GPU : +87%** (1.42x → 2.58x moyenne)
+
+Le pinning permet au GPU de récupérer une grande partie de sa performance, malgré le worker CPU en parallèle.
+
+---
+
+## Test Réaliste : 5 Fichiers (2 GPU séq. + 1 CPU parallèle)
+
+### Configuration du test
+
+Simulation d'une vraie queue de traitement :
+- **2 workers GPU** : chacun traite 2 fichiers séquentiellement
+- **1 worker CPU** : traite 1 fichier en parallèle des GPU
+
+**Pinning appliqué :**
+- Workers GPU : E-cores (8-15)
+- Worker CPU : cores 0-13 (laisse 14-15 pour autres apps Unraid)
+
+### Fichiers testés
+
+5 copies de A0137.MP4 (HEVC 4K 4:2:2 10-bit, 112s chacun)
+
+### Résultats détaillés
+
+| Worker | Fichiers | Pinning | Temps total | Vitesses |
+|--------|----------|---------|-------------|----------|
+| GPU 1 | test1 → test2 | E-cores 8-15 | **2m24s** | 1.71x → 1.46x |
+| GPU 2 | test3 → test4 | E-cores 8-15 | **2m24s** | 1.72x → 1.45x |
+| CPU | test5 | cores 0-13 | **1m50s** | 1.01x |
+
+### Analyse
+
+- **Wall-clock total : 2m24s** (144s) pour traiter 5 fichiers (560s de vidéo)
+- **Débit global : 3.88x temps réel**
+- Le worker CPU termine avant les GPU → pas de temps perdu
+- Le 1er fichier GPU est plus rapide (~1.71x) car moins de contention
+- Le 2ème fichier GPU est plus lent (~1.45x) car les 2 workers GPU traitent simultanément
+
+### Observation intéressante
+
+Quand un worker GPU termine son 1er fichier et commence le 2ème, l'autre worker est toujours sur son 1er fichier. À ce moment :
+- Worker terminant fichier 1 : accélère (GPU moins chargé)
+- Puis les deux sur fichier 2 : ralentissent (GPU partagé)
+
+C'est le pattern typique d'une queue de traitement avec ressource partagée.
+
+### Comparaison avec stratégie séquentielle
+
+| Stratégie | Temps pour 5 fichiers | Débit |
+|-----------|----------------------|-------|
+| 1 GPU séquentiel | 5 × 30s = 150s | 3.76x |
+| **2 GPU + 1 CPU pinning** | **144s** | **3.88x** |
+| Gain | **6s (4%)** | **+3%** |
+
+Avantage : le fichier CPU est traité "gratuitement" en parallèle.
+
+---
+
+## Stratégie Optimale Finale
+
+### Configuration recommandée pour Worker B2
+
+```yaml
+# docker-compose.yml - Workers B2
+workers:
+  gpu_workers: 2          # Max efficace pour GPU Iris Xe
+  cpu_workers: 1          # Max 1 CPU seul (sinon contre-productif)
+
+cpu_pinning:
+  gpu_workers: "8-15"     # E-cores uniquement
+  cpu_worker: "0-13"      # P-cores + E-cores, laisse 14-15 libre
+```
+
+### Règles d'assignation des fichiers
+
+1. **HEVC (toutes variantes)** → Worker GPU (VAAPI)
+2. **H264 8-bit** → Worker GPU (VAAPI)
+3. **H264 4:2:2 10-bit** → Worker CPU (libx264)
+4. **JAMAIS 2 workers CPU en parallèle** → contre-productif
+
+### Commandes avec pinning
+
+```bash
+# Worker GPU avec E-cores (config optimale 1080p Main10)
+docker exec <container> taskset -c 8-15 ffmpeg \
+  -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi \
+  -i "<input>" \
+  -vf "scale_vaapi=w=1920:h=1080:format=p010" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 30 \
+  -c:a copy "<output>"
+
+# Worker CPU avec cores 0-13
+docker exec <container> taskset -c 0-13 ffmpeg \
+  -i "<input>" \
+  -vf "scale=640:360,format=yuv420p" \
+  -c:v libx264 -preset ultrafast -tune fastdecode -crf 35 \
+  -c:a copy "<output>"
+```
+
+---
+
+## Tests Paramètres Encodage VAAPI
+
+### Objectif
+
+Mesurer l'impact des paramètres `global_quality` (qualité visuelle) et GOP (`-g`, distance entre keyframes) sur la vitesse d'encodage VAAPI, afin de déterminer s'il y a un compromis vitesse/qualité.
+
+### Fichier de test
+
+Même fichier que les benchmarks précédents : A0137.MP4 (HEVC 4K 4:2:2 10-bit, 112s, 2.8 Go)
+
+### Résultats global_quality
+
+Le paramètre `global_quality` contrôle la qualité de l'encodage (plus bas = meilleure qualité).
+
+| global_quality | Vitesse | Temps | Taille vidéo | Qualité |
+|----------------|---------|-------|--------------|---------|
+| **15** | 3.76x | 30.4s | **86 Mo** | Excellente |
+| 25 (défaut) | 3.76x | 30.3s | 9.5 Mo | Bonne |
+| 35 | 3.76x | 30.3s | 2 Mo | Dégradée |
+
+**Observation : Aucun impact sur la vitesse !** Seule la taille du fichier change.
+
+### Résultats GOP (keyframe interval)
+
+Le paramètre `-g` définit la distance entre les images-clés (keyframes).
+
+| GOP (-g) | Signification | Vitesse | Temps | Taille | Seek |
+|----------|---------------|---------|-------|--------|------|
+| **30** | 1 keyframe/s | 3.75x | 30.4s | 12 Mo | **Rapide** |
+| 250 | ~8s (défaut) | 3.76x | 30.4s | 9 Mo | Moyen |
+| 600 | ~20s | 3.76x | 30.4s | 8.8 Mo | Lent |
+
+**Observation : Aucun impact sur la vitesse !** Un GOP court améliore le seek sans pénalité.
+
+### Conclusion des tests
+
+Les paramètres `global_quality` et GOP **n'impactent pas la vitesse d'encodage VAAPI**. Le GPU encode à vitesse constante (~3.76x) quelle que soit la configuration.
+
+### Configuration optimale recommandée
+
+Pour des proxies de montage, privilégier :
+
+```bash
+-global_quality 15    # Meilleure qualité (taille pas un problème pour proxies)
+-g 30                 # Keyframe chaque seconde (seek rapide pour scrubbing)
+```
+
+**Avantages :**
+- Qualité maximale pour confort de montage
+- Seek instantané dans la timeline
+- Aucune pénalité de vitesse
+
+---
+
+## Tests Résolution de Sortie
+
+### Objectif
+
+Mesurer l'impact de la résolution de sortie sur la vitesse d'encodage VAAPI.
+
+### Résultats
+
+Tous les tests utilisent la config optimale (`global_quality 15`, `g=30`).
+
+| Résolution | Dimensions | Vitesse | Temps | Taille vidéo |
+|------------|------------|---------|-------|--------------|
+| **1080p** | 1920×1080 | **3.77x** | 30.3s | 259 Mo |
+| 720p | 1280×720 | 3.75x | 30.4s | 95 Mo |
+| 480p | 854×480 | 3.76x | 30.3s | 50 Mo |
+
+### Analyse
+
+**Aucun impact sur la vitesse !** Le GPU encode à ~3.76x quelle que soit la résolution de sortie.
+
+**Explication :** Le goulot d'étranglement est le **décodage du 4K source** (3840×2160), pas l'encodage de sortie. Le décodeur hardware traite les frames 4K à vitesse constante, et l'encodeur peut suivre quelle que soit la résolution cible.
+
+### Recommandation
+
+Puisque la résolution n'impacte pas la vitesse, autant encoder en **1080p** pour une qualité de proxy maximale. Les monteurs apprécieront le confort visuel supplémentaire, surtout pour le focus pulling et les corrections colorimétriques.
+
+### Configuration optimale mise à jour
+
+```bash
+-vf "scale_vaapi=w=1920:h=1080:format=nv12"   # 1080p (au lieu de 720p)
+-global_quality 15                             # Meilleure qualité
+-g 30                                          # Seek rapide
+```
+
+---
+
+## Tests Profil HEVC (Main vs Main10)
+
+### Objectif
+
+Comparer l'encodage 8-bit (Main) vs 10-bit (Main10) pour préserver la profondeur de couleur du source.
+
+### Résultats
+
+| Profil | Bits | Format pixel | Vitesse | Taille |
+|--------|------|--------------|---------|--------|
+| Main | 8-bit | nv12 | 3.77x | 17 Mo |
+| **Main10** | 10-bit | p010 | 3.76x | 16 Mo |
+
+**Aucun impact sur la vitesse !** Main10 produit même un fichier légèrement plus petit.
+
+### Avantages Main10
+
+- Préserve la profondeur de couleur du source (4:2:2 10-bit)
+- Évite le banding dans les dégradés
+- Meilleure fidélité pour l'étalonnage
+- Aucune pénalité de performance
+
+---
+
+## Tests Optimisation global_quality pour ratio 1:20
+
+### Contrainte
+
+Ratio de compression minimum 1:20 (source 2.8 Go → proxy ≤140 Mo)
+
+### Résultats Main10 1080p g30
+
+| global_quality | Taille | Ratio | Qualité |
+|----------------|--------|-------|---------|
+| 15 | 259 Mo | 11:1 | ❌ Trop gros |
+| 17 | 123 Mo | 23:1 | ✓ Excellente |
+| 18 | 87 Mo | 32:1 | ✓ Très bonne |
+| **20** | **53 Mo** | **53:1** | ✓ **Bonne** |
+| 25 | 16 Mo | 175:1 | Acceptable |
+
+### Configuration finale choisie
+
+**global_quality 20** offre le meilleur équilibre :
+- Ratio 53:1 (bien au-delà du minimum 20:1)
+- Qualité visuelle bonne pour le montage
+- Marge confortable pour les rushes plus complexes
+
+---
+
+## Configuration Finale Recommandée
+
+### Paramètres validés
+
+| Paramètre | Valeur | Justification |
+|-----------|--------|---------------|
+| Résolution | **1080p** | Aucun impact vitesse, meilleur confort |
+| Profil | **Main10** | Préserve 10-bit, aucun impact vitesse |
+| global_quality | **20** | Ratio 53:1, qualité bonne |
+| GOP | **30** | Seek rapide, aucun impact vitesse |
+
+### Commande GPU optimale
+
+```bash
+ffmpeg \
+  -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi \
+  -i "<input>" \
+  -vf "scale_vaapi=w=1920:h=1080:format=p010" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 30 \
+  -c:a copy "<output>"
+```
+
+### Architecture Workers
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    3 WORKERS EN PARALLÈLE                       │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  Worker GPU 1              Worker GPU 2              Worker CPU │
+│  ────────────              ────────────              ────────── │
+│  Pinning: 8-15             Pinning: 8-15             Pinning: 0-13│
+│  HEVC/H264 8-bit           HEVC/H264 8-bit           H264 10-bit│
+│  → hevc_vaapi              → hevc_vaapi              → libx264  │
+│                                                                 │
+│  Vitesse: ~3.76x           Vitesse: ~3.76x           Vitesse: ~1x│
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### Règles d'assignation
+
+| Codec source | Profil | Worker |
+|--------------|--------|--------|
+| HEVC (tous) | Tous | **GPU** |
+| H264 8-bit | Main/High | **GPU** |
+| H264 4:2:2 10-bit | High422 | **CPU** |
+
+### Performances attendues
+
+- **GPU seul** : 3.76x temps réel
+- **2 GPU parallèle** : 5.74x temps réel
+- **2 GPU + 1 CPU** : 3.88x (fichier CPU "gratuit")
+- **15 To de rushes** : ~27 heures (vs 78h en CPU)
+
+---
+
+## Conclusions
+
+### VAAPI vs QSV
+
+Sur ce hardware Intel Iris Xe :
+- **VAAPI est légèrement plus rapide** que QSV (3.76x vs 3.56x)
+- **VAAPI est plus simple à configurer** (pas besoin du runtime oneVPL)
+- **QSV a des problèmes de compatibilité** avec certaines versions de FFmpeg/libvpl
+
+**Recommandation : Utiliser VAAPI comme profil par défaut.**
+
+### Worker B2 vs FFmpeg_Malin
+
+- **Performance identique** après installation des drivers
+- **Worker B2 préférable** car intégré au workflow O-GMIT
+- FFmpeg_Malin utile comme **référence/fallback**
+
+### Drivers à installer dans le Worker B2
+
+Pour activer l'accélération GPU dans le Dockerfile :
+```dockerfile
+RUN apt-get update && apt-get install -y \
+    intel-media-va-driver \
+    libmfx-gen1.2 \
+    libvpl2 \
+    vainfo \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+---
+
+## Tests Comparatifs VAAPI vs QSV et All-Intra
+
+### Contexte
+
+Suite à l'analyse d'un document théorique sur l'optimisation des proxies, nous avons testé :
+1. QSV avec paramètres optimisés (look_ahead, extra_hw_frames)
+2. Mode All-Intra (GOP=1) recommandé pour scrubbing "ProRes-like"
+
+### Résultats VAAPI vs QSV (avec décodage hardware)
+
+| API | GOP | Vitesse | FPS | Taille | Observation |
+|-----|-----|---------|-----|--------|-------------|
+| **VAAPI** | 30 | **3.76x** | 188 | **53 Mo** | **Référence** |
+| QSV full HW | 30 | 2.40x | 120 | 72 Mo | Paramètres identiques |
+| VAAPI | 1 | 1.48x | 74 | ~1 Go | All-Intra |
+| QSV | 1 | 1.45x | 73 | ~1 Go | All-Intra optimisé |
+
+**Conclusion : VAAPI bat QSV sur tous les critères**, même avec pipeline QSV full hardware (hevc_qsv decode + encode) :
+- **1.57x plus rapide** (3.76x vs 2.40x)
+- **26% plus compact** (53 Mo vs 72 Mo)
+
+### Impact du mode All-Intra (GOP=1)
+
+| Configuration | Vitesse | Taille (112s) | Ratio compression |
+|---------------|---------|---------------|-------------------|
+| **VAAPI g30 q20** | **3.76x** | **53 Mo** | **53:1** |
+| VAAPI g1 q20 | 1.48x | ~1 Go | 2.8:1 |
+| QSV g1 q20 | 1.45x | ~1 Go | 2.8:1 |
+
+### Analyse
+
+1. **Le mode All-Intra est 2.5x plus lent** car le GPU doit encoder chaque frame indépendamment (pas de prédiction inter-frame)
+
+2. **Les fichiers sont 20x plus gros** (~1 Go vs 53 Mo), dépassant largement la contrainte de ratio 1:20
+
+3. **La théorie vs la pratique** : Le document théorique recommandait All-Intra pour un scrubbing "ProRes-like". Sur notre hardware Intel Iris Xe, le coût est prohibitif.
+
+4. **GOP=30 est le bon compromis** : 1 keyframe/seconde offre un scrubbing suffisamment réactif sans sacrifier la performance
+
+### Recommandation finale
+
+Conserver la configuration **VAAPI avec GOP=30**, qui offre :
+- Vitesse maximale (3.76x)
+- Ratio de compression conforme (53:1)
+- Scrubbing acceptable (keyframe chaque seconde)
+
+---
+
+## Prochaines Étapes
+
+### Tests réalisés ✓
+
+1. ✓ **Paramètres VAAPI** - global_quality (15-35), GOP (30-600)
+2. ✓ **Résolutions** - 480p, 720p, 1080p (aucun impact vitesse)
+3. ✓ **Profils HEVC** - Main vs Main10 (aucun impact vitesse)
+4. ✓ **Parallélisme** - 1/2/3 workers, saturation à 2 GPU
+5. ✓ **CPU Pinning** - E-cores pour GPU, amélioration +87%
+
+### Prochaines étapes
+
+1. **Tests théoriques validés** ✓
+   - [x] GOP=1 (All-Intra) : **2.5x plus lent**, fichiers 20x plus gros
+   - [x] QSV optimisé vs VAAPI : **VAAPI reste supérieur** (même avec look_ahead, extra_hw_frames)
+   - [ ] `-movflags +faststart+write_colr` : impact seek (à tester)
+   - [ ] Métadonnées couleur (color_primaries, color_trc) pour S-Log3 (à tester)
+
+2. **Intégration Worker B2**
+   - Mettre à jour le Dockerfile avec drivers Intel
+   - Implémenter la stratégie 2 GPU + 1 CPU avec pinning
+   - Ajouter la détection automatique codec source
+
+3. **Tests fichiers H264 source**
+   - Benchmark avec fichiers XAVC (H264 4:2:2 10-bit)
+   - Valider le fallback CPU pour H264 10-bit
+
+4. **Tests qualité visuelle** (optionnel)
+   - Comparaison VMAF/SSIM entre q15, q20, q25
+   - Validation subjective avec monteur
+
+---
+
+## Commandes Utiles
+
+### Vérifier VAAPI
+```bash
+docker exec <container> vainfo
+```
+
+### Surveiller le GPU pendant encodage
+```bash
+intel_gpu_top -s 500
+cat /sys/class/drm/card0/gt/gt0/rps_cur_freq_mhz
+```
+
+### Lister les encodeurs disponibles
+```bash
+ffmpeg -encoders 2>&1 | grep -E "vaapi|qsv"
+```
+
+### Test rapide VAAPI
+```bash
+ffmpeg -v verbose \
+  -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi \
+  -i input.mp4 \
+  -vf "scale_vaapi=w=1280:h=720:format=nv12" \
+  -c:v hevc_vaapi -t 10 -f null -
+```
+
+---
+
+## Historique des modifications
+
+| Date | Modification |
+|------|--------------|
+| 2026-01-08 | Création du document - Benchmark initial |
+| 2026-01-08 | Ajout tests parallélisme multi-workers |
+| 2026-01-08 | Test 2 CPU parallèle - découverte contre-productivité |
+| 2026-01-08 | Simulation stratégie optimale pour batch mixte |
+| 2026-01-08 | Tests CPU pinning P-cores/E-cores - amélioration +87% GPU |
+| 2026-01-08 | Test réaliste 5 fichiers (2 GPU séq. + 1 CPU) - débit 3.88x |
+| 2026-01-08 | Tests global_quality et GOP - aucun impact vitesse |
+| 2026-01-08 | Tests résolution (480p/720p/1080p) - aucun impact vitesse |
+| 2026-01-08 | Tests profil HEVC Main vs Main10 - aucun impact vitesse |
+| 2026-01-08 | Optimisation global_quality pour ratio 1:20 - q20 retenu |
+| 2026-01-08 | **Configuration finale validée : 1080p, Main10, q20, g30** |
+| 2026-01-08 | Tests All-Intra (g1) - 2.5x plus lent, 20x plus gros, non retenu |
+| 2026-01-08 | Test final QSV full HW vs VAAPI (g30 q20) - **VAAPI 1.57x plus rapide, 26% plus compact** |
+
+---
+
+*Document généré dans le cadre du projet O-GMIT - Brique B2 Prep*

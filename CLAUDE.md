@@ -96,8 +96,8 @@ Pour clarifier sur quelle brique on travaille :
 
 ```bash
 # TOUJOURS vérifier les logs en premier (via Dockge ou SSH)
-ssh nas-ogmit "docker logs ogmit-backup-api --tail 100"
-# Ou via l'interface Dockge: http://10.10.1.1:5001
+ssh unraid "docker logs ogmit-backup-api --tail 100"
+# Ou via l'interface Dockge: http://192.168.0.1:5001
 ```
 
 **Méthodologie obligatoire :**
@@ -105,6 +105,48 @@ ssh nas-ogmit "docker logs ogmit-backup-api --tail 100"
 2. Identifier la cause racine
 3. Proposer une correction qui ne casse pas le code existant
 4. Si risque d'impact sur autre brique → **demander avis**
+
+### RÈGLE #6 : SSH ROOT - ATTENTION EXTRÊME (CRITIQUE)
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    ⚠️  DANGER - ACCÈS ROOT  ⚠️                           │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  L'accès SSH au serveur Unraid utilise l'utilisateur ROOT.              │
+│  Toute commande exécutée a des privilèges administrateur complets.      │
+│                                                                         │
+│  RÈGLES ABSOLUES :                                                      │
+│  • JAMAIS de rm -rf sans vérification triple du chemin                  │
+│  • JAMAIS de commandes destructives sans validation utilisateur         │
+│  • TOUJOURS vérifier le chemin courant avant toute opération            │
+│  • PRIVILÉGIER les commandes en lecture seule (ls, cat, docker logs)    │
+│  • En cas de doute → NE PAS EXÉCUTER, demander confirmation             │
+│                                                                         │
+│  SERVEURS :                                                             │
+│  • ssh unraid     → Nouveau serveur Unraid (ROOT - DANGER)              │
+│  • ssh nas-ogmit  → Ancien serveur Synology (référence uniquement)      │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### RÈGLE #7 : Rebuild Docker automatique AUTORISÉ
+
+**Permission accordée** : Claude peut rebuilder les containers Docker automatiquement après modification du code frontend (dashboards React).
+
+```bash
+# Commande autorisée sans demander confirmation :
+ssh unraid "cd /mnt/user/appdata/o-gmit/<brique> && docker-compose up -d --build <service>"
+
+# Exemples :
+ssh unraid "cd /mnt/user/appdata/o-gmit/backup && docker-compose up -d --build ogmit-backup-dash"
+ssh unraid "cd /mnt/user/appdata/o-gmit/prep && docker-compose up -d --build ogmit-prep-dash"
+```
+
+**Conditions :**
+- Uniquement pour les dashboards (services `-dash`)
+- Après modification du code source ET build local `npm run build` réussi
+- Ne PAS toucher aux services API (`-api`) ou workers sans validation
 
 ---
 
@@ -145,18 +187,19 @@ ssh nas-ogmit "docker logs ogmit-backup-api --tail 100"
 
 | Stack | Container | Ports | Statut |
 |-------|-----------|-------|--------|
-| b0-hub | `b0-hub-api` | 8090 | Prototype |
-| b1-backup | `b1-backup-api` | 9001 | Production |
-| b1-backup | `b1-backup-dash` | 8501 | Production |
-| b1-backup | `b1-backup-pwa` | 8010 | Production |
-| b2-prep | `b2-prep-api` | 9002 | Dev |
-| b2-prep | `b2-prep-dash` | 8502 | Dev |
-| b2-prep | `b2-prep-worker-*` | - | Dev |
-| b3-notes | `b3-notes-api` | 9003 | Production |
-| b3-notes | `b3-notes-pwa` | 8030 | Production |
-| b3-notes | `b3-notes-dash` | 8503 | Production |
-| b4-edit | `b4-edit-api` | 9004 | Prototype |
-| b4-edit | `b4-edit-dash` | 8504 | Prototype |
+| hub | `ogmit-hub` | 8090 | Prototype |
+| backup | `ogmit-backup-api` | 9001 | Production |
+| backup | `ogmit-backup-dash` | 8501 | Production |
+| backup | `ogmit-backup-pwa` | 8010 | Production |
+| prep | `ogmit-prep-api` | 9002 | Production |
+| prep | `ogmit-prep-dash` | 8502 | Production |
+| prep | `ogmit-prep-worker-1` | - | Production |
+| prep | `ogmit-prep-worker-meta-1` | - | Production |
+| notes | `ogmit-notes-api` | 9003 | Production |
+| notes | `ogmit-notes-pwa` | 8030 | Production |
+| notes | `ogmit-notes-dash` | 8503 | Production |
+| edit | `ogmit-edit-api` | 9004 | Prototype |
+| edit | `ogmit-edit-dash` | 8504 | Prototype |
 
 ---
 
@@ -233,17 +276,15 @@ La version globale s'incrémente lors de :
 ### Règle : DATA-FIRST, jamais UI-FIRST
 
 ```bash
-# ÉTAPE 1 : Logs Docker (via interface réseau locale)
-ssh nas-ogmit "docker logs b1-backup-api --tail 100"
-# Ou via Dockge: http://10.10.1.1:5001 (Thunderbolt) / http://192.168.0.1:5001 (WiFi)
+# ÉTAPE 1 : Logs Docker (via WiFi - interface prioritaire)
+ssh unraid "docker logs ogmit-backup-api --tail 100"
+# Ou via Dockge: http://192.168.0.1:5001
 
-# ÉTAPE 2 : Vérifier les données backend
+# ÉTAPE 2 : Vérifier les données backend (via SMB)
 cat /Volumes/appdata/o-gmit/shared/data/tasks.json | python3 -m json.tool | head -50
 
-# ÉTAPE 3 : Vérifier ce que l'API renvoie (via interface disponible)
-curl -s -H "X-API-Token: demo_admin_xxx" http://10.10.1.1:9001/api/jobs | python3 -m json.tool
-# Alternative WiFi: http://192.168.0.1:9001
-# Alternative Ethernet: http://192.168.1.100:9001
+# ÉTAPE 3 : Vérifier ce que l'API renvoie (via WiFi prioritaire)
+curl -s -H "X-API-Token: demo_admin_xxx" http://192.168.0.1:9001/api/jobs | python3 -m json.tool
 ```
 
 **Si les données sont NULL → Le problème est BACKEND, pas UI !**
@@ -252,44 +293,82 @@ curl -s -H "X-API-Token: demo_admin_xxx" http://10.10.1.1:9001/api/jobs | python
 
 ## COMMANDES UTILES
 
-### Interfaces réseau Unraid (choisir selon connexion)
+### Interfaces réseau Unraid (PRIORITÉS)
 
-| Interface | IP | Usage |
-|-----------|-----|-------|
-| Thunderbolt | `10.10.1.1` | Mac direct (~200 Mo/s) |
-| Thunderbolt 2 | `10.10.2.1` | Mac secondaire |
-| WiFi plateau | `192.168.0.1` | iPads, clients terrain |
-| Ethernet | `192.168.1.100` | Internet, accès externe |
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    INTERFACES RÉSEAU - PRIORITÉS                        │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  COMMUNICATION (SSH, API, Dockge) → WiFi 192.168.0.1                    │
+│  ════════════════════════════════════════════════════                   │
+│  Interface la plus fiable, seule disponible en production terrain.      │
+│  TOUJOURS utiliser cette IP pour les appels API et SSH.                 │
+│                                                                         │
+│  TRANSFERTS SMB (montages) → Thunderbolt 10.10.1.1                      │
+│  ════════════════════════════════════════════════════                   │
+│  Rapide (~200 Mo/s) mais instable et coûteux en CPU.                   │
+│  Réservé exclusivement aux montages SMB pour le développement.          │
+│  Thunderbolt 2 (10.10.2.1) : secondaire, rarement active.               │
+│                                                                         │
+│  ACCÈS EXTERNE (internet) → Ethernet 192.168.1.100                      │
+│  ════════════════════════════════════════════════════                   │
+│  Accès internet du NAS, bêta testeurs via URLs publiques.               │
+│  DNS local redirige les URLs vers 192.168.0.1.                          │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+| Interface | IP | Usage | Priorité |
+|-----------|-----|-------|----------|
+| WiFi plateau | `192.168.0.1` | **Communication** (SSH, API, Dockge) | **HAUTE** |
+| Thunderbolt | `10.10.1.1` | Montages SMB uniquement | SMB |
+| Thunderbolt 2 | `10.10.2.1` | SMB secondaire (rarement active) | SMB backup |
+| Ethernet | `192.168.1.100` | Accès externe/internet | EXTERNE |
 
 ### Connexion et vérification
 
 ```bash
-# Vérifier montages SMB
-ls /Volumes/appdata/o-gmit/    # Code serveur
-ls /Volumes/DATA/               # Données (rushes)
+# Vérifier montages SMB (via Thunderbolt 10.10.1.1)
+ls /Volumes/appdata/o-gmit/    # Code serveur (utilisateur: remi)
+ls /Volumes/DATA/               # Données rushes (utilisateur: ogmit)
 
-# SSH vers Unraid
+# SSH vers Unraid (⚠️ ROOT - voir RÈGLE #6)
+ssh unraid
+
+# SSH vers ancien Synology (référence uniquement)
 ssh nas-ogmit
 
 # Containers Docker (via Dockge ou CLI)
-ssh nas-ogmit "docker ps"
-# Interface Dockge: http://10.10.1.1:5001
+ssh unraid "docker ps"
+# Interface Dockge: http://192.168.0.1:5001
 ```
 
 ### Gestion des services
 
 ```bash
-# Logs d'une brique
-ssh nas-ogmit "docker logs b1-backup-api --tail 100"
-ssh nas-ogmit "docker logs b2-prep-api --tail 100"
+# Logs d'une brique (⚠️ SSH ROOT)
+ssh unraid "docker logs ogmit-backup-api --tail 100"
+ssh unraid "docker logs ogmit-prep-api --tail 100"
 
 # Redémarrer une brique (via Dockge recommandé)
-ssh nas-ogmit "docker restart b1-backup-api"
+ssh unraid "docker restart ogmit-backup-api"
 
 # Rebuild via Dockge:
-# 1. Aller sur http://10.10.1.1:5001
-# 2. Sélectionner le stack (ex: b1-backup)
+# 1. Aller sur http://192.168.0.1:5001
+# 2. Sélectionner le stack (ex: backup)
 # 3. Cliquer "Update" ou "Restart"
+
+# IMPORTANT: Rebuild dashboards React (après modification TypeScript/React)
+# 1. Build local (node_modules fonctionnent mieux via SMB)
+cd /Volumes/appdata/o-gmit/<brique>/dash && npm run build
+
+# 2. Rebuild Docker SANS CACHE (sinon couche COPY dist/ en cache)
+ssh unraid "docker build --no-cache -t ogmit-<brique>-dash:latest /mnt/system/appdata/o-gmit/<brique>/dash"
+
+# 3. Recréer le container
+ssh unraid "docker stop ogmit-<brique>-dash && docker rm ogmit-<brique>-dash"
+ssh unraid "docker run -d --name ogmit-<brique>-dash --restart unless-stopped -p <PORT>:80 -e TZ=Europe/Paris --network ogmit-network ogmit-<brique>-dash:latest"
 ```
 
 ### Synchronisation Git
@@ -309,7 +388,7 @@ rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
 ### Unraid - Code Serveur (Source de vérité)
 
 ```
-/Volumes/appdata/o-gmit/        # Mount SMB: smb://10.10.1.1/appdata/o-gmit
+/Volumes/appdata/o-gmit/        # Mount SMB: smb://10.10.1.1/appdata (utilisateur: remi)
 ├── backup/                     # B1 - PRODUCTION
 │   ├── api/src/                # FastAPI backend
 │   ├── dash/src/               # React dashboard
@@ -340,7 +419,7 @@ rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
 ### Unraid - Données (Rushes)
 
 ```
-/Volumes/DATA/                  # Mount SMB: smb://10.10.1.1/DATA
+/Volumes/DATA/                  # Mount SMB: smb://10.10.1.1/DATA (utilisateur: ogmit)
 ├── PROJET/                     # Dossier projet
 │   └── RUSHES/                 # Rushes transférés par B1
 │       └── 2026-01-07/
