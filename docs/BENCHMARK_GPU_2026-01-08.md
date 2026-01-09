@@ -1369,6 +1369,162 @@ Mesurer l'impact de la parallélisation sur les performances avec différentes c
 
 ---
 
+## Estimation Performance Production Continue
+
+### Date : 2026-01-09
+
+### Objectif
+
+Estimer la performance moyenne attendue lors d'une nuit de production avec les 3 workers saturés en permanence (centaines de tâches).
+
+### Test réel analysé (3 tâches importées)
+
+| Tâche | Worker | Source | Fichiers | Rushes | Encodage | Pipeline |
+|-------|--------|--------|----------|--------|----------|----------|
+| 40 | W3 | FX6 (HEVC) | 22 | 6.7 min | 2m09s | GPU_FULL |
+| 37 | W1 | Ronin4D (ProRes+H264) | 2 | 59.7 min | 24m01s | HYBRID |
+| 38 | W1 | FX3 (H264 10bit) | 2 | 59.8 min | 24m46s | HYBRID |
+
+**Résultat réel :**
+- Temps total : **48m53s**
+- Rushes traités : **126.2 min** (~2h06)
+- Performance : **2.58x**
+
+**Problème identifié :** Le GPU n'a travaillé que sur 1 tâche rapide (5% des rushes), puis les 2 workers GPU sont restés inactifs pendant que le worker HYBRID traitait 95% des rushes seul.
+
+### Contrainte clé : JAMAIS 2 HYBRID simultanés
+
+Le test 3 a démontré que 2 HYBRID en parallèle fait passer le ProRes sous le temps réel (0.935x). La règle est donc :
+
+**Configuration optimale : 2 GPU + 1 HYBRID max en parallèle**
+
+### Débits mesurés par configuration
+
+| Configuration | Débit W1 | Débit W2 | Débit W3 | **Total** |
+|---------------|----------|----------|----------|-----------|
+| 1 GPU seul | 3.75x | - | - | 3.75x |
+| 2 GPU parallèle | 2.47x | 2.47x | - | 4.94x |
+| 1 GPU + 1 HYBRID | 3.45x | - | 2.8x | 6.25x |
+| **2 GPU + 1 HYBRID** | 2.38x | 2.02x | 2.02x | **6.42x** |
+| 1 HYBRID seul | - | - | 2.45x | 2.45x |
+
+### Modèle de calcul
+
+La performance dépend du **mix GPU/HYBRID** des fichiers sources :
+
+```
+Phase 1 : Tous les workers actifs (GPU + HYBRID en parallèle)
+├─ GPU workers : débit combiné 4.4x (2.38 + 2.02)
+├─ HYBRID worker : débit 2.02x
+└─ Durée : jusqu'à épuisement des fichiers GPU
+
+Phase 2 : HYBRID seul (GPU workers inactifs)
+├─ HYBRID worker : débit 2.45x (solo)
+└─ Durée : traitement des fichiers HYBRID restants
+```
+
+**Formule :**
+```
+Soit X = durée totale des rushes
+     G = proportion GPU (ex: 0.05 pour 5%)
+     H = proportion HYBRID (ex: 0.95 pour 95%)
+
+Phase 1 durée = G × X / 4.4
+HYBRID traité en Phase 1 = 2.02 × (G × X / 4.4)
+HYBRID restant = H × X - HYBRID traité en Phase 1
+
+Phase 2 durée = HYBRID restant / 2.45
+
+Temps total = Phase 1 + Phase 2
+Performance = X / Temps total
+```
+
+### Performance estimée selon le mix
+
+| Mix GPU/HYBRID | Exemple parc caméra | Performance |
+|----------------|---------------------|-------------|
+| 5% / 95% | FX6 minoritaire, FX3+Ronin4D dominant | **~2.6x** |
+| 20% / 80% | FX6 occasionnel | **~3.0x** |
+| 33% / 67% | Mix équilibré 3 caméras | **~3.5x** |
+| 50% / 50% | Moitié HEVC, moitié H264/ProRes | **~4.5x** |
+| 80% / 20% | FX6 dominant | **~5.5x** |
+| 100% / 0% | Que du HEVC (FX6 uniquement) | **~6.4x** |
+
+### Calcul détaillé : Mix 5%/95% (cas actuel)
+
+```
+Rushes totaux : X = 100 min
+GPU : 5 min | HYBRID : 95 min
+
+Phase 1 (3 workers actifs) :
+├─ Durée = 5 / 4.4 = 1.14 min
+├─ GPU traité : 5 min ✓
+└─ HYBRID traité : 2.02 × 1.14 = 2.3 min
+
+Phase 2 (HYBRID seul) :
+├─ HYBRID restant : 95 - 2.3 = 92.7 min
+└─ Durée = 92.7 / 2.45 = 37.8 min
+
+Temps total = 1.14 + 37.8 = 38.9 min
+Performance = 100 / 38.9 = 2.57x ≈ 2.6x
+```
+
+### Calcul détaillé : Mix 50%/50% (équilibré)
+
+```
+Rushes totaux : X = 100 min
+GPU : 50 min | HYBRID : 50 min
+
+Phase 1 (3 workers actifs) :
+├─ Durée = 50 / 4.4 = 11.4 min
+├─ GPU traité : 50 min ✓
+└─ HYBRID traité : 2.02 × 11.4 = 23 min
+
+Phase 2 (HYBRID seul) :
+├─ HYBRID restant : 50 - 23 = 27 min
+└─ Durée = 27 / 2.45 = 11 min
+
+Temps total = 11.4 + 11 = 22.4 min
+Performance = 100 / 22.4 = 4.46x ≈ 4.5x
+```
+
+### Projection nuit de production
+
+| Rushes à traiter | Mix 5%/95% | Mix 33%/67% | Mix 50%/50% |
+|------------------|------------|-------------|-------------|
+| | (~2.6x) | (~3.5x) | (~4.5x) |
+| 5h de rushes | **1h55** | **1h25** | **1h07** |
+| 10h de rushes | **3h50** | **2h50** | **2h15** |
+| 15h de rushes | **5h45** | **4h15** | **3h20** |
+| 20h de rushes | **7h40** | **5h40** | **4h30** |
+
+### Classification des caméras
+
+| Caméra | Codec typique | Pipeline | Impact |
+|--------|---------------|----------|--------|
+| **Sony FX6** | HEVC (XAVC HS) | GPU_FULL | ✅ Optimal (3.75x) |
+| **Sony FX3** | H264 10bit (XAVC S-I) | HYBRID | ⚠️ Fallback (2.45x) |
+| **DJI Ronin 4D** | ProRes / H264 | HYBRID | ⚠️ Fallback (1.83-2.45x) |
+| **RED** | HEVC (proxy) | GPU_FULL | ✅ Optimal |
+| **Canon C70** | HEVC (XF-HEVC) | GPU_FULL | ✅ Optimal |
+
+### Recommandations pour améliorer les performances
+
+1. **Privilégier les caméras HEVC** (FX6, RED, Canon) → GPU_FULL à 3.75x
+2. **Éviter le ProRes** sur Ronin 4D si possible (HEVC disponible ?)
+3. **FX3 en XAVC HS (HEVC)** au lieu de XAVC S-I (H264) si la caméra le supporte
+4. **Planifier les tâches** : grouper les HEVC ensemble pour maximiser le parallélisme GPU
+
+### Conclusion
+
+Pour le parc caméra actuel (FX6 + FX3 + Ronin4D avec mix 5%/95%) :
+
+**Performance réaliste attendue : 2.5-3x temps réel**
+
+Soit pour une nuit de 15h de rushes : **~5-6 heures de traitement**
+
+---
+
 | Date | Modification |
 |------|--------------|
 | 2026-01-08 | Création du document - Benchmark initial |
