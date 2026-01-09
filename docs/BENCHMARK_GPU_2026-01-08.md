@@ -1198,6 +1198,177 @@ ffmpeg -v verbose \
 
 ## Historique des modifications
 
+## Tests Comparatifs Multi-Codecs
+
+### Date : 2026-01-09
+
+### Objectif
+
+Comparer les performances d'encodage entre différents codecs sources pour valider la stratégie de classification GPU vs HYBRID du Worker v4.0.
+
+### Fichiers de test
+
+Tous les fichiers sont dérivés du même rush source (A0137.MP4, 112.8s, 4K 50fps) :
+
+| Fichier | Codec | Pixel Format | Taille | Bitrate |
+|---------|-------|--------------|--------|---------|
+| A0137_original.MP4 | HEVC | yuv422p10le | 2.8 GB | ~200 Mbps |
+| A0137_hevc_422_10bit.mp4 | HEVC | yuv422p10le | 2.8 GB | ~200 Mbps |
+| A0137_hevc_420_10bit.mp4 | HEVC | yuv420p10le | 99 MB | ~7 Mbps |
+| A0137_h264_420_8bit.mp4 | H264 | yuv420p | 138 MB | ~10 Mbps |
+| A0137_h264_422_10bit.mp4 | H264 | yuv420p10le | 139 MB | ~10 Mbps |
+| A0137_ProRes_422_10bit.mov | ProRes | yuv422p10le | 12 GB | ~850 Mbps |
+
+### Résultats benchmark individuels
+
+| # | Fichier | Pipeline | Vitesse | FPS | Observation |
+|---|---------|----------|---------|-----|-------------|
+| 1 | HEVC 4:2:2 10bit (original) | GPU_FULL | **3.75x** | 187 | Référence rushes FX6 |
+| 2 | HEVC 4:2:0 10bit | GPU_FULL | **7.06x** | 353 | 2x plus rapide (chroma 4:2:0) |
+| 3 | H264 4:2:0 8bit | GPU_FULL | **4.28x** | 214 | Décodage H264 HW efficace |
+| 4 | H264 10bit | HYBRID | **4.0x** | 200 | Bitrate faible = décode rapide |
+| 5 | ProRes 4:2:2 10bit | HYBRID | **1.83x** | 91 | Bitrate très élevé (850 Mbps) |
+| 6 | HEVC 4:2:2 10bit (copie) | GPU_FULL | **3.73x** | 187 | Cohérent avec original |
+
+### Analyse des résultats
+
+#### Impact du chroma subsampling
+
+| Chroma | Codec | Vitesse | Différence |
+|--------|-------|---------|------------|
+| 4:2:2 | HEVC | 3.75x | Référence |
+| 4:2:0 | HEVC | 7.06x | **+88%** |
+
+**Conclusion :** Le format 4:2:0 est presque 2x plus rapide à décoder/encoder que 4:2:2. Cela s'explique par 33% de données en moins pour les plans de chrominance.
+
+#### Impact du bitrate sur HYBRID
+
+| Fichier | Bitrate | Vitesse HYBRID |
+|---------|---------|----------------|
+| H264 10bit (test) | ~10 Mbps | **4.0x** |
+| ProRes 4:2:2 | ~850 Mbps | **1.83x** |
+| HEVC original (ref) | ~200 Mbps | ~2.5x (estimé) |
+
+**Conclusion :** Le bitrate source impacte fortement la vitesse du pipeline HYBRID car le décodage CPU est le goulot d'étranglement. Les fichiers camera réels (FX3, Ronin4D) à ~100-200 Mbps tournent à ~2.5x en HYBRID.
+
+#### Classification validée pour Worker v4.0
+
+| Codec source | Profil | Pipeline | Justification |
+|--------------|--------|----------|---------------|
+| HEVC (tous) | Tous | **GPU_FULL** | VAAPI supporte HEVC 8/10bit 4:2:0/4:2:2 |
+| H264 8-bit | Main/High | **GPU_FULL** | VAAPI supporte H264 8bit |
+| H264 10-bit | High10 | **HYBRID** | VAAPI ne supporte pas H264 10bit |
+| ProRes | Tous | **HYBRID** | Pas de décodeur VAAPI ProRes |
+
+---
+
+## Tests de Parallélisation Multi-Codecs
+
+### Date : 2026-01-09
+
+### Objectif
+
+Mesurer l'impact de la parallélisation sur les performances avec différentes combinaisons de pipelines GPU et HYBRID, en utilisant le pinning CPU optimal (GPU: cores 12-15, HYBRID: cores 0-11).
+
+### Test 1 : 2 GPU_FULL en parallèle
+
+| Worker | Fichier | Vitesse | Solo | Perte |
+|--------|---------|---------|------|-------|
+| GPU 1 | original (HEVC 4:2:2) | **2.47x** | 3.75x | -34% |
+| GPU 2 | hevc_422_10bit | **2.47x** | 3.73x | -34% |
+
+**Observation :** Le GPU sature avec 2 workers. La bande passante est partagée équitablement.
+
+### Test 2 : 1 GPU_FULL + 1 HYBRID en parallèle
+
+| Worker | Fichier | Pinning | Vitesse | Solo | Perte |
+|--------|---------|---------|---------|------|-------|
+| GPU | original | 12-15 | **3.45x** | 3.75x | -8% |
+| HYBRID | H264 10bit | 0-11 | **2.8x** | 4.0x | -30% |
+
+**Observation :** Avec pinning correct, le GPU est peu impacté. L'HYBRID perd plus car il partage l'encodeur GPU.
+
+### Test 3 : 2 HYBRID en parallèle
+
+| Worker | Fichier | Pinning | Vitesse | Solo | Perte |
+|--------|---------|---------|---------|------|-------|
+| HYBRID 1 | H264 10bit | 0-5 | **1.71x** | 4.0x | -57% |
+| HYBRID 2 | ProRes | 6-11 | **0.935x** | 1.83x | -49% |
+
+**⚠️ CRITIQUE : 2 HYBRID en parallèle = CONTRE-PRODUCTIF**
+- Le ProRes passe sous le temps réel (0.935x)
+- Double compétition : CPU decode ET GPU encode
+- **Recommandation : JAMAIS 2 HYBRID simultanés**
+
+### Test 4 : 2 GPU_FULL + 1 HYBRID en parallèle
+
+| Worker | Fichier | Vitesse | Solo | Perte |
+|--------|---------|---------|------|-------|
+| GPU 1 | original | **2.38x** | 3.75x | -37% |
+| GPU 2 | hevc_422 | **2.02x** | 3.73x | -46% |
+| HYBRID | H264 10bit | **2.02x** | 4.0x | -50% |
+
+**Observation :** Les 3 workers partagent l'encodeur GPU. Ralentissement global mais débit cumulé acceptable.
+
+### Test 5 : Simulation Production (6 fichiers / 3 workers)
+
+**Distribution :**
+- Worker 1 (HYBRID, cores 0-11) : H264 10bit → ProRes (séquentiels)
+- Worker 2 (GPU, cores 12-15) : original → hevc_420_10bit (séquentiels)
+- Worker 3 (GPU, cores 12-15) : hevc_422_10bit → h264_420_8bit (séquentiels)
+
+**Timeline :**
+```
+00:00  START: 3 workers démarrent en parallèle
+00:47  W1 termine H264, commence ProRes
+01:09  W2, W3 terminent leur 1er fichier, commencent le 2ème
+02:29  W1 termine ProRes
+02:39  W2 termine hevc_420
+02:44  W3 termine h264_8bit → FIN
+```
+
+**Résultats détaillés :**
+
+| Worker | Fichier | Vitesse | Solo | Perte |
+|--------|---------|---------|------|-------|
+| W1 | H264 10bit (HYBRID) | **2.41x** | 4.0x | -40% |
+| W1 | ProRes (HYBRID) | **1.13x** | 1.83x | -38% |
+| W2 | original (GPU) | **1.65x** | 3.75x | -56% |
+| W2 | hevc_420 (GPU) | **1.25x** | 7.06x | -82% |
+| W3 | hevc_422 (GPU) | **1.65x** | 3.73x | -56% |
+| W3 | h264_8bit (GPU) | ~1.2x | 4.28x | -72% |
+
+**Métriques globales :**
+
+| Métrique | Valeur |
+|----------|--------|
+| Temps total | **164s** (2m44s) |
+| Vidéo traitée | 676.8s (6 × 112.8s) |
+| Débit global | **4.13x** |
+| Temps séquentiel (estimé) | 192s |
+| Gain parallèle | **+17%** |
+
+### Conclusions des tests de parallélisation
+
+1. **L'encodeur GPU est le goulot d'étranglement principal**
+   - Même les fichiers "rapides" (HEVC 4:2:0 à 7x solo) tombent à 1.25x avec 3 workers
+   - Le décodeur (GPU ou CPU) n'est pas limitant
+
+2. **Configuration optimale : 2 GPU + 1 HYBRID max**
+   - 2 GPU parallèles : efficace, perte de -34% chacun
+   - 1 HYBRID en plus : acceptable, perte totale ~50%
+   - 2+ HYBRID simultanés : CONTRE-PRODUCTIF
+
+3. **Pinning CPU essentiel**
+   - GPU sur E-cores (12-15) : libère P-cores pour HYBRID
+   - HYBRID sur cores 0-11 : assure décodage CPU suffisant
+
+4. **Gain de parallélisation modeste (+17%)**
+   - La saturation GPU limite les gains
+   - Utile surtout pour traiter fichiers HYBRID "gratuitement" en parallèle des GPU
+
+---
+
 | Date | Modification |
 |------|--------------|
 | 2026-01-08 | Création du document - Benchmark initial |
@@ -1228,6 +1399,11 @@ ffmpeg -v verbose \
 | 2026-01-09 | Nouvelle stratégie Option C : Hybride 0-11 + GPU 12-15 (recommandée) |
 | 2026-01-09 | Test réaliste 5 fichiers avec pinning optimisé : 146s, 3.84x |
 | 2026-01-09 | **DÉCISION FINALE : Pinning validé** (GPU 12-15, Hybride 0-11) - trade-off accepté |
+| 2026-01-09 | Tests multi-codecs : HEVC 4:2:0 2x plus rapide, impact bitrate sur HYBRID |
+| 2026-01-09 | Tests parallélisation multi-codecs avec 6 fichiers de test |
+| 2026-01-09 | **DÉCOUVERTE : 2 HYBRID simultanés = CONTRE-PRODUCTIF (ProRes <1x)** |
+| 2026-01-09 | Simulation production 6 fichiers / 3 workers : débit global 4.13x |
+| 2026-01-09 | **CONCLUSION : Encodeur GPU est le goulot, pas le décodeur** |
 
 ---
 
