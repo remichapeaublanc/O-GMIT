@@ -41,7 +41,18 @@ CREATE TABLE IF NOT EXISTS file_queue (
 
     -- Résultat
     error_message TEXT,
-    retry_count INTEGER DEFAULT 0
+    retry_count INTEGER DEFAULT 0,
+
+    -- v4.0: Worker Strategy - Classification et fallback
+    pipeline_type TEXT DEFAULT 'GPU'
+        CHECK(pipeline_type IN ('GPU', 'HYBRID')),
+    codec_source TEXT,                            -- 'hevc', 'h264_8bit', 'h264_10bit', 'prores', etc.
+    duration_seconds REAL,                        -- Durée fichier source (pour timeout et tri SJF)
+    strategy_used TEXT                            -- 'GPU_FULL', 'HYBRID', 'CPU_ULTRAFAST' (après encodage)
+        CHECK(strategy_used IN ('GPU_FULL', 'HYBRID', 'CPU_ULTRAFAST') OR strategy_used IS NULL),
+    fallback_count INTEGER DEFAULT 0,             -- Nombre de fallbacks avant succès
+    quality_level TEXT DEFAULT 'OPTIMAL'          -- 'OPTIMAL' (1080p HEVC), 'REDUCED' (720p HEVC), 'DEGRADED' (720p H264)
+        CHECK(quality_level IN ('OPTIMAL', 'REDUCED', 'DEGRADED'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_file_queue_status ON file_queue(status);
@@ -96,13 +107,23 @@ CREATE TABLE IF NOT EXISTS workers_state (
 
     -- Timestamps
     started_at TEXT,
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+
+    -- v4.0: Worker Strategy - Préférences par worker
+    preferred_pipeline TEXT DEFAULT 'GPU'
+        CHECK(preferred_pipeline IN ('GPU', 'HYBRID', 'ANY')),
+    default_pinning TEXT DEFAULT '12-15'          -- CPU cores par défaut (taskset)
 );
 
--- Initialiser les 3 workers (désactivés par défaut)
-INSERT OR IGNORE INTO workers_state (id, enabled, status) VALUES (1, 1, 'STANDBY');
-INSERT OR IGNORE INTO workers_state (id, enabled, status) VALUES (2, 0, 'DISABLED');
-INSERT OR IGNORE INTO workers_state (id, enabled, status) VALUES (3, 0, 'DISABLED');
+-- Initialiser les 3 workers avec préférences v4.0
+-- Worker 1: HYBRIDE (fallback prioritaire, CPU 0-11)
+-- Worker 2-3: GPU (standard, CPU 12-15)
+INSERT OR IGNORE INTO workers_state (id, enabled, status, preferred_pipeline, default_pinning)
+    VALUES (1, 1, 'STANDBY', 'HYBRID', '0-11');
+INSERT OR IGNORE INTO workers_state (id, enabled, status, preferred_pipeline, default_pinning)
+    VALUES (2, 0, 'DISABLED', 'GPU', '12-15');
+INSERT OR IGNORE INTO workers_state (id, enabled, status, preferred_pipeline, default_pinning)
+    VALUES (3, 0, 'DISABLED', 'GPU', '12-15');
 
 -- -----------------------------------------------------------------------------
 -- Table: global_config
@@ -174,13 +195,19 @@ CREATE TABLE IF NOT EXISTS ffmpeg_profiles (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- Profils par défaut
+-- Profils par défaut (CPU)
 INSERT OR IGNORE INTO ffmpeg_profiles (id, name, description, resolution, codec, preset, crf, is_default)
 VALUES
     ('ultrafast_test', 'Ultra-Rapide (Test)', 'Pour tests workflow', '640x360', 'libx264', 'ultrafast', 35, 0),
     ('dev_current', 'Dev Synology', 'Référence développement', '960x540', 'libx264', 'ultrafast', 26, 1),
     ('standard_720p', 'Standard 720p', 'Review et montage', '1280x720', 'libx264', 'fast', 23, 0),
     ('high_quality', 'Haute Qualité', 'Qualité maximale', '1280x720', 'libx264', 'medium', 20, 0);
+
+-- Profils QSV (Intel Quick Sync Video) - Serveur Orico CF56 Pro
+INSERT OR IGNORE INTO ffmpeg_profiles (id, name, description, resolution, codec, preset, crf, is_default)
+VALUES
+    ('production_qsv', 'Production Orico (QSV)', '720p HEVC QSV - Requiert Intel GPU', '1280x720', 'hevc_qsv', 'veryfast', 25, 0),
+    ('production_h264_qsv', 'Production H264 (QSV)', '720p H264 QSV - Alternative compatible', '1280x720', 'h264_qsv', 'veryfast', 23, 0);
 
 -- -----------------------------------------------------------------------------
 -- Trigger: updated_at automatique pour global_config

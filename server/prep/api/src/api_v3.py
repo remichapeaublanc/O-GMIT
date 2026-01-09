@@ -625,6 +625,12 @@ async def worker_heartbeat(
     """
     db = get_db()
 
+    # DEBUG: Log des données reçues pour diagnostic
+    if data:
+        logger.info(f"[HB] Worker {worker_id} data: speed={data.get('encoding_speed')}, percent={data.get('encoding_percent')}, file={data.get('current_file')}")
+    else:
+        logger.debug(f"[HB] Worker {worker_id} - no data received")
+
     # Accepter ffmpeg_pid depuis query param OU body JSON
     pid = ffmpeg_pid
     if data:

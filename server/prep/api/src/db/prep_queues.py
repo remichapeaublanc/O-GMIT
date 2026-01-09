@@ -21,6 +21,9 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
+# v4.0: Constante pour tri SJF - fichiers sans durée vont à la fin
+DURATION_UNKNOWN_FALLBACK = 999999
+
 
 class PrepQueuesDB:
     """
@@ -503,16 +506,27 @@ class PrepQueuesDB:
         self,
         task_id: int,
         file_id: int,
-        priority: int = 100
+        priority: int = 100,
+        pipeline_type: str = "GPU",
+        codec_source: Optional[str] = None,
+        duration_seconds: Optional[float] = None
     ) -> int:
-        """Ajoute un fichier à la queue."""
+        """
+        Ajoute un fichier à la queue.
+
+        v4.0: Accepte pipeline_type, codec_source et duration_seconds pour
+        la stratégie d'encodage et le tri SJF (Shortest Job First).
+        """
         with self._get_conn() as conn:
             cursor = conn.execute(
                 """
-                INSERT INTO file_queue (task_id, file_id, priority, status)
-                VALUES (?, ?, ?, 'PENDING')
+                INSERT INTO file_queue (
+                    task_id, file_id, priority, status,
+                    pipeline_type, codec_source, duration_seconds
+                )
+                VALUES (?, ?, ?, 'PENDING', ?, ?, ?)
                 """,
-                (task_id, file_id, priority)
+                (task_id, file_id, priority, pipeline_type, codec_source, duration_seconds)
             )
             conn.commit()
             return cursor.lastrowid
@@ -521,18 +535,27 @@ class PrepQueuesDB:
         """
         Réclame le prochain fichier de la queue pour une tâche donnée.
 
+        v4.0: Implémente Shortest Job First (SJF) - fichiers triés par durée croissante.
+        Les fichiers les plus courts sont traités en premier pour maximiser le débit.
+
         Returns:
-            Dict avec file_id et queue_id, ou None
+            Dict avec file_id, queue_id, pipeline_type, duration_seconds, ou None
         """
         with self._get_conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
 
             try:
+                # v4.0: SJF - Tri par durée croissante (fichiers courts en premier)
+                # COALESCE gère les fichiers sans durée (les met à la fin)
                 row = conn.execute(
-                    """
-                    SELECT id, file_id FROM file_queue
+                    f"""
+                    SELECT id, file_id, pipeline_type, duration_seconds, codec_source
+                    FROM file_queue
                     WHERE task_id = ? AND status = 'PENDING'
-                    ORDER BY priority ASC, created_at ASC
+                    ORDER BY
+                        COALESCE(duration_seconds, {DURATION_UNKNOWN_FALLBACK}) ASC,
+                        priority ASC,
+                        created_at ASC
                     LIMIT 1
                     """,
                     (task_id,)
@@ -544,6 +567,9 @@ class PrepQueuesDB:
 
                 queue_id = row["id"]
                 file_id = row["file_id"]
+                pipeline_type = row["pipeline_type"]
+                duration_seconds = row["duration_seconds"]
+                codec_source = row["codec_source"]
                 now = datetime.utcnow().isoformat()
 
                 conn.execute(
@@ -560,7 +586,14 @@ class PrepQueuesDB:
 
                 conn.commit()
 
-                return {"queue_id": queue_id, "file_id": file_id}
+                # v4.0: Retourne aussi pipeline_type et duration pour le worker
+                return {
+                    "queue_id": queue_id,
+                    "file_id": file_id,
+                    "pipeline_type": pipeline_type or "GPU",
+                    "duration_seconds": duration_seconds,
+                    "codec_source": codec_source
+                }
 
             except Exception as e:
                 conn.rollback()

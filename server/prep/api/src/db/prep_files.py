@@ -377,7 +377,8 @@ class PrepFilesDB:
         duration_ms: Optional[int] = None,
         speed: Optional[float] = None,
         proxy_hash: Optional[str] = None,
-        error_message: Optional[str] = None
+        error_message: Optional[str] = None,
+        worker_id: Optional[int] = None  # v4.0: ID du worker
     ):
         """Marque la fin de la génération d'un proxy."""
         with self._get_conn() as conn:
@@ -393,12 +394,13 @@ class PrepFilesDB:
                     generation_duration_ms = ?,
                     generation_speed = ?,
                     proxy_hash = ?,
-                    error_message = ?
+                    error_message = ?,
+                    worker_id = ?
                 WHERE id = ?
                 """,
                 (
                     status, proxy_size, now, duration_ms, speed,
-                    proxy_hash, error_message, proxy_id
+                    proxy_hash, error_message, worker_id, proxy_id
                 )
             )
             conn.commit()

@@ -1582,15 +1582,76 @@ def generate_proxy_v4(
             _current_output_path = output_path
             _current_task_id = task_id
 
-            # Attendre avec timeout
-            try:
-                return_code = process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                logger.error(f"FFmpeg timeout ({timeout}s) pour {strategy.name}")
-                process.kill()
-                process.wait()
-                last_error = f"Timeout {timeout}s ({strategy.name})"
-                fallback_count += 1
+            # v4.0.1: Boucle non-bloquante avec heartbeats (fix heartbeat manquants)
+            CHECK_INTERVAL = 0.5  # Vérifier toutes les 0.5s
+            HEARTBEAT_INTERVAL = 10  # Heartbeat toutes les 10s
+            last_heartbeat_time = time.time()
+            is_paused = False
+            return_code = None
+
+            while True:
+                # Vérifier si le process est terminé (non-bloquant)
+                return_code = process.poll()
+                if return_code is not None:
+                    break
+
+                now = time.time()
+
+                # Envoyer heartbeat périodiquement pendant l'encodage
+                if api and (now - last_heartbeat_time) >= HEARTBEAT_INTERVAL:
+                    aggregated = get_aggregated_progress()
+                    heartbeat_response = api.worker_heartbeat_v2(
+                        worker_id=WORKER_ID,
+                        current_task_id=task_id,
+                        current_file=current_filename or os.path.basename(source_path),
+                        encoding_speed=aggregated["speed"] if aggregated else 0,
+                        encoding_percent=aggregated["percent"] if aggregated else 0,
+                        encoding_eta=int(aggregated["eta_seconds"]) if aggregated else 0,
+                        ffmpeg_pid=process.pid,
+                    ) or {}
+                    last_heartbeat_time = now
+
+                    # Gestion PAUSE/RESUME/KILL
+                    command = heartbeat_response.get("task_command")
+                    if command:
+                        if command == "PAUSE" and not is_paused:
+                            logger.info(f"PAUSE reçu - SIGSTOP envoyé à FFmpeg (pid={process.pid})")
+                            process.send_signal(signal.SIGSTOP)
+                            is_paused = True
+                        elif command == "RESUME" and is_paused:
+                            logger.info(f"RESUME reçu - SIGCONT envoyé à FFmpeg (pid={process.pid})")
+                            process.send_signal(signal.SIGCONT)
+                            is_paused = False
+                        elif command == "KILL":
+                            logger.warning("KILL reçu - arrêt de FFmpeg")
+                            stop_reader.set()
+                            process.terminate()
+                            try:
+                                process.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                            if os.path.exists(output_path):
+                                os.remove(output_path)
+                            _current_ffmpeg_process = None
+                            unregister_progress(rush_id or os.path.basename(source_path))
+                            return False, "KILLED_BY_USER", None, "NONE", "NONE", fallback_count
+
+                # Timeout adaptatif
+                if not is_paused and (now - start_time) > timeout:
+                    logger.error(f"FFmpeg timeout ({timeout}s) pour {strategy.name}")
+                    stop_reader.set()
+                    process.kill()
+                    process.wait()
+                    last_error = f"Timeout {timeout}s ({strategy.name})"
+                    _current_ffmpeg_process = None
+                    unregister_progress(rush_id or os.path.basename(source_path))
+                    fallback_count += 1
+                    break  # Sortir de la boucle pour fallback
+
+                time.sleep(CHECK_INTERVAL)
+
+            # Si timeout, passer à la stratégie suivante
+            if return_code is None:
                 continue
 
             # Arrêter le reader
