@@ -420,6 +420,133 @@ QSV_DEVICE = os.environ.get(
 # v3.3.2: Utilise _safe_int pour validation robuste
 WORKER_ID = _safe_int("WORKER_ID", 1)
 
+# =============================================================================
+# Worker Strategy v4.0 (2026-01-09)
+# =============================================================================
+# Stratégie d'encodage à 3 profils avec fallback cascade et CPU pinning dynamique.
+# Basé sur les benchmarks GPU (Intel Iris Xe VAAPI) du 2026-01-08.
+#
+# PINNING CPU:
+# - GPU_FULL: cores 12-15 (4 E-cores) - décodage GPU, encodage GPU
+# - HYBRID: cores 0-11 (12 threads) - décodage CPU, encodage GPU
+# - CPU_ULTRAFAST: cores 0-11 - décodage CPU, encodage CPU
+#
+# Le pinning est par process (taskset), pas au niveau Docker.
+# =============================================================================
+
+# Pinning par défaut selon la préférence du worker
+DEFAULT_PINNING_GPU = os.environ.get("PINNING_GPU", "12-15")
+DEFAULT_PINNING_HYBRID = os.environ.get("PINNING_HYBRID", "0-11")
+
+# Device VAAPI (GPU Intel)
+VAAPI_DEVICE = os.environ.get("VAAPI_DEVICE", "/dev/dri/renderD128")
+
+# Facteurs de timeout adaptatifs (durée_fichier × facteur)
+# Basé sur benchmarks: GPU 3.76x, CPU 1.3x, Hybrid 1.01x
+TIMEOUT_FACTOR_GPU = 3       # GPU rapide (3.76x) → timeout court
+TIMEOUT_FACTOR_HYBRID = 5    # Hybrid plus lent (1.01x) → timeout long
+TIMEOUT_FACTOR_CPU = 3       # CPU intermédiaire (1.3x) → similaire GPU
+TIMEOUT_MINIMUM = 300        # Minimum 5 minutes
+
+
+@dataclass
+class EncodingStrategyConfig:
+    """Configuration d'une stratégie d'encodage v4.0."""
+    name: str                           # 'GPU_FULL', 'HYBRID', 'CPU_ULTRAFAST'
+    pinning: str                        # CPU cores (ex: '12-15')
+    resolution: str                     # '1920x1080' ou '1280x720'
+    codec: str                          # 'hevc_vaapi' ou 'libx264'
+    profile: str                        # 'main10' ou 'main'
+    quality: int                        # global_quality ou crf
+    quality_level: str                  # 'OPTIMAL', 'REDUCED', 'DEGRADED'
+    use_hwaccel_decode: bool = True     # Décodage GPU (VAAPI)
+    use_hwaccel_encode: bool = True     # Encodage GPU (VAAPI)
+    timeout_factor: int = 3             # Facteur pour timeout adaptatif
+
+
+# Stratégies prédéfinies v4.0
+STRATEGY_GPU_FULL = EncodingStrategyConfig(
+    name="GPU_FULL",
+    pinning=DEFAULT_PINNING_GPU,
+    resolution="1920x1080",
+    codec="hevc_vaapi",
+    profile="main10",
+    quality=20,
+    quality_level="OPTIMAL",
+    use_hwaccel_decode=True,
+    use_hwaccel_encode=True,
+    timeout_factor=TIMEOUT_FACTOR_GPU,
+)
+
+STRATEGY_HYBRID = EncodingStrategyConfig(
+    name="HYBRID",
+    pinning=DEFAULT_PINNING_HYBRID,
+    resolution="1280x720",
+    codec="hevc_vaapi",
+    profile="main10",
+    quality=20,
+    quality_level="REDUCED",
+    use_hwaccel_decode=False,  # Décodage CPU
+    use_hwaccel_encode=True,   # Encodage GPU via hwupload
+    timeout_factor=TIMEOUT_FACTOR_HYBRID,
+)
+
+STRATEGY_CPU_ULTRAFAST = EncodingStrategyConfig(
+    name="CPU_ULTRAFAST",
+    pinning=DEFAULT_PINNING_HYBRID,
+    resolution="1280x720",
+    codec="libx264",
+    profile="main",
+    quality=28,
+    quality_level="DEGRADED",
+    use_hwaccel_decode=False,
+    use_hwaccel_encode=False,
+    timeout_factor=TIMEOUT_FACTOR_CPU,
+)
+
+# Ordre de fallback: GPU_FULL → HYBRID → CPU_ULTRAFAST
+FALLBACK_ORDER = [STRATEGY_GPU_FULL, STRATEGY_HYBRID, STRATEGY_CPU_ULTRAFAST]
+
+
+def classify_codec_to_pipeline(codec_name: Optional[str]) -> str:
+    """
+    Classifie un codec source vers le type de pipeline recommandé.
+
+    v4.0 Worker Strategy - Simplification de la logique worker_meta:
+    - GPU: Codecs supportés par VAAPI decode (hevc, h264 standard, vp9, av1)
+    - HYBRID: Codecs nécessitant décodage CPU (prores, dnxhd, h264 4:2:2/10-bit, etc.)
+
+    Note: Cette classification est simplifiée car on n'a pas accès au pix_fmt/bit_depth
+    depuis l'API. Le fallback cascade garantit la robustesse.
+
+    Args:
+        codec_name: Nom du codec vidéo (ex: 'hevc', 'h264', 'prores')
+
+    Returns:
+        'GPU' ou 'HYBRID'
+    """
+    if not codec_name:
+        return "GPU"  # Par défaut, essayer GPU (le fallback est là)
+
+    codec = codec_name.lower()
+
+    # Codecs avec décodage GPU VAAPI supporté
+    gpu_codecs = ['hevc', 'h265', 'vp9', 'av1', 'h264', 'avc', 'avc1']
+
+    # ProRes, DNxHD et autres codecs pro → HYBRID
+    hybrid_codecs = ['prores', 'dnxhd', 'dnxhr', 'r3d', 'braw', 'xavc']
+
+    for hc in hybrid_codecs:
+        if hc in codec:
+            return "HYBRID"
+
+    # H264 standard → GPU (le fallback gère les cas 4:2:2/10-bit)
+    if any(gc in codec for gc in gpu_codecs):
+        return "GPU"
+
+    # Codec inconnu → HYBRID (plus sûr, CPU decode fonctionne toujours)
+    return "HYBRID"
+
 
 @dataclass
 class ProxyConfig:
@@ -633,12 +760,37 @@ class PrepAPIClient:
         """
         Met à jour le statut proxy d'un fichier.
 
-        En v3, cette méthode est un no-op car le statut est mis à jour
-        via submit_proxy_result lors de la complétion.
+        En v3, les erreurs sont soumises via /api/proxy/result.
+        Les autres statuts (PROCESSING, etc.) sont ignorés car non critiques.
         """
-        # En v3, on n'a pas besoin de mettre à jour le statut en cours
-        # Le statut est mis à jour via /api/proxy/result à la fin
-        logger.debug(f"update_rush_proxy_status: {rush_id} -> {status}")
+        logger.debug(f"update_rush_proxy_status: {rush_id} -> {status}, error={error}")
+
+        # Soumettre les erreurs à l'API pour mise à jour en base
+        if status == "ERROR" and error:
+            try:
+                file_id = int(rush_id)
+                resp = self.session.post(
+                    f"{self.base_url}/api/proxy/result",
+                    json={
+                        "file_id": file_id,
+                        "success": False,
+                        "proxy_size": None,
+                        "duration_ms": None,
+                        "speed": None,
+                        "error": error
+                    },
+                    timeout=10
+                )
+                if resp.status_code == 200:
+                    logger.info(f"Erreur proxy soumise pour file {file_id}: {error[:50]}...")
+                    return True
+                else:
+                    logger.warning(f"Échec soumission erreur proxy: HTTP {resp.status_code}")
+                    return False
+            except Exception as e:
+                logger.error(f"Exception soumission erreur proxy: {e}")
+                return False
+
         return True
 
     def create_proxy_entry(
@@ -648,7 +800,8 @@ class PrepAPIClient:
         proxy_size: int,
         generation_type: str,
         copied_from_proxy_id: Optional[str] = None,
-        generation_duration_ms: Optional[int] = None
+        generation_duration_ms: Optional[int] = None,
+        worker_id: Optional[int] = None  # v4.0: ID du worker
     ) -> Optional[str]:
         """
         Soumet le résultat de génération de proxy.
@@ -666,11 +819,18 @@ class PrepAPIClient:
                     "duration_ms": generation_duration_ms,
                     "speed": None,
                     "error": None,
+                    "worker_id": worker_id,  # v4.0
                 },
                 timeout=10
             )
             if resp.status_code == 200:
-                return str(file_id)  # Retourne l'ID comme "proxy_id"
+                # v4.0: Utiliser le vrai proxy_id retourné par l'API (pour cache dedup)
+                data = resp.json()
+                proxy_id = data.get("proxy_id")
+                if proxy_id:
+                    return str(proxy_id)
+                # Fallback si l'API ne retourne pas proxy_id (compatibilité)
+                return str(file_id)
         except Exception as e:
             logger.error(f"Erreur create_proxy_entry: {e}")
         return None
@@ -921,6 +1081,8 @@ class PrepAPIClient:
                         "height": f.get("height"),
                         "deep_hash": None,  # Pas de déduplication en v3
                         "is_duplicate": False,  # Pas de déduplication en v3
+                        # v4.0: Ajout codec pour classification pipeline
+                        "codec_name": f.get("codec_name"),
                     })
                 return rushes
         except Exception as e:
@@ -994,10 +1156,14 @@ class PrepAPIClient:
                 },
                 timeout=5
             )
-            return resp.status_code == 200
+            if resp.status_code == 200:
+                return True
+            else:
+                logger.debug(f"Dedup cache add failed: HTTP {resp.status_code}")
+                return False
 
         except Exception as e:
-            logger.warning(f"Add to dedup cache error: {e}")
+            logger.debug(f"Dedup cache add timeout/error: {e}")
 
         return False
 
@@ -1014,9 +1180,10 @@ def build_ffmpeg_command(
     """
     Construit la commande FFmpeg dynamiquement selon le profil actif.
 
-    Gère deux modes:
+    Gère trois modes:
     - CPU (libx264, libx265): encodage software, universel
-    - QSV (hevc_qsv, h264_qsv): encodage hardware Intel Quick Sync
+    - VAAPI (hevc_vaapi, h264_vaapi): encodage hardware Intel via VAAPI (Linux)
+    - QSV (hevc_qsv, h264_qsv): encodage hardware Intel Quick Sync (Windows/libmfx)
 
     Args:
         source_path: Chemin du fichier source
@@ -1037,15 +1204,61 @@ def build_ffmpeg_command(
         logger.warning(f"Résolution invalide '{config.resolution}', fallback 540p")
 
     # Détecter le type d'encodage
+    is_vaapi = config.hwaccel == "vaapi" or config.codec.endswith("_vaapi")
     is_qsv = config.hwaccel == "qsv" or config.codec.endswith("_qsv")
 
     # Construction de la commande de base
     cmd = ["ffmpeg", "-y", "-progress", "pipe:2"]
 
     # -------------------------------------------------------------------------
-    # MODE QSV (Intel Quick Sync Video)
+    # MODE VAAPI (Intel via Video Acceleration API - Linux standard)
     # -------------------------------------------------------------------------
-    if is_qsv:
+    if is_vaapi:
+        # Device VAAPI configurable via env/config
+        vaapi_device = QSV_DEVICE  # Réutilise la même variable (défaut: /dev/dri/renderD128)
+
+        # Initialisation hardware VAAPI
+        cmd.extend([
+            "-init_hw_device", f"vaapi=hw:{vaapi_device}",
+            "-hwaccel", "vaapi",
+            "-hwaccel_output_format", "vaapi",
+        ])
+
+        # Input
+        cmd.extend(["-i", source_path])
+
+        # Filtre vidéo VAAPI (scaling GPU)
+        # Note: Avec -hwaccel_output_format vaapi, les frames sont déjà sur GPU
+        # Le format=nv12 est spécifié dans scale_vaapi pour la conversion de sortie
+        scale_filter = f"scale_vaapi=w={width}:h={height}:format=nv12"
+        cmd.extend(["-vf", scale_filter])
+
+        # Codec VAAPI
+        cmd.extend(["-c:v", config.codec])
+
+        # Profil vidéo (main, main10, etc.)
+        if config.profile:
+            cmd.extend(["-profile:v", config.profile])
+
+        # GOP
+        cmd.extend(["-g", str(config.gop)])
+
+        # Préservation colorimétrie (S-Log3/S-Gamut3)
+        if config.preserve_color:
+            if config.color_primaries:
+                cmd.extend(["-color_primaries", config.color_primaries])
+            if config.colorspace:
+                cmd.extend(["-colorspace", config.colorspace])
+            cmd.extend(["-color_trc", "unspecified"])  # Passthrough profil Log
+
+        # Tag pour compatibilité QuickTime (hvc1 pour HEVC)
+        if config.tag:
+            cmd.extend(["-tag:v", config.tag])
+
+    # -------------------------------------------------------------------------
+    # MODE QSV (Intel Quick Sync Video - nécessite libmfx)
+    # -------------------------------------------------------------------------
+    elif is_qsv:
         # Device QSV configurable via env/config (v3.2.1)
         qsv_device = QSV_DEVICE
 
@@ -1168,6 +1381,290 @@ def build_ffmpeg_command(
 
 
 # =============================================================================
+# Worker Strategy v4.0 - FFmpeg Command Builder
+# =============================================================================
+
+def build_ffmpeg_command_v4(
+    source_path: str,
+    output_path: str,
+    strategy: EncodingStrategyConfig
+) -> Tuple[List[str], Optional[str]]:
+    """
+    Construit la commande FFmpeg selon la stratégie v4.0.
+
+    Génère des commandes différentes selon la stratégie:
+    - GPU_FULL: Full VAAPI decode + encode (1080p HEVC Main10)
+    - HYBRID: CPU decode + GPU encode via hwupload (720p HEVC Main10)
+    - CPU_ULTRAFAST: Full CPU (720p H264 ultrafast)
+
+    Args:
+        source_path: Chemin du fichier source
+        output_path: Chemin de sortie
+        strategy: Configuration de la stratégie
+
+    Returns:
+        (commande_avec_taskset, erreur)
+    """
+    # Parse la résolution
+    try:
+        width, height = map(int, strategy.resolution.split("x"))
+    except ValueError:
+        return [], f"Résolution invalide: {strategy.resolution}"
+
+    # Base command avec taskset pour CPU pinning
+    cmd = ["taskset", "-c", strategy.pinning, "ffmpeg", "-y", "-hide_banner"]
+
+    # Mode -progress pour suivi temps réel
+    cmd.extend(["-progress", "pipe:2", "-stats_period", "2"])
+
+    # =========================================================================
+    # GPU_FULL: Full hardware decode + encode
+    # =========================================================================
+    if strategy.name == "GPU_FULL":
+        cmd.extend([
+            "-init_hw_device", f"vaapi=va:{VAAPI_DEVICE}",
+            "-hwaccel", "vaapi",
+            "-hwaccel_device", "va",
+            "-hwaccel_output_format", "vaapi",
+            "-i", source_path,
+            "-vf", f"scale_vaapi=w={width}:h={height}:format=p010",
+            "-c:v", "hevc_vaapi",
+            "-profile:v", strategy.profile,
+            "-global_quality", str(strategy.quality),
+            "-g", "30",  # GOP 1 keyframe/seconde
+        ])
+
+    # =========================================================================
+    # HYBRID: CPU decode + GPU encode via hwupload
+    # =========================================================================
+    elif strategy.name == "HYBRID":
+        cmd.extend([
+            "-init_hw_device", f"vaapi=va:{VAAPI_DEVICE}",
+            "-i", source_path,
+            "-vf", f"scale={width}:{height},format=p010le,hwupload",
+            "-c:v", "hevc_vaapi",
+            "-profile:v", strategy.profile,
+            "-global_quality", str(strategy.quality),
+            "-g", "30",
+        ])
+
+    # =========================================================================
+    # CPU_ULTRAFAST: Full software
+    # =========================================================================
+    elif strategy.name == "CPU_ULTRAFAST":
+        cmd.extend([
+            "-i", source_path,
+            "-vf", f"scale={width}:{height},format=yuv420p",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", str(strategy.quality),
+            "-tune", "fastdecode",
+            "-profile:v", strategy.profile,
+        ])
+
+    else:
+        return [], f"Stratégie inconnue: {strategy.name}"
+
+    # Options communes
+    cmd.extend([
+        "-c:a", "copy",              # Copie audio sans réencodage
+        "-map", "0:v:0",             # Premier flux vidéo
+        "-map", "0:a?",              # Tous flux audio (optionnel)
+        "-map_metadata", "0",        # Préserve métadonnées
+        "-movflags", "+faststart+write_colr",
+    ])
+
+    # Output
+    cmd.append(output_path)
+
+    return cmd, None
+
+
+def generate_proxy_v4(
+    source_path: str,
+    output_path: str,
+    pipeline_type: str,
+    duration_seconds: Optional[float],
+    api: Optional['PrepAPIClient'] = None,
+    task_id: Optional[str] = None,
+    rush_id: Optional[str] = None,
+    current_filename: Optional[str] = None,
+    source_duration_ms: int = 0
+) -> Tuple[bool, Optional[str], Optional[int], str, str, int]:
+    """
+    Génère un proxy avec fallback cascade v4.0.
+
+    Tente d'abord la stratégie recommandée selon pipeline_type,
+    puis fallback automatique vers les stratégies suivantes si échec.
+
+    Args:
+        source_path: Chemin source
+        output_path: Chemin de sortie
+        pipeline_type: 'GPU' ou 'HYBRID' (recommandation initiale)
+        duration_seconds: Durée fichier pour timeout adaptatif
+        api, task_id, rush_id, current_filename, source_duration_ms: Pour heartbeats
+
+    Returns:
+        (success, error, duration_ms, strategy_used, quality_level, fallback_count)
+    """
+    global _current_ffmpeg_process, _current_output_path, _current_task_id, _task_killed
+
+    if not os.path.exists(source_path):
+        return False, f"Source non trouvée: {source_path}", None, "NONE", "NONE", 0
+
+    # Créer le dossier de destination
+    output_dir = os.path.dirname(output_path)
+    os.makedirs(output_dir, exist_ok=True)
+
+    # Déterminer l'ordre de fallback selon pipeline_type
+    if pipeline_type == "HYBRID":
+        # Commencer par HYBRID (codec non supporté GPU decode)
+        strategies = [STRATEGY_HYBRID, STRATEGY_CPU_ULTRAFAST]
+    else:
+        # Commencer par GPU_FULL (cas standard)
+        strategies = FALLBACK_ORDER
+
+    fallback_count = 0
+    last_error = None
+
+    for strategy in strategies:
+        # Calculer timeout adaptatif basé sur la durée du fichier
+        if duration_seconds and duration_seconds > 0:
+            timeout = max(
+                int(duration_seconds * strategy.timeout_factor),
+                TIMEOUT_MINIMUM
+            )
+        else:
+            timeout = FFMPEG_TIMEOUT  # Fallback sur timeout global
+
+        logger.info(
+            f"v4.0 [{strategy.name}] {os.path.basename(source_path)} "
+            f"→ {strategy.resolution} {strategy.codec} q{strategy.quality} "
+            f"(pinning: {strategy.pinning}, timeout: {timeout}s)"
+        )
+
+        # Construire la commande
+        cmd, cmd_error = build_ffmpeg_command_v4(source_path, output_path, strategy)
+        if cmd_error:
+            logger.error(f"Erreur build commande: {cmd_error}")
+            last_error = cmd_error
+            fallback_count += 1
+            continue
+
+        logger.debug(f"Commande: {' '.join(cmd)}")
+
+        # Enregistrer la progression
+        progress = register_progress(rush_id or os.path.basename(source_path))
+
+        start_time = time.time()
+        stop_reader = threading.Event()
+        reader_thread = None
+
+        try:
+            # Lancer FFmpeg avec taskset (déjà inclus dans cmd)
+            process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+
+            # Thread de lecture de la progression
+            if source_duration_ms > 0:
+                reader_thread = threading.Thread(
+                    target=ffmpeg_stderr_reader,
+                    args=(process.stderr, progress, source_duration_ms, stop_reader),
+                    daemon=True
+                )
+                reader_thread.start()
+
+            # Variables globales pour contrôle externe
+            _current_ffmpeg_process = process
+            _current_output_path = output_path
+            _current_task_id = task_id
+
+            # Attendre avec timeout
+            try:
+                return_code = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                logger.error(f"FFmpeg timeout ({timeout}s) pour {strategy.name}")
+                process.kill()
+                process.wait()
+                last_error = f"Timeout {timeout}s ({strategy.name})"
+                fallback_count += 1
+                continue
+
+            # Arrêter le reader
+            stop_reader.set()
+            if reader_thread and reader_thread.is_alive():
+                reader_thread.join(timeout=2)
+
+            # Vérifier le code de retour
+            if return_code == 0:
+                # Succès !
+                duration_ms = int((time.time() - start_time) * 1000)
+
+                # Vérifier que le fichier existe et a une taille > 0
+                if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                    logger.info(
+                        f"v4.0 [{strategy.name}] SUCCESS: {os.path.basename(output_path)} "
+                        f"({duration_ms}ms, fallbacks: {fallback_count})"
+                    )
+                    return (
+                        True,
+                        None,
+                        duration_ms,
+                        strategy.name,
+                        strategy.quality_level,
+                        fallback_count
+                    )
+                else:
+                    last_error = f"Fichier de sortie invalide ({strategy.name})"
+                    logger.error(last_error)
+            else:
+                # FFmpeg a échoué
+                error_lines = progress.last_error_lines[-3:] if progress.last_error_lines else []
+                last_error = f"FFmpeg code {return_code}: {' | '.join(error_lines)}"
+                logger.warning(f"v4.0 [{strategy.name}] FAIL: {last_error}")
+
+        except Exception as e:
+            last_error = f"Exception ({strategy.name}): {str(e)}"
+            logger.error(last_error)
+
+        finally:
+            stop_reader.set()
+            unregister_progress(rush_id or os.path.basename(source_path))
+            _current_ffmpeg_process = None
+
+            # NOTE: Ne PAS supprimer le fichier ici !
+            # Le return (True, ...) dans le bloc try court-circuite le finally,
+            # mais le finally s'exécute AVANT le return effectif.
+            # Le cleanup des fichiers partiels se fait uniquement en cas d'échec,
+            # via la logique de fallback ci-dessous.
+
+        # Fallback vers la stratégie suivante - nettoyer le fichier partiel
+        if os.path.exists(output_path):
+            try:
+                os.remove(output_path)
+                logger.debug(f"Fichier partiel supprimé: {output_path}")
+            except Exception:
+                pass
+
+        fallback_count += 1
+        logger.info(f"v4.0 Fallback → stratégie suivante ({fallback_count})")
+
+    # Toutes les stratégies ont échoué
+    logger.error(f"v4.0 ÉCHEC TOTAL après {fallback_count} tentatives: {last_error}")
+    return (
+        False,
+        f"Échec après {fallback_count} tentatives: {last_error}",
+        None,
+        "NONE",
+        "NONE",
+        fallback_count
+    )
+
+
+# =============================================================================
 # Proxy Generator
 # =============================================================================
 
@@ -1207,6 +1704,10 @@ def get_proxy_output_path(
     return str(proxy_dir / new_name)
 
 
+# =============================================================================
+# DEPRECATED: Fonction legacy v3.x - Remplacée par generate_proxy_v4()
+# Conservée pour référence et rollback si nécessaire
+# =============================================================================
 def generate_proxy(
     source_path: str,
     output_path: str,
@@ -1217,7 +1718,7 @@ def generate_proxy(
     current_filename: Optional[str] = None,
     source_duration_ms: int = 0
 ) -> Tuple[bool, Optional[str], Optional[int]]:
-    """
+    """DEPRECATED: Utilisez generate_proxy_v4() à la place.
     Génère un proxy avec FFmpeg avec suivi de progression en temps réel.
 
     Supporte les commandes:
@@ -1341,6 +1842,7 @@ def generate_proxy(
                 aggregated = get_aggregated_progress()
 
                 # Utiliser le heartbeat v2 avec le PID FFmpeg
+                # Fix #4: Protection contre None si API indisponible
                 heartbeat_response = api.worker_heartbeat_v2(
                     worker_id=WORKER_ID,
                     current_task_id=task_id,
@@ -1349,7 +1851,7 @@ def generate_proxy(
                     encoding_percent=aggregated["percent"] if aggregated else 0,
                     encoding_eta=int(aggregated["eta_seconds"]) if aggregated else 0,
                     ffmpeg_pid=process.pid,  # Envoyer le PID FFmpeg
-                )
+                ) or {}
                 last_heartbeat_time = now
 
                 # Log de progression (debug) avec info multi-fichiers
@@ -1561,7 +2063,8 @@ def process_rush(
         - task_killed: True si la tâche a été killed (arrêter le traitement)
     """
     global _task_killed
-    _task_killed = False  # Réinitialiser le flag
+    # NOTE: Ne PAS reset _task_killed ici - le reset se fait dans process_task_rushes()
+    # après lecture de la valeur pour éviter la race condition
 
     rush_id = rush["id"]
     task_id = rush["task_id"]
@@ -1608,6 +2111,7 @@ def process_rush(
                 proxy_size=proxy_size,
                 generation_type="skipped",
                 generation_duration_ms=0,
+                worker_id=WORKER_ID,  # v4.0
             )
 
             api.update_rush_proxy_status(rush_id, "SKIPPED", proxy_id=proxy_id)
@@ -1641,6 +2145,7 @@ def process_rush(
                     generation_type="copied",
                     copied_from_proxy_id=existing_proxy.get("proxy_id"),
                     generation_duration_ms=copy_duration_ms,
+                    worker_id=WORKER_ID,  # v4.0
                 )
 
                 api.update_rush_proxy_status(rush_id, "COPIED", proxy_id=proxy_id)
@@ -1652,29 +2157,50 @@ def process_rush(
                 # Fallback: générer le proxy
 
     # ==========================================================================
-    # ÉTAPE 3: Générer le proxy (avec support pause/resume/kill et progression)
+    # ÉTAPE 3: Générer le proxy v4.0 (avec fallback cascade et CPU pinning)
     # ==========================================================================
-    logger.info(f"Génération proxy: {filename} (duration={source_duration_ms}ms)")
+    # v4.0: Classification codec → pipeline_type pour choisir la stratégie
+    codec_name = rush.get("codec_name")
+    pipeline_type = classify_codec_to_pipeline(codec_name)
+    duration_seconds = (source_duration_ms / 1000.0) if source_duration_ms else None
 
-    success, error, gen_duration_ms = generate_proxy(
-        source_path, output_path, config, api=api, task_id=task_id,
-        rush_id=rush_id, current_filename=filename, source_duration_ms=source_duration_ms
+    logger.info(
+        f"Génération proxy v4.0: {filename} "
+        f"(codec={codec_name}, pipeline={pipeline_type}, duration={source_duration_ms}ms)"
+    )
+
+    # v4.0: Utiliser generate_proxy_v4 avec fallback cascade
+    success, error, gen_duration_ms, strategy_used, quality_level, fallback_count = generate_proxy_v4(
+        source_path=source_path,
+        output_path=output_path,
+        pipeline_type=pipeline_type,
+        duration_seconds=duration_seconds,
+        api=api,
+        task_id=task_id,
+        rush_id=rush_id,
+        current_filename=filename,
+        source_duration_ms=source_duration_ms
     )
 
     if success:
         proxy_size = os.path.getsize(output_path)
         proxy_path_for_api = output_path.replace(NAS_ROOT, "/nas")
 
+        # v4.0: Inclure les infos de stratégie dans l'entrée proxy
         proxy_id = api.create_proxy_entry(
             rush_id=rush_id,
             proxy_path=proxy_path_for_api,
             proxy_size=proxy_size,
             generation_type="generated",
             generation_duration_ms=gen_duration_ms,
+            worker_id=WORKER_ID,  # v4.0
         )
 
         api.update_rush_proxy_status(rush_id, "SUCCESS", proxy_id=proxy_id)
-        logger.info(f"OK GÉNÉRÉ: {filename}")
+        logger.info(
+            f"OK GÉNÉRÉ [{strategy_used}]: {filename} "
+            f"(quality={quality_level}, fallbacks={fallback_count})"
+        )
 
         # ==========================================================================
         # ÉTAPE 4: Ajouter au cache de déduplication
@@ -1689,7 +2215,7 @@ def process_rush(
             ):
                 logger.debug(f"Ajouté au cache dedup: {source_hash[:16]}...")
             else:
-                logger.warning(f"Échec ajout cache dedup pour {filename}")
+                logger.debug(f"Échec ajout cache dedup pour {filename} (non-bloquant)")
 
         # Vérifier si la tâche est complète
         api.check_task_completion(task_id)
@@ -1767,11 +2293,12 @@ def process_task_files(
         filename = rush.get("filename", "unknown")
 
         # Heartbeat + vérification pause/disabled
+        # Fix #4: Protection contre None si API indisponible
         state = api.worker_heartbeat_v2(
             worker_id=worker_id,
             current_task_id=task_id,
             current_file=filename,
-        )
+        ) or {}
 
         # Si worker désactivé, arrêter et remettre la tâche en queue
         if not state.get("worker_enabled", False):
@@ -1782,7 +2309,7 @@ def process_task_files(
         while state.get("worker_paused") or state.get("global_pause"):
             logger.debug(f"[W{worker_id}] En pause, attente...")
             time.sleep(5)
-            state = api.worker_heartbeat_v2(worker_id=worker_id, current_task_id=task_id)
+            state = api.worker_heartbeat_v2(worker_id=worker_id, current_task_id=task_id) or {}
             # Revérifier si désactivé pendant la pause
             if not state.get("worker_enabled", False):
                 return success_count, error_count, True
@@ -1806,7 +2333,11 @@ def process_task_files(
 
         if task_killed:
             was_killed = True
+            _task_killed = False  # Reset APRÈS lecture pour éviter race condition
             break
+
+    # Reset final au cas où la boucle se termine normalement
+    _task_killed = False
 
     return success_count, error_count, was_killed
 
@@ -1856,7 +2387,8 @@ def worker_loop():
     while True:
         try:
             # 1. Heartbeat - signaler présence et récupérer état
-            state = api.worker_heartbeat_v2(worker_id=WORKER_ID)
+            # Fix #4: Protection contre None si API indisponible
+            state = api.worker_heartbeat_v2(worker_id=WORKER_ID) or {}
 
             # 2. Vérifier si le worker est activé
             if not state.get("worker_enabled", False):

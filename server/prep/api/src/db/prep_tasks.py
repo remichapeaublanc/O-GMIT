@@ -488,6 +488,25 @@ class PrepTasksDB:
             logger.info(f"Task {task_id} assigned to worker {worker_id}")
             return True
 
+    def set_dominant_pipeline(self, task_id: int, pipeline_type: str) -> bool:
+        """
+        v4.0: Définit le type de pipeline dominant d'une tâche.
+
+        Args:
+            task_id: ID de la tâche
+            pipeline_type: 'GPU' ou 'HYBRID'
+
+        Returns:
+            True si mise à jour réussie
+        """
+        with self._get_conn() as conn:
+            result = conn.execute(
+                "UPDATE tasks SET dominant_pipeline_type = ? WHERE id = ?",
+                (pipeline_type, task_id)
+            )
+            conn.commit()
+            return result.rowcount > 0
+
     def release_from_worker(self, task_id: int, worker_id: int) -> bool:
         """Libère une tâche d'un worker (retour en queue)."""
         with self._get_conn() as conn:
@@ -648,11 +667,18 @@ class PrepTasksDB:
     # CLAIM ATOMIQUE
     # =========================================================================
 
-    def claim_next_task(self, worker_id: int) -> Optional[Task]:
+    def claim_next_task(self, worker_id: int, preferred_pipeline: str = "ANY") -> Optional[Task]:
         """
         Réclame atomiquement la prochaine tâche disponible pour un worker.
 
-        Cette méthode est ATOMIQUE: elle trouve ET assigne en une seule transaction.
+        v4.0: Filtre par type de pipeline selon la spécialisation du worker.
+
+        Args:
+            worker_id: ID du worker
+            preferred_pipeline: 'GPU', 'HYBRID' ou 'ANY'
+                - GPU: uniquement tâches GPU (hevc, h264 8-bit)
+                - HYBRID: uniquement tâches HYBRID (h264 10-bit/422, prores, dnxhd)
+                - ANY: toutes les tâches (fallback)
 
         Returns:
             La tâche assignée, ou None si aucune disponible
@@ -662,15 +688,30 @@ class PrepTasksDB:
             conn.execute("BEGIN IMMEDIATE")
 
             try:
-                # Trouver la prochaine tâche QUEUED (plus ancienne d'abord)
-                row = conn.execute(
-                    """
-                    SELECT id FROM tasks
-                    WHERE status = 'QUEUED' AND assigned_worker_id IS NULL
-                    ORDER BY created_at ASC
-                    LIMIT 1
-                    """
-                ).fetchone()
+                # v4.0: Filtre par pipeline selon la spécialisation du worker
+                if preferred_pipeline in ("GPU", "HYBRID"):
+                    # Worker spécialisé: uniquement tâches du bon type
+                    row = conn.execute(
+                        """
+                        SELECT id FROM tasks
+                        WHERE status = 'QUEUED'
+                          AND assigned_worker_id IS NULL
+                          AND dominant_pipeline_type = ?
+                        ORDER BY created_at ASC
+                        LIMIT 1
+                        """,
+                        (preferred_pipeline,)
+                    ).fetchone()
+                else:
+                    # Worker ANY: prend n'importe quelle tâche
+                    row = conn.execute(
+                        """
+                        SELECT id FROM tasks
+                        WHERE status = 'QUEUED' AND assigned_worker_id IS NULL
+                        ORDER BY created_at ASC
+                        LIMIT 1
+                        """
+                    ).fetchone()
 
                 if not row:
                     conn.rollback()

@@ -42,6 +42,68 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
+# =============================================================================
+# v4.0: Helper pour déterminer le pipeline type
+# =============================================================================
+
+def determine_pipeline_type(
+    codec_name: Optional[str],
+    pix_fmt: Optional[str],
+    bit_depth: Optional[int]
+) -> tuple:
+    """
+    Détermine le type de pipeline d'encodage optimal pour un fichier vidéo.
+
+    v4.0 Worker Strategy:
+    - GPU: Codecs supportés par VAAPI decode (hevc, h264 8-bit, vp9, av1)
+    - HYBRID: Codecs nécessitant décodage CPU (h264 10-bit/4:2:2, prores, dnxhd, etc.)
+
+    Returns:
+        Tuple[pipeline_type, codec_source]
+    """
+    if not codec_name:
+        return "GPU", "unknown"
+
+    codec = codec_name.lower()
+    pix = (pix_fmt or "").lower()
+
+    # Codecs avec décodage GPU VAAPI supporté
+    gpu_decode_codecs = ['hevc', 'h265', 'vp9', 'av1']
+
+    # H264: dépend du format pixel et bit depth
+    if codec in ['h264', 'avc', 'avc1']:
+        is_422 = '422' in pix
+        is_10bit = bit_depth == 10 or '10' in pix
+
+        if is_422 or is_10bit:
+            codec_source = "h264_10bit" if is_10bit else "h264_422"
+            return "HYBRID", codec_source
+        else:
+            return "GPU", "h264_8bit"
+
+    # HEVC/H265: généralement supporté par VAAPI
+    if codec in gpu_decode_codecs:
+        return "GPU", codec
+
+    # ProRes: décodage CPU uniquement
+    if 'prores' in codec:
+        return "HYBRID", "prores"
+
+    # DNxHD/DNxHR: décodage CPU uniquement
+    if 'dnx' in codec:
+        return "HYBRID", "dnxhd"
+
+    # XAVC: généralement H264 4:2:2 10-bit
+    if 'xavc' in codec:
+        return "HYBRID", "xavc"
+
+    # Codecs exotiques ou inconnus → HYBRID par défaut (plus sûr)
+    if codec not in gpu_decode_codecs:
+        return "HYBRID", codec
+
+    return "GPU", codec
+
+
 class DatabaseManager:
     """
     Gestionnaire centralisé des 3 bases de données B2 Prep.
@@ -164,8 +226,10 @@ class DatabaseManager:
         """
         Réclame une tâche pour un worker (opération atomique combinée).
 
+        v4.0: Filtre les tâches par type de pipeline selon la spécialisation du worker.
+
         1. Vérifie que le worker est disponible
-        2. Réclame atomiquement la prochaine tâche QUEUED
+        2. Réclame atomiquement la prochaine tâche QUEUED du bon type
         3. Met à jour l'état du worker
 
         Returns:
@@ -185,8 +249,9 @@ class DatabaseManager:
             logger.warning(f"Worker {worker_id} already has task {worker.current_task_id}")
             return None
 
-        # Claim atomique
-        task = self.tasks.claim_next_task(worker_id)
+        # v4.0: Claim atomique avec filtre pipeline
+        # Worker spécialisé → uniquement tâches de son type
+        task = self.tasks.claim_next_task(worker_id, worker.preferred_pipeline)
 
         if task:
             # Mettre à jour l'état du worker
@@ -195,7 +260,10 @@ class DatabaseManager:
                 task.id,
                 file_name=f"Task {task.id}"
             )
-            logger.info(f"Worker {worker_id} claimed task {task.id}")
+            logger.info(
+                f"Worker {worker_id} ({worker.preferred_pipeline}) claimed task {task.id} "
+                f"({task.dominant_pipeline_type})"
+            )
 
         return task
 
@@ -223,6 +291,8 @@ class DatabaseManager:
         """
         Met en queue tous les fichiers VIDEO_MASTER d'une tâche.
 
+        v4.0: Calcule aussi le dominant_pipeline_type de la tâche.
+
         Returns:
             Nombre de fichiers ajoutés à la queue
         """
@@ -234,6 +304,8 @@ class DatabaseManager:
         videos = self.files.get_video_masters(task_id)
 
         count = 0
+        has_hybrid = False  # v4.0: Tracker si au moins un fichier HYBRID
+
         for video in videos:
             # Créer l'entrée proxy si elle n'existe pas
             existing = self.files.get_proxy_by_file(video.id, profile_id)
@@ -257,11 +329,33 @@ class DatabaseManager:
             else:
                 proxy_id = existing.id
 
-            # Ajouter à la queue
-            self.queues.add_to_queue(task_id, video.id)
+            # v4.0: Déterminer le pipeline type et codec source
+            pipeline_type, codec_source = determine_pipeline_type(
+                video.codec_name,
+                video.pix_fmt,
+                video.bit_depth
+            )
+            duration_seconds = video.duration_ms / 1000.0 if video.duration_ms else None
+
+            # v4.0: Si un fichier est HYBRID, la tâche devient HYBRID
+            if pipeline_type == "HYBRID":
+                has_hybrid = True
+
+            # Ajouter à la queue avec les infos v4.0
+            self.queues.add_to_queue(
+                task_id=task_id,
+                file_id=video.id,
+                pipeline_type=pipeline_type,
+                codec_source=codec_source,
+                duration_seconds=duration_seconds
+            )
             count += 1
 
-        logger.info(f"Queued {count} files for task {task_id}")
+        # v4.0: Mettre à jour le pipeline dominant de la tâche
+        dominant_pipeline = "HYBRID" if has_hybrid else "GPU"
+        self.tasks.set_dominant_pipeline(task_id, dominant_pipeline)
+
+        logger.info(f"Queued {count} files for task {task_id} (pipeline={dominant_pipeline})")
         return count
 
     def get_combined_stats(self) -> dict:

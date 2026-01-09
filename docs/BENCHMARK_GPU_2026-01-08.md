@@ -771,36 +771,398 @@ Conserver la configuration **VAAPI avec GOP=30**, qui offre :
 
 ---
 
+## DÉCOUVERTE : Pipeline Hybride CPU Decode + GPU Encode
+
+### Date : 2026-01-09
+
+### Contexte de la découverte
+
+Lors de tests pour évaluer l'impact des paramètres d'encodage sur le CPU, une confusion initiale a révélé une architecture alternative plus performante.
+
+#### Confusion initiale : libx264 vs libx265
+
+Les tests CPU du 08/01 utilisaient **libx264** (H.264) :
+- `-c:v libx264 -preset ultrafast` → **1.30x**
+
+Une tentative d'utiliser **libx265** (HEVC logiciel) pour avoir un format uniforme a donné :
+- `-c:v libx265 -preset medium` → **0.21x** (très lent !)
+
+**Explication :** libx265 est ~6x plus lent que libx264 car HEVC est beaucoup plus complexe à encoder en logiciel.
+
+### La question clé
+
+> "Est-il possible de faire CPU decode + GPU encode ?"
+
+Oui ! Le GPU Intel peut **encoder** rapidement via `hevc_vaapi`, même si le **décodage** doit être fait en CPU (pour les sources H264 4:2:2 10-bit non supportées en décodage hardware).
+
+### Test du pipeline hybride
+
+```bash
+ffmpeg -y \
+  -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -i "source.mp4" \
+  -vf "scale=1920:1080,format=nv12,hwupload" \
+  -c:v hevc_vaapi -profile:v main -global_quality 20 -g 30 \
+  -c:a copy output.mp4
+```
+
+Le filtre `hwupload` transfère les frames décodées par le CPU vers la mémoire GPU pour l'encodage hardware.
+
+### Résultats comparatifs
+
+| Pipeline | Décodage | Encodage | Vitesse | Format sortie |
+|----------|----------|----------|---------|---------------|
+| **Full GPU** | VAAPI | hevc_vaapi | **3.76x** | HEVC |
+| **Hybride** | CPU | hevc_vaapi | **1.10x** | HEVC ✓ |
+| Full CPU (libx264) | CPU | libx264 | 1.30x | H264 |
+| Full CPU (libx265) | CPU | libx265 | 0.21x | HEVC |
+
+### Analyse
+
+Le pipeline hybride est :
+- **~3.4x plus lent que le full GPU** (le décodage CPU du 4K est le goulot)
+- **Légèrement plus lent que libx264** (1.10x vs 1.30x)
+- **MAIS** produit du **HEVC uniforme** (même format que les workers GPU)
+- **ET** est **5x plus rapide que libx265** logiciel !
+
+### Architecture finale validée
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│              WORKERS B2 - ARCHITECTURE UNIFIÉE HEVC (VALIDÉE)           │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  Worker GPU 1           Worker GPU 2           Worker HYBRIDE           │
+│  ─────────────          ─────────────          ──────────────           │
+│  HEVC/H264 8-bit        HEVC/H264 8-bit        H264 4:2:2 10-bit        │
+│  ↓                      ↓                      ↓                        │
+│  GPU decode             GPU decode             CPU decode               │
+│  GPU encode             GPU encode             hwupload → GPU encode    │
+│  ↓                      ↓                      ↓                        │
+│  hevc_vaapi             hevc_vaapi             hevc_vaapi               │
+│  1080p Main10           1080p Main10           720p Main10              │
+│                                                                         │
+│  Vitesse: ~3.76x        Vitesse: ~3.76x        Vitesse: ~1.12x          │
+│                                                                         │
+│  SORTIE: HEVC UNIFORME POUR TOUS LES WORKERS                            │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+**Décision 2026-01-09 :** Hybride en 720p pour les fichiers CPU (+18% de vitesse, temps réel garanti).
+
+### Avantages de l'architecture unifiée
+
+1. **Format uniforme** : Tous les proxies sont en HEVC, pas de mélange H264/HEVC
+2. **Qualité cohérente** : Main10, q20, g30 pour tous (GPU en 1080p, Hybride en 720p)
+3. **Temps réel garanti** : GPU 3.76x, Hybride 1.12x (toujours au-dessus de 1x)
+4. **GPU toujours utilisé** : Même pour les sources "difficiles" via hwupload
+
+### Commandes finales validées
+
+#### Worker GPU (fichiers HEVC, H264 8-bit)
+
+```bash
+ffmpeg \
+  -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi \
+  -i "<input>" \
+  -vf "scale_vaapi=w=1920:h=1080:format=p010" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 30 \
+  -c:a copy "<output>"
+```
+**Sortie : HEVC 1080p Main10 | Vitesse : 3.76x**
+
+#### Worker HYBRIDE (fichiers H264 4:2:2 10-bit)
+
+```bash
+ffmpeg \
+  -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -i "<input_h264_422_10bit>" \
+  -vf "scale=1280:720,format=p010le,hwupload" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 30 \
+  -c:a copy "<output>"
+```
+**Sortie : HEVC 720p Main10 | Vitesse : 1.12x**
+
+**Note :** Le format `p010le` préserve la profondeur 10-bit du source.
+
+---
+
+## Tests CPU Pinning Pipeline Hybride
+
+### Date : 2026-01-09
+
+### Objectif
+
+Mesurer l'impact du CPU pinning sur le pipeline hybride 720p, pour déterminer si on peut limiter les cores utilisés et libérer des ressources pour les workers GPU.
+
+### Configuration testée
+
+Pipeline hybride 720p Main10 q20 g30 (configuration validée) avec différents pinning :
+- **Tous cores (0-15)** : Référence sans restriction
+- **Cores 0-11** : 12 threads (4 E-cores libres)
+- **Cores 0-10** : 11 threads
+- **P-cores + 2 E-cores (0-9)** : 10 threads
+- **P-cores seuls (0-7)** : 8 threads
+
+### Résultats
+
+| Configuration | Cores utilisés | Vitesse | Variation | Temps réel ? | Cores libres |
+|---------------|----------------|---------|-----------|--------------|--------------|
+| **Tous cores** | 0-15 (16 threads) | **1.12x** | - | ✓ Oui | 0 |
+| **Cores 0-11** | 12 threads | **1.01x** | -10% | **✓ Oui** | **4 (12-15)** |
+| Cores 0-10 | 11 threads | 0.93x | -17% | ✗ Non | 5 |
+| P-cores + 2 E | 0-9 (10 threads) | 0.84x | -25% | ✗ Non | 6 |
+| P-cores seuls | 0-7 (8 threads) | 0.69x | -38% | ✗ Non | 8 |
+
+### Analyse
+
+Le pipeline hybride est **très gourmand en CPU** pour le décodage 4K :
+
+1. **Les P-cores seuls ne suffisent pas** : 0.69x (38% sous le temps réel)
+2. **Ajouter 2 E-cores améliore** mais reste insuffisant : 0.84x
+3. **Le seuil minimal est 12 threads (cores 0-11)** pour atteindre le temps réel (1.01x)
+4. **Marge de sécurité avec tous les cores** : 1.12x (+11%)
+
+### Découverte : Configuration optimale avec pinning
+
+**Avec les cores 0-11**, le worker hybride atteint le temps réel tout en libérant **4 E-cores (12-15)** pour les workers GPU.
+
+### Impact sur la stratégie parallèle
+
+| Stratégie | Workers GPU | Worker Hybride | Vitesse GPU | Vitesse Hybride |
+|-----------|-------------|----------------|-------------|-----------------|
+| Sans pinning | ~1.42x | 1.12x | Ralentis par hybride | OK |
+| GPU sur E-cores (8-15) | ~2.66x | Conflits possibles | OK | Variable |
+| **Hybride 0-11 + GPU 12-15** | ~2.5x (estimé) | **1.01x** | OK | **✓ OK** |
+| Séparation stricte (0-7 / 8-15) | ~2.66x | **0.69x** | OK | **Sous temps réel** |
+
+### Recommandation
+
+**Option C : Pinning optimal (RECOMMANDÉ)**
+- Pinner worker hybride sur cores 0-11 (12 threads)
+- Pinner workers GPU sur cores 12-15 (4 E-cores)
+- Hybride à 1.01x (temps réel garanti)
+- GPU légèrement ralentis mais fonctionnels
+
+**Option A : Hybride prioritaire (marge de sécurité)**
+- Ne pas pinner le worker hybride (tous cores disponibles)
+- Pinner les GPU sur E-cores (8-15) quand même
+- Hybride à 1.12x (+11% de marge)
+
+**Option B : GPU prioritaire (hybride hors temps réel)**
+- Pinner hybride sur P-cores (0-7)
+- Pinner GPU sur E-cores (8-15)
+- Hybride à 0.69x (acceptable si peu de fichiers H264 10-bit)
+
+### Test Réaliste : 5 Fichiers avec Pinning Optimisé
+
+**Configuration testée :**
+- 2 workers GPU sur cores 12-15 (4 E-cores)
+- 1 worker hybride sur cores 0-11 (12 threads)
+- 5 fichiers : 4 GPU (2 par worker, séquentiels) + 1 hybride
+
+**Résultats :**
+
+| Worker | Fichiers | Pinning | Vitesse fichier 1 | Vitesse fichier 2 |
+|--------|----------|---------|-------------------|-------------------|
+| GPU 1 | 1 → 2 | 12-15 | 1.71x | 1.42x |
+| GPU 2 | 3 → 4 | 12-15 | 1.71x | 1.42x |
+| Hybride | 5 | 0-11 | 0.92x | - |
+
+**Métriques globales :**
+
+| Métrique | Valeur |
+|----------|--------|
+| Temps total | **146s** |
+| Vidéo traitée | 560s (5 × 112s) |
+| Débit global | **3.84x** |
+
+**Comparaison avec configuration précédente (GPU 8-15, CPU 0-13) :**
+
+| Métrique | Ancienne config | Nouvelle config | Diff |
+|----------|-----------------|-----------------|------|
+| Temps total | 144s | 146s | +1% |
+| Débit global | 3.88x | 3.84x | -1% |
+| Cores libres système | 2 (14-15) | **4 (12-15 partagés)** | +2 |
+
+**Observation :** Le worker hybride passe de 1.01x (isolé) à 0.92x en parallèle, à cause du partage GPU pour l'encodage. Impact négligeable sur le débit global.
+
+### Décision Finale
+
+**Configuration validée : Option C - Pinning Optimisé**
+
+Le trade-off est accepté :
+- Légère perte de débit (-1%) : 3.84x vs 3.88x
+- **Gain en ressources CPU** : cores libérés pour autres applications Unraid
+- Hybride légèrement sous temps réel (0.92x) mais impact minimal
+
+**Commandes avec pinning final :**
+
+```bash
+# Worker GPU (cores 12-15)
+docker exec <container> taskset -c 12-15 ffmpeg \
+  -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi \
+  -i "<input>" \
+  -vf "scale_vaapi=w=1920:h=1080:format=p010" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 30 \
+  -c:a copy "<output>"
+
+# Worker HYBRIDE (cores 0-11)
+docker exec <container> taskset -c 0-11 ffmpeg \
+  -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -i "<input_h264_422_10bit>" \
+  -vf "scale=1280:720,format=p010le,hwupload" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 30 \
+  -c:a copy "<output>"
+```
+
+---
+
+## Tests Comparatifs Complets : Impact des Paramètres
+
+### Date : 2026-01-09
+
+### Objectif
+
+Mesurer l'impact des paramètres d'encodage (résolution, profil, qualité, GOP) sur les 3 pipelines :
+1. **Full GPU** : VAAPI decode + VAAPI encode
+2. **Hybride** : CPU decode + GPU encode (hwupload)
+3. **Full CPU** : CPU decode + libx264 encode
+
+### Fichier de test
+
+Même fichier que les benchmarks précédents : A0137.MP4 (HEVC 4K 4:2:2 10-bit, 112s, 2.8 Go)
+
+### Résultats complets (15 tests)
+
+#### Full GPU (VAAPI decode + VAAPI encode)
+
+| # | Configuration | Vitesse | Variation |
+|---|---------------|---------|-----------|
+| 1 | **Réf: 1080p Main10 q20 g30** | **3.76x** | - |
+| 2 | Main (8-bit) au lieu de Main10 | 3.77x | +0.3% |
+| 3 | 720p au lieu de 1080p | 3.75x | -0.3% |
+| 4 | q30 au lieu de q20 | 3.76x | 0% |
+| 5 | g60 au lieu de g30 | 3.76x | 0% |
+
+**Conclusion Full GPU : Aucun paramètre n'impacte la vitesse.** Le GPU encode à ~3.76x constant.
+
+#### Hybride (CPU decode + GPU encode via hwupload)
+
+| # | Configuration | Vitesse | Variation |
+|---|---------------|---------|-----------|
+| 6 | **Réf: 1080p Main10 q20 g30** | **0.95x** | - |
+| 7 | Main (8-bit) au lieu de Main10 | 0.98x | +3% |
+| 8 | **720p au lieu de 1080p** | **1.12x** | **+18%** |
+| 9 | q30 au lieu de q20 | 0.94x | -1% |
+| 10 | g60 au lieu de g30 | 0.97x | +2% |
+
+**Conclusion Hybride : La résolution impacte fortement la vitesse (+18% en 720p).** Le goulot est le décodage CPU + scale.
+
+#### Full CPU (libx264 preset medium)
+
+| # | Configuration | Vitesse | Variation |
+|---|---------------|---------|-----------|
+| 11 | **Réf: 1080p crf20 g30** | **0.78x** | - |
+| 12 | **720p au lieu de 1080p** | **1.04x** | **+33%** |
+| 13 | crf30 au lieu de crf20 | 0.93x | +19% |
+| 14 | g60 au lieu de g30 | 0.81x | +4% |
+
+**Note :** libx264 (H264) est nativement 8-bit. Pas de test Main10.
+
+**Conclusion Full CPU : Résolution et qualité impactent significativement la vitesse.**
+
+### Tableau récapitulatif
+
+| Pipeline | Réf 1080p | 720p | Gain 720p | Format sortie |
+|----------|-----------|------|-----------|---------------|
+| **Full GPU** | 3.76x | 3.75x | 0% | HEVC |
+| **Hybride** | 0.95x | 1.12x | **+18%** | HEVC |
+| **Full CPU** | 0.78x | 1.04x | **+33%** | H264 |
+
+### Analyse
+
+1. **Full GPU** : Les paramètres n'ont aucun impact. On peut choisir la **meilleure qualité** (1080p, Main10, q20, g30) sans pénalité de vitesse.
+
+2. **Hybride** : Le décodage CPU du 4K est le goulot d'étranglement. Réduire la résolution de sortie (720p) accélère le pipeline de 18%.
+
+3. **Full CPU** : Double goulot (décodage + encodage CPU). La résolution et la qualité ont un impact significatif.
+
+### Recommandations par cas d'usage
+
+#### Fichiers GPU (HEVC, H264 8-bit) → Full GPU
+
+```bash
+# Qualité maximale, vitesse maximale
+ffmpeg -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi \
+  -i "<input>" \
+  -vf "scale_vaapi=w=1920:h=1080:format=p010" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 30 \
+  -c:a copy "<output>"
+```
+**Vitesse : 3.76x | Format : HEVC 10-bit**
+
+#### Fichiers CPU (H264 4:2:2 10-bit) → Hybride 720p
+
+```bash
+# Compromis vitesse/qualité optimal
+ffmpeg -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -i "<input>" \
+  -vf "scale=1280:720,format=p010le,hwupload" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 30 \
+  -c:a copy "<output>"
+```
+**Vitesse : 1.12x | Format : HEVC 10-bit (uniforme)**
+
+#### Alternative : Hybride 1080p (qualité max, sous temps réel)
+
+```bash
+# Si qualité prioritaire sur vitesse
+ffmpeg -init_hw_device vaapi=va:/dev/dri/renderD128 \
+  -i "<input>" \
+  -vf "scale=1920:1080,format=p010le,hwupload" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 30 \
+  -c:a copy "<output>"
+```
+**Vitesse : 0.95x | Format : HEVC 10-bit**
+
+---
+
 ## Prochaines Étapes
 
 ### Tests réalisés ✓
 
 1. ✓ **Paramètres VAAPI** - global_quality (15-35), GOP (30-600)
-2. ✓ **Résolutions** - 480p, 720p, 1080p (aucun impact vitesse)
+2. ✓ **Résolutions GPU** - 480p, 720p, 1080p (aucun impact vitesse)
 3. ✓ **Profils HEVC** - Main vs Main10 (aucun impact vitesse)
 4. ✓ **Parallélisme** - 1/2/3 workers, saturation à 2 GPU
 5. ✓ **CPU Pinning** - E-cores pour GPU, amélioration +87%
+6. ✓ **Pipeline Hybride** - CPU decode + GPU encode découvert
+7. ✓ **Impact paramètres Hybride** - Résolution +18% en 720p
+8. ✓ **Impact paramètres Full CPU** - Résolution +33%, qualité +19%
 
 ### Prochaines étapes
 
-1. **Tests théoriques validés** ✓
-   - [x] GOP=1 (All-Intra) : **2.5x plus lent**, fichiers 20x plus gros
-   - [x] QSV optimisé vs VAAPI : **VAAPI reste supérieur** (même avec look_ahead, extra_hw_frames)
-   - [ ] `-movflags +faststart+write_colr` : impact seek (à tester)
-   - [ ] Métadonnées couleur (color_primaries, color_trc) pour S-Log3 (à tester)
+1. **Tests avec vraies sources H264 10-bit**
+   - [ ] Benchmark avec fichiers XAVC (H264 4:2:2 10-bit)
+   - [ ] Comparer vitesse décodage H264 10-bit vs HEVC 10-bit
 
-2. **Intégration Worker B2**
+2. **Test parallélisme hybride**
+   - [ ] 2 GPU + 1 hybride simultanés
+   - [ ] Impact CPU pinning sur worker hybride
+
+3. **Optimisations supplémentaires**
+   - [ ] `-movflags +faststart+write_colr` : impact seek
+   - [ ] Métadonnées couleur (color_primaries, color_trc) pour S-Log3
+
+4. **Intégration Worker B2**
    - Mettre à jour le Dockerfile avec drivers Intel
-   - Implémenter la stratégie 2 GPU + 1 CPU avec pinning
+   - Implémenter la stratégie 2 GPU + 1 hybride
    - Ajouter la détection automatique codec source
-
-3. **Tests fichiers H264 source**
-   - Benchmark avec fichiers XAVC (H264 4:2:2 10-bit)
-   - Valider le fallback CPU pour H264 10-bit
-
-4. **Tests qualité visuelle** (optionnel)
-   - Comparaison VMAF/SSIM entre q15, q20, q25
-   - Validation subjective avec monteur
 
 ---
 
@@ -851,6 +1213,21 @@ ffmpeg -v verbose \
 | 2026-01-08 | **Configuration finale validée : 1080p, Main10, q20, g30** |
 | 2026-01-08 | Tests All-Intra (g1) - 2.5x plus lent, 20x plus gros, non retenu |
 | 2026-01-08 | Test final QSV full HW vs VAAPI (g30 q20) - **VAAPI 1.57x plus rapide, 26% plus compact** |
+| 2026-01-09 | Clarification libx264 vs libx265 - libx265 ~6x plus lent (0.21x vs 1.30x) |
+| 2026-01-09 | **DÉCOUVERTE : Pipeline hybride CPU decode + GPU encode = 1.10x avec HEVC uniforme** |
+| 2026-01-09 | Nouvelle architecture proposée : 2 GPU + 1 hybride, sortie HEVC pour tous |
+| 2026-01-09 | **Tests comparatifs complets (15 tests) : Full GPU, Hybride, Full CPU** |
+| 2026-01-09 | Full GPU : Aucun impact des paramètres, vitesse constante 3.76x |
+| 2026-01-09 | Hybride : Résolution impacte +18% (720p vs 1080p), autres paramètres ~0% |
+| 2026-01-09 | Full CPU : Résolution +33%, qualité +19%, GOP ~0% |
+| 2026-01-09 | Recommandation Hybride : 720p pour vitesse >1x, 1080p si qualité prioritaire |
+| 2026-01-09 | **DÉCISION FINALE : Hybride 720p validé** (+18% vitesse, format HEVC uniforme) |
+| 2026-01-09 | Tests CPU pinning pipeline hybride - recherche seuil minimal |
+| 2026-01-09 | **DÉCOUVERTE : Cores 0-11 (12 threads) = 1.01x temps réel, libère 4 E-cores** |
+| 2026-01-09 | Cores 0-10 = 0.93x (sous temps réel), seuil confirmé à 12 threads |
+| 2026-01-09 | Nouvelle stratégie Option C : Hybride 0-11 + GPU 12-15 (recommandée) |
+| 2026-01-09 | Test réaliste 5 fichiers avec pinning optimisé : 146s, 3.84x |
+| 2026-01-09 | **DÉCISION FINALE : Pinning validé** (GPU 12-15, Hybride 0-11) - trade-off accepté |
 
 ---
 

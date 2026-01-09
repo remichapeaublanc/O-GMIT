@@ -26,7 +26,7 @@ import logging
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 
-from fastapi import APIRouter, HTTPException, Query, Depends
+from fastapi import APIRouter, HTTPException, Query, Depends, Body
 from pydantic import BaseModel, Field
 
 from version import __version__
@@ -166,6 +166,7 @@ class ProxyResult(BaseModel):
     duration_ms: Optional[int] = None
     speed: Optional[float] = None
     error: Optional[str] = None
+    worker_id: Optional[int] = None  # v4.0: ID du worker qui a généré le proxy
 
 
 # =============================================================================
@@ -608,7 +609,7 @@ async def worker_update_progress(worker_id: int, data: WorkerProgressUpdate):
 async def worker_heartbeat(
     worker_id: int,
     ffmpeg_pid: Optional[int] = None,
-    data: Optional[Dict[str, Any]] = None
+    data: Optional[Dict[str, Any]] = Body(default=None)
 ):
     """
     Enregistre un heartbeat de worker avec données de progression.
@@ -1295,7 +1296,8 @@ async def submit_proxy_result(data: ProxyResult):
         proxy_size=data.proxy_size,
         duration_ms=data.duration_ms,
         speed=data.speed,
-        error_message=data.error
+        error_message=data.error,
+        worker_id=data.worker_id  # v4.0: ID du worker
     )
 
     # Mettre à jour l'entrée dans la file_queue
@@ -1329,7 +1331,8 @@ async def submit_proxy_result(data: ProxyResult):
 
     return {
         "status": "proxy_completed" if data.success else "proxy_failed",
-        "file_id": data.file_id
+        "file_id": data.file_id,
+        "proxy_id": proxy.id  # v4.0: Retourné pour cache dedup
     }
 
 
@@ -2114,12 +2117,69 @@ async def resume_all_workers(token_info: Dict = Depends(verify_token)):
 # FFMPEG PROFILES (endpoints compatibilité dashboard)
 # =============================================================================
 
+# Import pour détection hardware VAAPI/QSV
+from proxy_factory import check_qsv_available, check_vaapi_available
+import yaml
+
+# Cache pour éviter de relire le YAML à chaque requête
+_ffmpeg_profiles_cache = None
+_ffmpeg_profiles_cache_time = None
+_hardware_available_cache = None
+
+def _load_ffmpeg_profiles_yaml() -> Dict:
+    """Charge les profils FFmpeg depuis le fichier YAML avec cache."""
+    global _ffmpeg_profiles_cache, _ffmpeg_profiles_cache_time
+    import time
+
+    config_path = os.path.join(os.environ.get("CONFIG_DIR", "/app/config"), "ffmpeg_profiles.yaml")
+
+    # Cache valide 60 secondes
+    current_time = time.time()
+    if _ffmpeg_profiles_cache and _ffmpeg_profiles_cache_time and (current_time - _ffmpeg_profiles_cache_time) < 60:
+        return _ffmpeg_profiles_cache
+
+    try:
+        with open(config_path, "r") as f:
+            data = yaml.safe_load(f) or {}
+        _ffmpeg_profiles_cache = data
+        _ffmpeg_profiles_cache_time = current_time
+        return data
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"Impossible de charger ffmpeg_profiles.yaml: {e}")
+        return {"profiles": {}, "hardware_required": {}, "metadata": {}}
+
+def _check_hardware_status() -> Dict[str, bool]:
+    """Vérifie la disponibilité du hardware (VAAPI, QSV, CUDA) avec cache."""
+    global _hardware_available_cache
+
+    # Cache la détection (ne change pas en runtime)
+    if _hardware_available_cache is None:
+        vaapi_available = check_vaapi_available()
+        _hardware_available_cache = {
+            "vaapi_available": vaapi_available,
+            "qsv_available": vaapi_available,  # Alias pour compatibilité (VAAPI = QSV sur Linux)
+            "cuda_available": False,  # TODO: implémenter si besoin
+        }
+        logging.getLogger(__name__).info(f"Hardware détecté: VAAPI={'disponible' if vaapi_available else 'non disponible'}")
+
+    return _hardware_available_cache
+
+
 @router.get("/ffmpeg/profiles")
 async def get_ffmpeg_profiles(token_info: Optional[Dict] = Depends(verify_token_optional)):
-    """Liste tous les profils FFmpeg. Auth optionnelle (workers internes)."""
+    """Liste tous les profils FFmpeg avec détection hardware. Auth optionnelle (workers internes)."""
     db = get_db()
     profiles = db.queues.get_all_profiles()
     config = db.queues.get_config()
+
+    # Charger les données YAML pour récupérer hwaccel
+    yaml_data = _load_ffmpeg_profiles_yaml()
+    yaml_profiles = yaml_data.get("profiles", {})
+    hardware_required = yaml_data.get("hardware_required", {})
+    metadata = yaml_data.get("metadata", {})
+
+    # Vérifier le hardware disponible
+    hardware_status = _check_hardware_status()
 
     # Trouver le profil par défaut
     default_profile = next((p.id for p in profiles if p.is_default), "proxy_h265_720p")
@@ -2134,32 +2194,40 @@ async def get_ffmpeg_profiles(token_info: Optional[Dict] = Depends(verify_token_
                 "preset": p.preset,
                 "resolution": p.resolution,
                 "quality": p.crf,
-                "hwaccel": "cpu",  # À récupérer de la config
-                "container": "mov",
+                "hwaccel": yaml_profiles.get(p.id, {}).get("hwaccel", "none"),
+                "container": yaml_profiles.get(p.id, {}).get("container", "mov"),
             }
             for p in profiles
         ],
         "active_profile": config.active_ffmpeg_profile,
         "default_profile": default_profile,
-        "hardware_required": {},
-        "metadata": {},
+        "hardware_required": hardware_required,
+        "hardware_status": hardware_status,
+        "metadata": metadata,
     }
 
 
 @router.get("/ffmpeg/profile")
 async def get_active_ffmpeg_profile(token_info: Optional[Dict] = Depends(verify_token_optional)):
-    """Récupère le profil FFmpeg actif. Auth optionnelle (workers internes)."""
+    """Récupère le profil FFmpeg actif avec info hardware. Auth optionnelle (workers internes)."""
     db = get_db()
     config = db.queues.get_config()
     profiles = db.queues.get_all_profiles()
 
+    # Charger les données YAML pour récupérer hwaccel
+    yaml_data = _load_ffmpeg_profiles_yaml()
+    yaml_profiles = yaml_data.get("profiles", {})
+    hardware_status = _check_hardware_status()
+
     active = next((p for p in profiles if p.id == config.active_ffmpeg_profile), None)
+    active_hwaccel = yaml_profiles.get(config.active_ffmpeg_profile, {}).get("hwaccel", "none")
 
     return {
         "active_profile": config.active_ffmpeg_profile,
         "profile_name": active.name if active else "Unknown",
         "profile_description": active.description if active else "",
-        "hwaccel": "cpu",
+        "hwaccel": active_hwaccel,
+        "hardware_status": hardware_status,
     }
 
 

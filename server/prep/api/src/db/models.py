@@ -75,6 +75,26 @@ class PipelineMode(str, Enum):
     FULL_AUTO = "FULL_AUTO"             # Tout automatique
 
 
+class PipelineType(str, Enum):
+    """Type de pipeline d'encodage (v4.0)."""
+    GPU = "GPU"                         # Full GPU (VAAPI decode + encode)
+    HYBRID = "HYBRID"                   # CPU decode + GPU encode
+
+
+class EncodingStrategy(str, Enum):
+    """Stratégie d'encodage utilisée (v4.0)."""
+    GPU_FULL = "GPU_FULL"               # Full GPU 1080p HEVC
+    HYBRID = "HYBRID"                   # Hybrid 720p HEVC
+    CPU_ULTRAFAST = "CPU_ULTRAFAST"     # Full CPU 720p H264
+
+
+class QualityLevel(str, Enum):
+    """Niveau de qualité du proxy généré (v4.0)."""
+    OPTIMAL = "OPTIMAL"                 # 1080p HEVC (GPU_FULL)
+    REDUCED = "REDUCED"                 # 720p HEVC (HYBRID)
+    DEGRADED = "DEGRADED"               # 720p H264 (CPU_ULTRAFAST)
+
+
 class SymbioteType(str, Enum):
     """Types de fichiers symbiotes."""
     XML_METADATA = "XML_METADATA"       # Métadonnées XML caméra
@@ -142,6 +162,9 @@ class Task:
     # Worker
     assigned_worker_id: Optional[int] = None
     assigned_at: Optional[str] = None
+
+    # v4.0: Pipeline dominant (HYBRID si au moins un fichier HYBRID)
+    dominant_pipeline_type: str = "GPU"
 
     # Timestamps
     created_at: str = ""
@@ -256,6 +279,10 @@ class Worker:
     last_error: Optional[str] = None
     started_at: Optional[str] = None
     updated_at: str = ""
+
+    # v4.0: Worker Strategy - Préférences
+    preferred_pipeline: str = "GPU"               # 'GPU', 'HYBRID', 'ANY'
+    default_pinning: str = "12-15"                # CPU cores par défaut (taskset)
 
 
 @dataclass
@@ -373,6 +400,7 @@ def task_from_row(row: dict) -> Task:
         sounds_organized=row.get("sounds_organized", 0),
         assigned_worker_id=row.get("assigned_worker_id"),
         assigned_at=row.get("assigned_at"),
+        dominant_pipeline_type=row.get("dominant_pipeline_type", "GPU"),
         created_at=row.get("created_at", ""),
         updated_at=row.get("updated_at", ""),
     )
@@ -399,6 +427,9 @@ def worker_from_row(row: dict) -> Worker:
         last_error=row.get("last_error"),
         started_at=row.get("started_at"),
         updated_at=row.get("updated_at", ""),
+        # v4.0: Worker Strategy
+        preferred_pipeline=row.get("preferred_pipeline", "GPU"),
+        default_pinning=row.get("default_pinning", "12-15"),
     )
 
 
