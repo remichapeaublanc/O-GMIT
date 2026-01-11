@@ -1,7 +1,7 @@
 # O-GMIT - Guide Claude Code (Global)
 
-**Version globale:** v13.0.0
-**Date de mise à jour:** 2026-01-07
+**Version globale:** v13.1.0
+**Date de mise à jour:** 2026-01-11
 **Serveur:** Unraid Orico CF56 Pro (migration depuis Synology DS920+)
 
 ---
@@ -18,7 +18,7 @@ O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les profess
 |--------|-----|--------|----------|----------|
 | **B0** | Hub | Prototype | 8090 | Control Center - Vue unifiée |
 | **B1** | Backup | **Production** | 9001 | Ingest sécurisé des cartes mémoire |
-| **B2** | Prep | Développement | 9002 | Génération de proxies et organisation |
+| **B2** | Prep | **Production** | 9002 | Génération de proxies et organisation |
 | **B3** | Notes | **Production** | 9003 | PWA de prise de notes terrain |
 | **B4** | Edit | Prototype | 9004 | Assistant monteur (XML FCP7/Premiere) |
 
@@ -286,11 +286,11 @@ B4 Edit
 ### Version globale vs versions briques
 
 ```
-VERSION GLOBALE : v13.0.0 (tag release GitHub)
+VERSION GLOBALE : v13.1.0 (tag release GitHub)
   │
   ├── B0 Hub    : v0.3.0 (prototype)
   ├── B1 Backup : v1.9.2 (production)
-  ├── B2 Prep   : v3.3.0 (production)
+  ├── B2 Prep   : v4.1.0 (production) ← GPU encoding optimisé + priorités
   ├── B3 Notes  : v1.0.0 (production)
   ├── B4 Edit   : v0.4.0 (prototype)
   └── Agent     : v1.3.0 (production)
@@ -495,6 +495,7 @@ rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-11 | **v13.1.0** | **B2 Prep v4.1** - GPU encoding VAAPI optimisé (hevc 1080p ~3.8x), architecture 2-workers, système de priorités complet |
 | 2026-01-07 | **v13.0.0** | **Migration Unraid** - Orico CF56 Pro, multi-interface réseau, Dockge |
 | 2025-12-09 | v12.5.0 | Architecture multi-CLAUDE.md, isolation briques, versioning dual |
 | 2025-12-08 | v12.2.0 | Nomenclature complète, convention ports |

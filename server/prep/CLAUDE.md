@@ -1,9 +1,9 @@
 # B2 PREP - Contexte Claude Code
 
-**Version brique:** v3.3.0
+**Version brique:** v4.1.0
 **Version globale:** v13.0.0
 **Statut:** PRODUCTION
-**Date:** 2026-01-07
+**Date:** 2026-01-11
 **Audit:** [AUDIT_B2_CORRECTIONS_2025-12-31.md](docs/audits/AUDIT_B2_CORRECTIONS_2025-12-31.md)
 
 ---
@@ -16,29 +16,84 @@
 
 | Container | Image | Port | Description |
 |-----------|-------|------|-------------|
-| `ogmit-prep-api` | Alpine (~50MB) | 9002 | Backend FastAPI - API v3 |
+| `ogmit-prep-api` | Alpine (~50MB) | 9002 | Backend FastAPI - API v4 |
 | `ogmit-prep-dash` | nginx:alpine | 8502 | Dashboard React |
-| `ogmit-prep-worker-meta` | Debian+FFmpeg | - | Worker Scan + Classification |
-| `ogmit-prep-worker-1` | Debian+FFmpeg | - | Worker Proxy #1 |
-| `ogmit-prep-worker-2` | Debian+FFmpeg | - | Worker Proxy #2 (optionnel) |
-| `ogmit-prep-worker-3` | Debian+FFmpeg | - | Worker Proxy #3 (optionnel) |
+| `ogmit-prep-worker-meta-1` | Debian+FFmpeg | - | Worker Scan #1 + Classification |
+| `ogmit-prep-worker-meta-2` | Debian+FFmpeg | - | Worker Scan #2 (redondance) |
+| `ogmit-prep-worker-1` | Debian+FFmpeg | - | Worker Proxy #1 (Mixte - ANY) |
+| `ogmit-prep-worker-2` | Debian+FFmpeg | - | Worker Proxy #2 (GPU only) |
+| `ogmit-prep-worker-3` | Debian+FFmpeg | - | Worker Proxy #3 (désactivé) |
 
-### Architecture v3 (Multi-Workers)
+### Architecture v4 (Multi-Workers + Priorités)
 
 ```
 ┌─────────────────┐     ┌─────────────────────┐     ┌─────────────────────┐
-│   prep-api      │     │  prep-worker-meta   │     │  prep-worker-1/2/3  │
+│   prep-api      │     │  prep-worker-meta   │     │  prep-worker-1/2    │
 │   (Alpine)      │     │  (Debian+FFmpeg)    │     │  (Debian+FFmpeg)    │
 │   ~50MB         │     │  ~600MB             │     │  ~600MB             │
 ├─────────────────┤     ├─────────────────────┤     ├─────────────────────┤
-│ - API v3 REST   │     │ - Scan dossiers     │     │ - ffmpeg encode     │
+│ - API v4 REST   │     │ - Scan dossiers     │     │ - ffmpeg encode     │
 │ - 3 bases SQLite│     │ - Classification    │     │ - Génération proxy  │
-│ - Orchestrateur │     │ - FFprobe metadata  │     │ - SIGSTOP/SIGCONT   │
-│ - Auth tokens   │     │ - Rapide (~5s/file) │     │ - Déduplication     │
+│ - Orchestrateur │     │ - FFprobe metadata  │     │ - Cascade fallback  │
+│ - Auth tokens   │     │ - Priorité v4.1     │     │ - Déduplication     │
 └─────────────────┘     └─────────────────────┘     └─────────────────────┘
         │                        │                           │
         └────────────────────────┴───────────────────────────┘
-                         Communication via API polling
+                    Communication via API polling + Priorités
+```
+
+### Configuration Workers v4.1 (Orico CF56 Pro - Intel i5-1240P)
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                ARCHITECTURE 2-WORKERS OPTIMISÉE                         │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  Worker 1 (Mixte)              Worker 2 (GPU)              Worker 3    │
+│  ─────────────────             ───────────────             ────────    │
+│  Cores: 0-13                   Cores: 14-15                DÉSACTIVÉ   │
+│  Pipeline: ANY                 Pipeline: GPU                           │
+│  Stratégie: Cascade            Stratégie: Cascade                      │
+│    GPU_FULL → HYBRID             GPU_FULL → HYBRID                     │
+│    → CPU_ULTRAFAST               → CPU_ULTRAFAST                       │
+│                                                                         │
+│  PARAMÈTRES FFmpeg (tous workers):                                      │
+│  ─────────────────────────────────                                      │
+│  • Codec: hevc_vaapi (HEVC 10-bit)                                      │
+│  • Résolution: 1920x1080                                                │
+│  • Qualité: global_quality 20                                           │
+│  • GOP: 60 (optimisé pour proxies)                                      │
+│  • Mode: low_power=1                                                    │
+│  • Profil: main10 (préserve S-Log3/S-Gamut3)                            │
+│                                                                         │
+│  VITESSES MESURÉES (benchmark 2026-01-11):                              │
+│  ─────────────────────────────────────────                              │
+│  • GPU seul: ~3.8x temps réel                                           │
+│  • HYBRID seul: ~2.0x temps réel                                        │
+│  • 2 workers parallèles: ~2.1x (contention GPU)                         │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### Système de Priorités v4.1
+
+Le système de priorités garantit que les tâches importantes sont traitées en premier,
+à TOUTES les étapes du pipeline (scan ET proxy).
+
+```
+PRIORITÉS (calculated_priority):
+  5 = Critique (traitement immédiat)
+  4 = Haute
+  3 = Normale (défaut opérateur)
+  2 = Basse (défaut guest)
+  1 = Très basse
+  0 = En pause (exclue du traitement)
+
+POINTS DE TRI PAR PRIORITÉ:
+  1. Orchestrateur FULL_AUTO (READY → SCANNING)     ✅ v4.1
+  2. API /scan/queue (liste pour worker-meta)       ✅ v4.1
+  3. API /scan/workers/{id}/claim (claim atomique)  ✅ v4.1
+  4. API /workers/{id}/claim (claim proxy)          ✅ v4.0
 ```
 
 ---
@@ -342,6 +397,8 @@ curl -s http://192.168.0.1:9002/health | python3 -m json.tool
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-11 | **v4.1.0** | **Priorités worker-meta** - Tri par `calculated_priority` dans orchestrator + API scan/queue |
+| 2026-01-11 | **v4.0.0** | **Worker Strategy v4.0** - Architecture 2-workers (HYBRID + GPU_FULL), cascade fallback, heartbeat fix, benchmark GPU |
 | 2025-12-31 | **v3.3.0** | **AUDIT COMPLET** - 11 corrections (P0/P1/P2): robustesse workers, memory leaks React, accessibilité |
 | 2025-12-28 | v3.2.2 | DEEP ANALYSIS - Debug endpoint gate (env var), archivage code legacy vers docs/ |
 | 2025-12-28 | v3.2.1 | P1+P2 améliorations: QSV/timeout configurables, version centralisée, .env.example |
@@ -360,6 +417,7 @@ curl -s http://192.168.0.1:9002/health | python3 -m json.tool
 
 | Document | Description |
 |----------|-------------|
+| `docs/BENCHMARK_GPU_2026-01-08.md` | **Benchmark GPU encoding v4.0** - Tests multi-codecs, parallélisation, production |
 | `docs/audits/AUDIT_B2_CORRECTIONS_2025-12-31.md` | **Audit v3.3.0 - 11 corrections** |
 | `docs/AUDIT_B2_FINAL_2025-12-15.md` | Audit de référence v3.0 |
 | `docs/SPEC_WORKERS_ARCHITECTURE_v1.md` | Architecture multi-workers |
