@@ -1,9 +1,9 @@
 # B0 HUB - Contexte Claude Code
 
-**Version brique:** v0.3.0
-**Version globale:** v13.0.0
+**Version brique:** v0.5.0
+**Version globale:** v13.1.0
 **Statut:** PROTOTYPE
-**Date:** 2026-01-07
+**Date:** 2026-01-11
 
 ---
 
@@ -15,7 +15,23 @@
 
 | Container | Port | Description |
 |-----------|------|-------------|
-| `ogmit-hub` | 8000 | Dashboard de monitoring unifié |
+| `ogmit-hub` | 8090 | Dashboard de monitoring unifié |
+
+### URLs publiques (v0.5.0)
+
+| Module | URL Domaine | URL IP | Description |
+|--------|-------------|--------|-------------|
+| Hub | hub.example.com | 192.168.0.1:8090 | Control Center |
+| Upload | upload.example.com | 192.168.0.1:8010 | PWA Upload Web |
+| Backup | backup.example.com | 192.168.0.1:8501 | Dashboard Backup |
+| Prep | prep.example.com | 192.168.0.1:8502 | Dashboard Prep |
+| Notes (Dashboard) | notes.example.com | 192.168.0.1:8503 | Dashboard Notes |
+| Notes (PWA) | note.example.com | 192.168.0.1:8030 | PWA Notes terrain |
+| Edit | edit.example.com | 192.168.0.1:8504 | Dashboard Edit |
+
+**Note** : Le Hub génère automatiquement les URLs selon le mode d'accès :
+- Via domaine → sous-domaine correspondant (https)
+- Via IP → IP:port (http)
 
 ---
 
@@ -136,6 +152,44 @@ async def check_all_services():
 
 ---
 
+## AUTHENTIFICATION (v0.4.0)
+
+### Endpoints protégés
+
+Tous les endpoints API (sauf `/health`) nécessitent un token dans le header `X-API-Token` :
+
+```bash
+# Sans token → 401
+curl http://192.168.0.1:8090/api/briques
+# {"detail":"Token API manquant. Header 'X-API-Token' requis."}
+
+# Avec token → 200
+curl -H "X-API-Token: demo_admin_xxx" http://192.168.0.1:8090/api/briques
+```
+
+### Endpoints par niveau d'accès
+
+| Endpoint | Auth | Description |
+|----------|------|-------------|
+| `/health` | Public | Healthcheck (monitoring) |
+| `/api/briques` | Token requis | Liste des briques |
+| `/api/briques/{id}` | Token requis | Détails d'une brique |
+| `/api/system` | Token requis | Métriques système |
+| `/api/overview` | Token requis | Vue complète |
+| `/api/containers` | Token requis | État containers Docker |
+| `/api/auth/validate` | Token requis | Validation token |
+
+### Configuration tokens
+
+Le fichier `tokens.yaml` est monté depuis `/mnt/user/appdata/o-gmit/shared/config/tokens.yaml`.
+
+```bash
+# Démarrage container avec tokens
+docker run ... -v /mnt/user/appdata/o-gmit/shared/config/tokens.yaml:/app/tokens.yaml:ro ...
+```
+
+---
+
 ## COMMUNICATION AVEC AUTRES BRIQUES
 
 ### Ce que B0 consomme (lecture seule)
@@ -190,7 +244,9 @@ open http://192.168.0.1:8000
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-28 | **v0.3.0** | **DEEP ANALYSIS** - CORS securise (restriction origines), health checks deja OK |
+| 2026-01-11 | **v0.5.0** | **FONCTIONNEL** - URLs dynamiques (subdomain/IP), Notes→Dashboard, containers dynamiques (ogmit-*), stats depuis system_stats.json (CPU/GPU/Disk/Temp), badge masqué si tout OK |
+| 2026-01-11 | v0.4.0 | **SÉCURITÉ** - Authentification obligatoire sur tous les endpoints API (sauf /health) |
+| 2025-12-28 | v0.3.0 | DEEP ANALYSIS - CORS securise (restriction origines), health checks deja OK |
 | 2025-12-06 | v0.2.0 | Health checks multi-briques |
 | 2025-12-03 | v0.1.0 | Structure initiale |
 

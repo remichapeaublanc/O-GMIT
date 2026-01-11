@@ -85,14 +85,56 @@ async function fetchWithRetry(url, options = {}, retryOptions = {}) {
 let sseEventSource = null;
 let sseConnected = false;
 let sseReconnectAttempts = 0;
+let cachedSSEToken = null;
+let sseTokenExpiresAt = 0;
 const SSE_MAX_RECONNECT_ATTEMPTS = 5;
 const SSE_RECONNECT_DELAY = 2000;
 
 /**
+ * SEC D-01: Obtient un token SSE éphémère pour éviter d'exposer le token principal dans l'URL.
+ * Le token est mis en cache et renouvelé automatiquement avant expiration.
+ * @returns {Promise<string|null>} Token SSE éphémère ou null si erreur
+ */
+async function fetchSSEToken() {
+    const { config } = OGMIT;
+
+    // Utiliser le cache si le token est encore valide (marge de 30s)
+    const now = Date.now() / 1000;
+    if (cachedSSEToken && sseTokenExpiresAt > now + 30) {
+        return cachedSSEToken;
+    }
+
+    try {
+        const response = await fetch(`${config.serverUrl}/api/sse/token`, {
+            method: 'POST',
+            headers: {
+                'X-API-Token': config.apiToken,
+                'Content-Type': 'application/json'
+            }
+        });
+
+        if (!response.ok) {
+            console.warn('[SSE] Échec obtention token SSE éphémère, fallback token principal');
+            return null;
+        }
+
+        const data = await response.json();
+        cachedSSEToken = data.sse_token;
+        sseTokenExpiresAt = data.valid_until;
+        console.log(`[SSE] Token éphémère obtenu (expire dans ${data.expires_in}s)`);
+        return cachedSSEToken;
+    } catch (error) {
+        console.warn('[SSE] Erreur obtention token SSE:', error);
+        return null;
+    }
+}
+
+/**
  * Démarre la connexion SSE pour recevoir les commandes en temps réel.
  * Utilise le nouveau endpoint unifié /api/stream.
+ * SEC D-01: Utilise un token SSE éphémère pour éviter d'exposer le token principal.
  */
-function startSSE() {
+async function startSSE() {
     if (sseEventSource) {
         console.log('[SSE] Connexion déjà active');
         return;
@@ -104,15 +146,24 @@ function startSSE() {
         return;
     }
 
-    // Nouveau endpoint SSE unifié avec paramètres
+    // SEC D-01: Obtenir un token SSE éphémère (plus sécurisé)
+    const sseToken = await fetchSSEToken();
+
+    // Construire les paramètres SSE
     // - client_type=pwa : identifier comme agent web
     // - filters=command : recevoir uniquement les commandes
-    // - token : authentification (EventSource ne supporte pas les headers)
+    // - sse_token : token éphémère (préféré) ou token principal en fallback
     const params = new URLSearchParams({
         client_type: 'pwa',
-        filters: 'command',
-        token: config.apiToken
+        filters: 'command'
     });
+
+    if (sseToken) {
+        params.set('sse_token', sseToken);  // Token éphémère (SEC D-01)
+    } else {
+        params.set('token', config.apiToken);  // Fallback legacy
+        console.warn('[SSE] Utilisation du token principal (moins sécurisé)');
+    }
 
     const sseUrl = `${config.serverUrl}/api/stream?${params.toString()}`;
     console.log(`[SSE] Connexion à /api/stream (session: ${PWA_SESSION_ID?.slice(0, 8)}...)`);

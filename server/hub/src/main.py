@@ -35,8 +35,8 @@ from network_config import (
 # v12.7: Authentification par token
 from auth import verify_token, get_token_info
 
-# v12.6: Version unique pour cohérence (header, health, footer)
-VERSION = "0.3.0"
+# v13.1: Version unique pour cohérence (header, health, footer)
+VERSION = "0.5.0"
 
 # v12.6: Timeout health check (pourrait venir de constants.yaml si nécessaire)
 HEALTH_CHECK_TIMEOUT = 5.0
@@ -107,10 +107,10 @@ MODULES = [
         "name": "Notes",
         "description": "Gestion des notes terrain",
         "api_url": f"http://ogmit-notes-api:{get_port('notes', 'api')}",
-        "ui_url": f"http://{NAS_HOST}:{get_port('notes', 'pwa')}",
-        "ui_type": "web",
+        "ui_url": f"http://{NAS_HOST}:{get_port('notes', 'dash')}",
+        "ui_type": "dashboard",
         "icon": "📝",
-        "port": get_port("notes", "pwa"),
+        "port": get_port("notes", "dash"),
         "category": "notes"
     },
     {
@@ -167,95 +167,92 @@ async def check_brique_health(brique_id: str, brique_config: dict) -> dict:
     return result
 
 
-# Cache pour calcul debit reseau
-_last_net_io = {"bytes_sent": 0, "bytes_recv": 0, "timestamp": 0}
+# v13.1: Chemin vers le fichier de stats système (collecté par daemon Unraid)
+SYSTEM_STATS_FILE = os.environ.get("SYSTEM_STATS_FILE", "/app/shared/data/system_stats.json")
+
+
+def format_speed(bytes_per_sec: float) -> str:
+    """Formate un débit en unité lisible"""
+    if bytes_per_sec >= 1024**2:
+        return f"{bytes_per_sec / (1024**2):.1f} MB/s"
+    elif bytes_per_sec >= 1024:
+        return f"{bytes_per_sec / 1024:.1f} KB/s"
+    else:
+        return f"{bytes_per_sec:.0f} B/s"
 
 
 async def get_system_metrics() -> dict:
-    """Recupere les metriques systeme du NAS"""
-    import psutil
-    import time
+    """
+    Récupère les métriques système depuis le fichier partagé system_stats.json
+    (collecté par le daemon Unraid toutes les 5s)
+    """
+    import json
 
-    # CPU
-    cpu_percent = psutil.cpu_percent(interval=0.1)
-
-    # Memoire
-    memory = psutil.virtual_memory()
-
-    # Disques - filtrer les vrais volumes (exclure /etc/*, /proc, etc.)
-    disks = []
-    for partition in psutil.disk_partitions():
-        # Ignorer les pseudo-filesystems
-        if partition.mountpoint.startswith(('/etc', '/proc', '/sys', '/dev')):
-            continue
-        if partition.fstype in ('overlay', 'tmpfs', 'devtmpfs'):
-            continue
-        try:
-            usage = psutil.disk_usage(partition.mountpoint)
-            # Ignorer les tres petits volumes (< 1GB)
-            if usage.total < 1024**3:
-                continue
-            disks.append({
-                "mountpoint": partition.mountpoint,
-                "device": partition.device,
-                "total_gb": round(usage.total / (1024**3), 1),
-                "used_gb": round(usage.used / (1024**3), 1),
-                "free_gb": round(usage.free / (1024**3), 1),
-                "percent": usage.percent
-            })
-        except:
-            pass
-
-    # Reseau - calculer le debit
-    global _last_net_io
-    current_time = time.time()
-    net_io = psutil.net_io_counters()
-
-    # Calculer le debit (bytes/sec) si on a une mesure precedente
-    elapsed = current_time - _last_net_io["timestamp"]
-    if elapsed > 0 and _last_net_io["timestamp"] > 0:
-        rx_speed = (net_io.bytes_recv - _last_net_io["bytes_recv"]) / elapsed
-        tx_speed = (net_io.bytes_sent - _last_net_io["bytes_sent"]) / elapsed
-    else:
-        rx_speed = 0
-        tx_speed = 0
-
-    # Mettre a jour le cache
-    _last_net_io = {
-        "bytes_sent": net_io.bytes_sent,
-        "bytes_recv": net_io.bytes_recv,
-        "timestamp": current_time
+    # Valeurs par défaut si fichier non disponible
+    default_metrics = {
+        "cpu": {"percent": 0, "cores": 0},
+        "gpu": {"percent": 0},
+        "memory": {"total_gb": 0, "used_gb": 0, "available_gb": 0, "percent": 0},
+        "disks": [],
+        "temperatures": {"cpu": 0, "mb": 0, "nvme": 0},
+        "network": {"rx_speed": 0, "tx_speed": 0, "rx_formatted": "0 B/s", "tx_formatted": "0 B/s"},
+        "timestamp": datetime.now().isoformat(),
+        "source": "default"
     }
 
-    # Formater le debit en unite lisible
-    def format_speed(bytes_per_sec):
-        if bytes_per_sec >= 1024**2:
-            return f"{bytes_per_sec / (1024**2):.1f} MB/s"
-        elif bytes_per_sec >= 1024:
-            return f"{bytes_per_sec / 1024:.1f} KB/s"
-        else:
-            return f"{bytes_per_sec:.0f} B/s"
+    try:
+        if not os.path.exists(SYSTEM_STATS_FILE):
+            print(f"⚠️ Fichier stats non trouvé: {SYSTEM_STATS_FILE}")
+            return default_metrics
 
-    return {
-        "cpu": {
-            "percent": cpu_percent,
-            "cores": psutil.cpu_count()
-        },
-        "memory": {
-            "total_gb": round(memory.total / (1024**3), 1),
-            "used_gb": round(memory.used / (1024**3), 1),
-            "available_gb": round(memory.available / (1024**3), 1),
-            "percent": memory.percent
-        },
-        "disks": disks,
-        "network": {
-            "rx_speed": rx_speed,
-            "tx_speed": tx_speed,
-            "rx_formatted": format_speed(rx_speed),
-            "tx_formatted": format_speed(tx_speed)
-        },
-        "timestamp": datetime.now().isoformat()
-    }
+        with open(SYSTEM_STATS_FILE, 'r') as f:
+            stats = json.load(f)
+
+        # Calculer le pourcentage disque
+        disk_used = stats.get("disk_used_bytes", 0)
+        disk_total = stats.get("disk_total_bytes", 1)
+        disk_percent = round((disk_used / disk_total) * 100, 1) if disk_total > 0 else 0
+
+        return {
+            "cpu": {
+                "percent": stats.get("cpu_percent", 0),
+                "cores": 10  # i5-1235U = 10 cores (2P + 8E)
+            },
+            "gpu": {
+                "percent": stats.get("gpu_percent", 0)
+            },
+            "memory": {
+                # Note: RAM non collectée par le daemon actuel, à ajouter si besoin
+                "total_gb": 0,
+                "used_gb": 0,
+                "available_gb": 0,
+                "percent": 0
+            },
+            "disks": [{
+                "mountpoint": "/mnt/user/DATA",
+                "device": "array",
+                "total_gb": round(disk_total / (1024**3), 1),
+                "used_gb": round(disk_used / (1024**3), 1),
+                "free_gb": round((disk_total - disk_used) / (1024**3), 1),
+                "percent": disk_percent
+            }],
+            "temperatures": {
+                "cpu": stats.get("temp_cpu", 0),
+                "mb": stats.get("temp_mb", 0),
+                "nvme": stats.get("temp_nvme", 0)
+            },
+            "network": {
+                "rx_speed": stats.get("net_rx_speed", 0),
+                "tx_speed": stats.get("net_tx_speed", 0),
+                "rx_formatted": format_speed(stats.get("net_rx_speed", 0)),
+                "tx_formatted": format_speed(stats.get("net_tx_speed", 0))
+            },
+            "timestamp": stats.get("timestamp", datetime.now().isoformat()),
+            "source": "system_stats.json"
+        }
+    except Exception as e:
+        print(f"❌ Erreur lecture stats système: {e}")
+        return default_metrics
 
 
 # ============================================================
@@ -282,16 +279,21 @@ async def validate_token_endpoint(token_info: Dict = Depends(verify_token)):
     }
 
 
-@app.get("/api/briques")
-async def get_all_briques():
-    """Retourne le statut de tous les modules (dans l'ordre defini)"""
+async def _get_all_briques_internal():
+    """Fonction interne pour récupérer les briques (utilisée par get_overview)."""
     tasks = [check_brique_health(module["id"], module) for module in MODULES]
     results = await asyncio.gather(*tasks)
     return {"briques": results, "timestamp": datetime.now().isoformat()}
 
 
+@app.get("/api/briques")
+async def get_all_briques(token_info: Dict = Depends(verify_token)):
+    """Retourne le statut de tous les modules (dans l'ordre defini)"""
+    return await _get_all_briques_internal()
+
+
 @app.get("/api/briques/{brique_id}")
-async def get_brique_status(brique_id: str):
+async def get_brique_status(brique_id: str, token_info: Dict = Depends(verify_token)):
     """Retourne le statut d'une brique spécifique"""
     if brique_id not in BRIQUES:
         raise HTTPException(status_code=404, detail=f"Brique '{brique_id}' non trouvée")
@@ -300,15 +302,15 @@ async def get_brique_status(brique_id: str):
 
 
 @app.get("/api/system")
-async def get_system_status():
+async def get_system_status(token_info: Dict = Depends(verify_token)):
     """Retourne les métriques système du NAS"""
     return await get_system_metrics()
 
 
 @app.get("/api/overview")
-async def get_overview():
+async def get_overview(token_info: Dict = Depends(verify_token)):
     """Vue d'ensemble complète : briques + système"""
-    briques_task = asyncio.create_task(get_all_briques())
+    briques_task = asyncio.create_task(_get_all_briques_internal())
     system_task = asyncio.create_task(get_system_metrics())
 
     briques_result, system_result = await asyncio.gather(briques_task, system_task)
@@ -343,20 +345,8 @@ async def get_overview():
 # DOCKER CONTAINER MANAGEMENT
 # ============================================================
 
-# Containers O-GMIT à monitorer (v12.2.0)
-OGMIT_CONTAINERS = [
-    "ogmit-hub",
-    "ogmit-backup-api",
-    "ogmit-backup-dash",
-    "ogmit-backup-pwa",
-    "ogmit-prep-api",
-    "ogmit-prep-dash",
-    "ogmit-prep-worker",
-    "ogmit-notes-api",
-    "ogmit-notes-pwa",
-    "ogmit-edit-api",
-    "ogmit-edit-dash"
-]
+# v13.1: Liste containers dynamique - filtre par préfixe "ogmit-"
+OGMIT_CONTAINER_PREFIX = "ogmit-"
 
 import socket
 import json as json_module
@@ -444,7 +434,7 @@ def docker_request(method: str, path: str, body: dict = None) -> dict:
 
 
 async def get_containers_status() -> list:
-    """Récupère le statut de tous les containers O-GMIT"""
+    """Récupère le statut de tous les containers O-GMIT (préfixe ogmit-)"""
     containers_info = []
 
     try:
@@ -454,7 +444,8 @@ async def get_containers_status() -> list:
         if isinstance(data, list):
             for container in data:
                 name = container.get("Names", [""])[0].lstrip("/")
-                if name in OGMIT_CONTAINERS:
+                # v13.1: Filtre dynamique par préfixe au lieu de liste hardcodée
+                if name.startswith(OGMIT_CONTAINER_PREFIX):
                     containers_info.append({
                         "name": name,
                         "status": container.get("State", "unknown"),
@@ -472,7 +463,7 @@ async def get_containers_status() -> list:
 
 
 @app.get("/api/containers")
-async def get_containers():
+async def get_containers(token_info: Dict = Depends(verify_token)):
     """Retourne le statut de tous les containers O-GMIT"""
     containers = await get_containers_status()
     return {
@@ -559,8 +550,8 @@ def get_container_logs(container_id: str, tail: int = 20) -> str:
 @app.get("/api/containers/{container_name}/logs")
 async def get_logs(container_name: str, tail: int = 30):
     """Récupère les logs d'un container"""
-    if container_name not in OGMIT_CONTAINERS:
-        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé")
+    if not container_name.startswith(OGMIT_CONTAINER_PREFIX):
+        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé (préfixe ogmit- requis)")
 
     container_id = get_container_id(container_name)
     if not container_id:
@@ -580,8 +571,8 @@ async def get_logs(container_name: str, tail: int = 30):
 @app.post("/api/containers/{container_name}/restart")
 async def restart_container(container_name: str):
     """Redémarre un container"""
-    if container_name not in OGMIT_CONTAINERS:
-        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé")
+    if not container_name.startswith(OGMIT_CONTAINER_PREFIX):
+        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé (préfixe ogmit- requis)")
 
     try:
         container_id = get_container_id(container_name)
@@ -623,8 +614,8 @@ async def restart_container(container_name: str):
 @app.post("/api/containers/{container_name}/stop")
 async def stop_container(container_name: str):
     """Arrête un container"""
-    if container_name not in OGMIT_CONTAINERS:
-        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé")
+    if not container_name.startswith(OGMIT_CONTAINER_PREFIX):
+        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé (préfixe ogmit- requis)")
 
     if container_name == "ogmit-hub":
         raise HTTPException(status_code=400, detail="Impossible d'arrêter le Hub depuis le Hub")
@@ -645,8 +636,8 @@ async def stop_container(container_name: str):
 @app.post("/api/containers/{container_name}/start")
 async def start_container(container_name: str):
     """Démarre un container"""
-    if container_name not in OGMIT_CONTAINERS:
-        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé")
+    if not container_name.startswith(OGMIT_CONTAINER_PREFIX):
+        raise HTTPException(status_code=400, detail=f"Container '{container_name}' non autorisé (préfixe ogmit- requis)")
 
     try:
         container_id = get_container_id(container_name)
@@ -1212,15 +1203,20 @@ async def root():
             console.log('[SSO] Cookie DELETED:', name);
         }
 
-        // Token management (SSO)
+        // Token management (SSO + localStorage fallback)
+        // v13.1: Support accès via IP avec localStorage
         function getToken() {
-            // Priorité: cookie SSO
+            // 1. Priorité: cookie SSO (sous-domaines)
             const cookieToken = getCookie(COOKIE_TOKEN_KEY);
             if (cookieToken) return cookieToken;
-            // Migration depuis localStorage
+            // 2. Fallback: localStorage (accès via IP)
+            const localToken = localStorage.getItem('ogmit_token');
+            if (localToken) return localToken;
+            // 3. Migration depuis legacy localStorage
             const legacyToken = localStorage.getItem(LEGACY_TOKEN_KEY);
             if (legacyToken) {
                 setCookie(COOKIE_TOKEN_KEY, legacyToken);
+                localStorage.setItem('ogmit_token', legacyToken);
                 localStorage.removeItem(LEGACY_TOKEN_KEY);
                 localStorage.removeItem(LEGACY_USER_KEY);
                 return legacyToken;
@@ -1229,26 +1225,44 @@ async def root():
         }
 
         // v13.0: setToken prend maintenant aussi le rôle
+        // v13.1: Stocke AUSSI dans localStorage pour accès via IP (fallback)
         function setToken(token, userName, userRole) {
+            // Cookies SSO (pour sous-domaines)
             setCookie(COOKIE_TOKEN_KEY, token);
             setCookie(COOKIE_USER_KEY, userName);
             if (userRole) setCookie(COOKIE_ROLE_KEY, userRole);
-            // Nettoyer legacy
-            localStorage.removeItem(LEGACY_TOKEN_KEY);
-            localStorage.removeItem(LEGACY_USER_KEY);
+            // localStorage (fallback pour accès via IP)
+            localStorage.setItem('ogmit_token', token);
+            localStorage.setItem('ogmit_user', userName);
+            if (userRole) localStorage.setItem('ogmit_role', userRole);
         }
 
         function clearToken() {
+            // Cookies SSO
             deleteCookie(COOKIE_TOKEN_KEY);
             deleteCookie(COOKIE_USER_KEY);
-            deleteCookie(COOKIE_ROLE_KEY); // v13.0: Effacer aussi le rôle
-            // Nettoyer legacy aussi
+            deleteCookie(COOKIE_ROLE_KEY);
+            // localStorage
+            localStorage.removeItem('ogmit_token');
+            localStorage.removeItem('ogmit_user');
+            localStorage.removeItem('ogmit_role');
+            // Legacy (migration)
             localStorage.removeItem(LEGACY_TOKEN_KEY);
             localStorage.removeItem(LEGACY_USER_KEY);
         }
 
         function isAuthenticated() {
             return !!getToken();
+        }
+
+        // Helper pour les requêtes API authentifiées
+        async function fetchWithAuth(url, options = {}) {
+            const token = getToken();
+            const headers = {
+                ...options.headers,
+                'X-API-Token': token
+            };
+            return fetch(url, { ...options, headers });
         }
 
         function showLogin() {
@@ -1387,11 +1401,37 @@ async def root():
         });
 
         // ==========================================
+        // DYNAMIC URLS (subdomain vs IP)
+        // ==========================================
+        function getModuleUrl(module) {
+            const host = window.location.hostname;
+            const protocol = window.location.protocol;
+
+            // Mapping module ID → subdomain (URLs réelles)
+            const subdomains = {
+                'upload-web': 'upload',
+                'backup': 'backup',
+                'prep': 'prep',
+                'notes': 'notes',  // Dashboard (notes.xxx) - PWA est sur note.xxx
+                'edit': 'edit'
+            };
+
+            // Si accès via domaine → utiliser sous-domaine
+            if (host.includes('example.com')) {
+                const subdomain = subdomains[module.id] || module.id;
+                return `${protocol}//${subdomain}.example.com`;
+            }
+
+            // Sinon (IP) → utiliser IP:port
+            return `http://${host}:${module.port}`;
+        }
+
+        // ==========================================
         // BRIQUES & OVERVIEW
         // ==========================================
         async function fetchOverview() {
             try {
-                const response = await fetch('/api/overview');
+                const response = await fetchWithAuth('/api/overview');
                 const data = await response.json();
                 updateUI(data);
             } catch (error) {
@@ -1402,25 +1442,29 @@ async def root():
         }
 
         function updateUI(data) {
-            // Global status
+            // Global status - masqué si tout est OK
             const statusEl = document.getElementById('global-status');
             const onlineCount = data.briques_summary.online || 0;
             const totalCount = data.briques.length;
 
             if (data.alerts.some(a => a.level === 'critical' || a.level === 'error')) {
+                statusEl.style.display = 'block';
                 statusEl.className = 'status-badge status-error';
                 statusEl.textContent = `⚠️ ${data.alerts.length} alerte(s)`;
-            } else if (onlineCount === totalCount) {
-                statusEl.className = 'status-badge status-healthy';
-                statusEl.textContent = `✓ ${onlineCount}/${totalCount} modules en ligne`;
+            } else if (onlineCount === totalCount && data.alerts.length === 0) {
+                // Tout OK → masquer le badge (discret)
+                statusEl.style.display = 'none';
             } else {
+                statusEl.style.display = 'block';
                 statusEl.className = 'status-badge status-warning';
                 statusEl.textContent = `${onlineCount}/${totalCount} modules en ligne`;
             }
 
-            // Metrics - CPU, Memory, 1 disk, Network RX, Network TX
+            // Metrics - CPU, GPU, Disk, Temp, Network
             const mainDisk = data.system.disks.length > 0 ? data.system.disks[0] : null;
             const network = data.system.network || { rx_formatted: '0 B/s', tx_formatted: '0 B/s' };
+            const gpu = data.system.gpu || { percent: 0 };
+            const temps = data.system.temperatures || { cpu: 0 };
 
             const metricsHtml = `
                 <div class="metric-card">
@@ -1432,16 +1476,16 @@ async def root():
                     </div>
                 </div>
                 <div class="metric-card">
-                    <h3>MEMOIRE</h3>
-                    <div class="metric-value">${data.system.memory.percent}%</div>
+                    <h3>GPU (QSV)</h3>
+                    <div class="metric-value">${gpu.percent}%</div>
                     <div class="metric-bar">
-                        <div class="metric-bar-fill ${getBarClass(data.system.memory.percent)}"
-                             style="width: ${data.system.memory.percent}%"></div>
+                        <div class="metric-bar-fill ${getBarClass(gpu.percent)}"
+                             style="width: ${gpu.percent}%"></div>
                     </div>
                 </div>
                 ${mainDisk ? `
                     <div class="metric-card">
-                        <h3>STOCKAGE</h3>
+                        <h3>STOCKAGE DATA</h3>
                         <div class="metric-value">${mainDisk.percent}%</div>
                         <div class="metric-bar">
                             <div class="metric-bar-fill ${getBarClass(mainDisk.percent)}"
@@ -1450,11 +1494,15 @@ async def root():
                     </div>
                 ` : ''}
                 <div class="metric-card">
-                    <h3>↓ DOWNLOAD</h3>
+                    <h3>🌡️ TEMP CPU</h3>
+                    <div class="metric-value">${temps.cpu}°C</div>
+                </div>
+                <div class="metric-card">
+                    <h3>↓ DOWN</h3>
                     <div class="metric-value">${network.rx_formatted}</div>
                 </div>
                 <div class="metric-card">
-                    <h3>↑ UPLOAD</h3>
+                    <h3>↑ UP</h3>
                     <div class="metric-value">${network.tx_formatted}</div>
                 </div>
             `;
@@ -1469,8 +1517,10 @@ async def root():
             `).join('');
             document.getElementById('alerts').innerHTML = alertsHtml;
 
-            // Modules
-            const modulesHtml = data.briques.map(mod => `
+            // Modules - utilise getModuleUrl() pour URLs dynamiques
+            const modulesHtml = data.briques.map(mod => {
+                const moduleUrl = getModuleUrl(mod);
+                return `
                 <div class="module-card ${mod.status}">
                     <div class="module-header">
                         <span class="module-icon">${mod.icon}</span>
@@ -1488,12 +1538,13 @@ async def root():
                             <div class="module-stat-label">Port</div>
                         </div>
                     </div>
-                    <a href="${mod.ui_url}" target="_blank"
+                    <a href="${moduleUrl}" target="_blank"
                        class="module-btn ${mod.status !== 'online' ? 'disabled' : ''}">
                         ${mod.ui_type === 'web' ? 'Ouvrir Agent Web' : 'Ouvrir Dashboard'} →
                     </a>
                 </div>
-            `).join('');
+            `;
+            }).join('');
             document.getElementById('modules').innerHTML = modulesHtml;
         }
 
@@ -1508,7 +1559,7 @@ async def root():
         // ==========================================
         async function fetchContainers() {
             try {
-                const response = await fetch('/api/containers');
+                const response = await fetchWithAuth('/api/containers');
                 const data = await response.json();
                 updateContainersUI(data);
             } catch (error) {
@@ -1585,7 +1636,7 @@ async def root():
 
         async function showLogs(name) {
             try {
-                const response = await fetch(`/api/containers/${name}/logs?tail=50`);
+                const response = await fetchWithAuth(`/api/containers/${name}/logs?tail=50`);
                 const data = await response.json();
 
                 if (response.ok) {
@@ -1610,7 +1661,7 @@ async def root():
             if (!confirm(`Confirmer ${action} pour ${name} ?`)) return;
 
             try {
-                const response = await fetch(`/api/containers/${name}/${action}`, {
+                const response = await fetchWithAuth(`/api/containers/${name}/${action}`, {
                     method: 'POST'
                 });
                 const result = await response.json();

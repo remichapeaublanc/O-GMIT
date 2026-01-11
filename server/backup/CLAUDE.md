@@ -1,9 +1,9 @@
 # B1 BACKUP - Contexte Claude Code
 
-**Version brique:** v1.9.2
-**Version globale:** v13.0.0
-**Statut:** PRODUCTION (Deep Analysis 2025-12-28 - Score 8.9/10)
-**Date:** 2026-01-07
+**Version brique:** v1.9.3
+**Version globale:** v13.1.0
+**Statut:** PRODUCTION (Audit 2026-01-11 - Score 9.0/10)
+**Date:** 2026-01-11
 
 ---
 
@@ -529,11 +529,60 @@ Voir: `docs/audits/2025-12-20_Audit-Complet-B1-v1.9.0.md`
 
 ---
 
+## SÉCURITÉ SSE - SEC D-01 (v1.9.3)
+
+### Problème résolu
+
+Les connexions SSE (Server-Sent Events) nécessitent un token d'authentification, mais EventSource ne supporte pas les headers custom. Le token était donc passé en query string, ce qui l'exposait dans les logs serveur.
+
+### Solution : Tokens SSE éphémères
+
+Le système génère des tokens temporaires (5 minutes) dédiés aux connexions SSE :
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                      FLUX SSE SÉCURISÉ (SEC D-01)                       │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  1. PWA → POST /api/sse/token                                           │
+│          Header: X-API-Token: <token_principal>                         │
+│                                                                         │
+│  2. API → { "sse_token": "sse_xxx", "expires_in": 300 }                │
+│                                                                         │
+│  3. PWA → GET /api/stream?sse_token=sse_xxx                             │
+│          (token principal JAMAIS dans l'URL)                            │
+│                                                                         │
+│  4. Si sse_token expire → reconnexion avec nouveau token                │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### Fichiers impactés
+
+| Fichier | Modification |
+|---------|--------------|
+| `api/src/routes/sse.py` | Endpoint `POST /api/sse/token` (déjà existant) |
+| `pwa/js/http.js` | Fonction `fetchSSEToken()` + modification `startSSE()` |
+
+### Test de validation
+
+```bash
+# Génération token SSE
+curl -s -X POST -H "X-API-Token: <token>" http://192.168.0.1:9001/api/sse/token
+# → {"sse_token": "sse_xxx", "expires_in": 300}
+
+# Connexion SSE avec token éphémère
+curl "http://192.168.0.1:9001/api/stream?sse_token=sse_xxx"
+```
+
+---
+
 ## HISTORIQUE BRIQUE
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2025-12-28 | **v1.9.2** | **DEEP ANALYSIS** - Fix memory leak PWA (stopPwaHeartbeat dans completeUpload). Score 8.9/10 |
+| 2026-01-11 | **v1.9.3** | **SEC D-01** - PWA utilise tokens SSE éphémères (plus de token principal en URL) |
+| 2025-12-28 | v1.9.2 | DEEP ANALYSIS - Fix memory leak PWA (stopPwaHeartbeat dans completeUpload). Score 8.9/10 |
 | 2025-12-21 | v1.9.1 | **AUDIT REVISE** - Score 8.7/10 apres verification. 7/10 problemes = faux positifs ou corriges. Securite confirmee (STATE_LOCK, path traversal 5 etapes) |
 | 2025-12-20 | v1.9.0 | **AUDIT COMPLET v13.2.1** - Score initial 7.8/10. PWA: fix manifest.json start_url, auto-hide status messages. Dashboard: affichage "Agent web" |
 | 2025-12-20 | v1.8.0 | **AUDIT HARDCODED** - Suppression valeurs hardcodées: CSP migré nginx.conf, IP fallback universel, chemins NAS obligatoires via .env |

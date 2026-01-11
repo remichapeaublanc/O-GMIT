@@ -335,8 +335,8 @@ B4 Edit
 ```
 VERSION GLOBALE : v13.1.0 (tag release GitHub)
   │
-  ├── B0 Hub    : v0.3.0 (prototype)
-  ├── B1 Backup : v1.9.2 (production)
+  ├── B0 Hub    : v0.4.0 (prototype) ← Auth endpoints obligatoire
+  ├── B1 Backup : v1.9.3 (production) ← SEC D-01 tokens SSE éphémères
   ├── B2 Prep   : v4.1.0 (production) ← GPU encoding optimisé + priorités
   ├── B3 Notes  : v1.0.0 (production)
   ├── B4 Edit   : v0.4.0 (prototype)
@@ -542,7 +542,7 @@ rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2026-01-11 | **v13.1.0** | **B2 Prep v4.1** - GPU encoding VAAPI optimisé (hevc 1080p ~3.8x), architecture 2-workers, système de priorités complet |
+| 2026-01-11 | **v13.1.0** | **Sécurité + B2 Prep** - Audit 21 points (19 faux positifs). B0 Hub: auth endpoints. B1 PWA: SEC D-01 tokens SSE éphémères. B2: GPU encoding VAAPI, 2-workers, priorités |
 | 2026-01-07 | **v13.0.0** | **Migration Unraid** - Orico CF56 Pro, multi-interface réseau, Dockge |
 | 2025-12-09 | v12.5.0 | Architecture multi-CLAUDE.md, isolation briques, versioning dual |
 | 2025-12-08 | v12.2.0 | Nomenclature complète, convention ports |
