@@ -48,30 +48,77 @@ app = FastAPI(
 )
 
 # =============================================================================
-# CORS
+# CORS - Centralisé depuis network.yaml (v13.0)
 # =============================================================================
-# SEC: IP NAS externalisée via variable d'environnement
-NAS_IP = os.environ.get("NAS_IP", "192.168.1.200")
+import yaml
 
-CORS_ORIGINS = [
-    "http://localhost:8030",
-    "http://localhost:8503",
-    "http://127.0.0.1:8030",
-    "http://127.0.0.1:8503",
-    f"http://{NAS_IP}:8030",
-    f"http://{NAS_IP}:8503",
-    "http://ogmit-notes-pwa",
-    "http://ogmit-notes-pwa:80",
-    "http://ogmit-notes-dash",
-    "http://ogmit-notes-dash:80",
-]
+def _load_network_yaml() -> dict:
+    """Charge network.yaml depuis /app/config/."""
+    paths = [
+        "/app/config/network.yaml",
+        os.environ.get("CONFIG_DIR", "/app/config") + "/network.yaml",
+    ]
+    for path in paths:
+        if path and os.path.exists(path):
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    return yaml.safe_load(f) or {}
+            except Exception as e:
+                logger.warning(f"Erreur lecture {path}: {e}")
+    return {}
 
-if os.environ.get("CORS_ALLOW_ALL", "").lower() == "true":
-    CORS_ORIGINS = ["*"]
+def get_cors_origins() -> list:
+    """
+    Construit la liste des origines CORS depuis network.yaml.
+    Inclut toutes les interfaces Unraid + localhost + Docker.
+    v13.0: Support multi-interface Unraid
+    """
+    if os.environ.get("CORS_ALLOW_ALL", "").lower() == "true":
+        return ["*"]
+
+    network = _load_network_yaml()
+    origins = []
+
+    # Ports B3 Notes
+    ports = network.get("ports", {}).get("notes", {})
+    pwa_port = ports.get("pwa", 8030)
+    dash_port = ports.get("dash", 8503)
+
+    # Développement local
+    origins.extend([
+        f"http://localhost:{pwa_port}",
+        f"http://localhost:{dash_port}",
+        f"http://127.0.0.1:{pwa_port}",
+        f"http://127.0.0.1:{dash_port}",
+    ])
+
+    # Toutes les interfaces Unraid (v13.0) - fallback WiFi 192.168.0.1
+    all_interfaces = network.get("network", {}).get("all_interfaces", ["192.168.0.1"])
+    for ip in all_interfaces:
+        origins.append(f"http://{ip}:{pwa_port}")
+        origins.append(f"http://{ip}:{dash_port}")
+
+    # Docker interne
+    origins.extend([
+        "http://ogmit-notes-pwa",
+        "http://ogmit-notes-pwa:80",
+        "http://ogmit-notes-dash",
+        "http://ogmit-notes-dash:80",
+    ])
+
+    # URLs publiques si configurées
+    public_urls = network.get("public_urls", {}).get("notes", {})
+    if public_urls.get("pwa"):
+        origins.append(public_urls["pwa"])
+    if public_urls.get("dash"):
+        origins.append(public_urls["dash"])
+
+    logger.info(f"CORS chargés: {len(origins)} origines")
+    return origins
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=CORS_ORIGINS,
+    allow_origins=get_cors_origins(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allow_headers=["Content-Type", "X-API-Token", "Authorization"],
@@ -1216,6 +1263,43 @@ async def get_stats(token_info: Dict = Depends(verify_token)):
         "by_operator": by_operator,
         "by_day": by_day,
     }
+
+
+# =============================================================================
+# System Stats (v1.1.0 - Stats Unraid partagées)
+# =============================================================================
+
+SYSTEM_STATS_FILE = Path(DATA_DIR) / "system_stats.json"
+
+
+@app.get("/api/system/stats")
+async def get_system_stats(token_info: Dict = Depends(verify_token)):
+    """
+    Récupère les statistiques système Unraid depuis le fichier JSON partagé.
+    Ce fichier est mis à jour toutes les 5 secondes par system_stats_daemon.sh.
+    """
+    try:
+        if SYSTEM_STATS_FILE.exists():
+            with open(SYSTEM_STATS_FILE, "r") as f:
+                data = json.load(f)
+            return {
+                "status": "ok",
+                "cpu_percent": data.get("cpu_percent", 0),
+                "gpu_percent": data.get("gpu_percent", 0),
+                "temp_cpu": data.get("temp_cpu"),
+                "temp_mb": data.get("temp_mb"),
+                "temp_nvme": data.get("temp_nvme"),
+                "net_rx_speed": data.get("net_rx_speed", 0),
+                "net_tx_speed": data.get("net_tx_speed", 0),
+                "disk_used_bytes": data.get("disk_used_bytes", 0),
+                "disk_total_bytes": data.get("disk_total_bytes", 0),
+                "timestamp": data.get("timestamp"),
+            }
+        else:
+            return {"status": "error", "error": "Stats file not found"}
+    except Exception as e:
+        logger.error(f"Erreur lecture stats système: {e}")
+        return {"status": "error", "error": str(e)}
 
 
 # =============================================================================

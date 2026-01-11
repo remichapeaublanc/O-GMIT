@@ -72,6 +72,10 @@ class PrepTasksDB:
             "files_unknown": "INTEGER DEFAULT 0",
             "photos_organized": "INTEGER DEFAULT 0",
             "sounds_organized": "INTEGER DEFAULT 0",
+            # v4.1: Système de priorités
+            "priority_offset": "INTEGER DEFAULT 0",
+            "calculated_priority": "INTEGER DEFAULT 2",
+            "is_guest": "INTEGER DEFAULT 0",
         }
 
         with self._get_conn() as conn:
@@ -90,6 +94,176 @@ class PrepTasksDB:
                         logger.warning(f"[Migration] Erreur ajout colonne '{col_name}': {e}")
 
     # =========================================================================
+    # SYSTÈME DE PRIORITÉS (v4.1)
+    # =========================================================================
+
+    @staticmethod
+    def is_guest_operator(operator_name: Optional[str]) -> bool:
+        """
+        Détecte si un opérateur est un invité (nom-XX avec chiffres).
+
+        Args:
+            operator_name: Nom de l'opérateur (ex: "REMI" ou "HERVE-07")
+
+        Returns:
+            True si invité (pattern nom-XX), False sinon
+        """
+        import re
+        if not operator_name:
+            return False
+        # Pattern: nom suivi de tiret et chiffres à la fin
+        return bool(re.match(r"^.+-\d+$", operator_name.strip()))
+
+    def calculate_priority(
+        self,
+        operator_name: Optional[str],
+        camera_name: Optional[str],
+        priority_config: Dict[str, Any],
+        priority_offset: int = 0
+    ) -> int:
+        """
+        Calcule la priorité d'une tâche selon la configuration.
+
+        Règles:
+        - Base: 2
+        - Invité (nom-XX): -1
+        - Si disable_guest_proxies ET invité: -1 supplémentaire (= pause)
+        - Opérateur prioritaire: +1
+        - Caméra prioritaire: +1
+        - Offset manuel: +/-
+
+        Args:
+            operator_name: Nom de l'opérateur
+            camera_name: Nom de la caméra
+            priority_config: Configuration des priorités
+            priority_offset: Ajustement manuel
+
+        Returns:
+            Priorité finale (0-5)
+        """
+        BASE_PRIORITY = 2
+        priority = BASE_PRIORITY
+
+        is_guest = self.is_guest_operator(operator_name)
+
+        # Niveau 1: Pénalité invité (-1)
+        if is_guest:
+            priority -= 1
+
+        # Niveau 1b: Désactiver proxies invités (-1 supplémentaire)
+        if priority_config.get("disable_guest_proxies", False) and is_guest:
+            priority -= 1
+
+        # Niveau 2: Opérateurs prioritaires (+1)
+        priority_operators = priority_config.get("priority_operators", [])
+        if operator_name and operator_name.upper() in [op.upper() for op in priority_operators]:
+            priority += 1
+
+        # Niveau 3: Caméras prioritaires (+1)
+        priority_cameras = priority_config.get("priority_cameras", [])
+        if camera_name and camera_name.upper() in [cam.upper() for cam in priority_cameras]:
+            priority += 1
+
+        # Offset manuel
+        priority += priority_offset
+
+        # Clamp 0-5
+        return max(0, min(5, priority))
+
+    def recalculate_all_priorities(self, priority_config: Dict[str, Any]) -> int:
+        """
+        Recalcule les priorités de toutes les tâches en attente.
+
+        Appelé quand la configuration change.
+
+        Args:
+            priority_config: Nouvelle configuration des priorités
+
+        Returns:
+            Nombre de tâches mises à jour
+        """
+        with self._get_conn() as conn:
+            # Récupérer toutes les tâches non terminées
+            rows = conn.execute("""
+                SELECT id, operator_name, camera_name, priority_offset, is_guest
+                FROM tasks
+                WHERE status NOT IN ('DONE', 'DONE_WITH_ERRORS', 'ERROR')
+            """).fetchall()
+
+            count = 0
+            for row in rows:
+                task_id = row["id"]
+                operator_name = row["operator_name"]
+                camera_name = row["camera_name"]
+                priority_offset = row["priority_offset"] or 0
+
+                # Recalculer is_guest au cas où
+                is_guest = self.is_guest_operator(operator_name)
+
+                new_priority = self.calculate_priority(
+                    operator_name, camera_name, priority_config, priority_offset
+                )
+
+                conn.execute("""
+                    UPDATE tasks
+                    SET calculated_priority = ?,
+                        is_guest = ?
+                    WHERE id = ?
+                """, (new_priority, 1 if is_guest else 0, task_id))
+                count += 1
+
+            conn.commit()
+            logger.info(f"[Priority] Recalculated {count} tasks")
+            return count
+
+    def update_task_priority_offset(self, task_id: int, offset_delta: int, priority_config: Dict[str, Any]) -> Optional[int]:
+        """
+        Modifie l'offset de priorité d'une tâche (+1 ou -1).
+
+        Args:
+            task_id: ID de la tâche
+            offset_delta: Modification (+1 ou -1)
+            priority_config: Configuration actuelle des priorités
+
+        Returns:
+            Nouvelle priorité calculée, ou None si tâche non trouvée
+        """
+        with self._get_conn() as conn:
+            row = conn.execute("""
+                SELECT operator_name, camera_name, priority_offset, calculated_priority
+                FROM tasks WHERE id = ?
+            """, (task_id,)).fetchone()
+
+            if not row:
+                return None
+
+            old_offset = row["priority_offset"] or 0
+            new_offset = old_offset + offset_delta
+
+            # Calculer nouvelle priorité
+            new_priority = self.calculate_priority(
+                row["operator_name"],
+                row["camera_name"],
+                priority_config,
+                new_offset
+            )
+
+            # Vérifier limites (ne pas changer offset si priorité déjà à la limite)
+            if new_priority < 0 or new_priority > 5:
+                return row["calculated_priority"]
+
+            conn.execute("""
+                UPDATE tasks
+                SET priority_offset = ?,
+                    calculated_priority = ?
+                WHERE id = ?
+            """, (new_offset, new_priority, task_id))
+            conn.commit()
+
+            logger.info(f"[Priority] Task {task_id}: offset {old_offset} -> {new_offset}, priority -> {new_priority}")
+            return new_priority
+
+    # =========================================================================
     # CRUD TÂCHES
     # =========================================================================
 
@@ -105,36 +279,51 @@ class PrepTasksDB:
         card_label: Optional[str] = None,
         b1_expected_files: int = 0,
         b1_expected_size: int = 0,
+        priority_config: Optional[Dict[str, Any]] = None,
     ) -> int:
         """
         Crée une nouvelle tâche.
 
+        v4.1: Calcule automatiquement la priorité initiale.
+
         Returns:
             ID de la tâche créée
         """
+        # Détecter si invité
+        is_guest = self.is_guest_operator(operator_name)
+
+        # Calculer priorité initiale
+        if priority_config is None:
+            priority_config = {}
+        initial_priority = self.calculate_priority(
+            operator_name, camera_name, priority_config, 0
+        )
+
         with self._get_conn() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO tasks (
                     b1_job_id, b1_signature, project_name, shoot_date,
                     source_path, operator_name, camera_name, card_label,
-                    b1_expected_files, b1_expected_size, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY')
+                    b1_expected_files, b1_expected_size, status,
+                    is_guest, calculated_priority, priority_offset
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY', ?, ?, 0)
                 """,
                 (
                     b1_job_id, b1_signature, project_name, shoot_date,
                     source_path, operator_name, camera_name, card_label,
-                    b1_expected_files, b1_expected_size
+                    b1_expected_files, b1_expected_size,
+                    1 if is_guest else 0, initial_priority
                 )
             )
             task_id = cursor.lastrowid
             conn.commit()
 
             # Log dans l'historique
-            self._add_history(conn, task_id, None, "READY", "api", "Tâche importée depuis B1")
+            self._add_history(conn, task_id, None, "READY", "api", f"Tâche importée depuis B1 (priorité: {initial_priority})")
             conn.commit()
 
-            logger.info(f"Task created: {task_id} ({b1_job_id})")
+            logger.info(f"Task created: {task_id} ({b1_job_id}) priority={initial_priority} guest={is_guest}")
             return task_id
 
     def get_task(self, task_id: int) -> Optional[Task]:
@@ -162,23 +351,36 @@ class PrepTasksDB:
             ).fetchall()
             return [task_from_row(dict(row)) for row in rows]
 
-    def get_tasks_by_status(self, status: TaskStatus, limit: Optional[int] = None) -> List[Task]:
+    def get_tasks_by_status(
+        self,
+        status: TaskStatus,
+        limit: Optional[int] = None,
+        order_by_priority: bool = False
+    ) -> List[Task]:
         """
         Récupère les tâches avec un statut donné.
 
         Args:
             status: Statut à filtrer
             limit: Nombre maximum de résultats (optionnel)
+            order_by_priority: Si True, trie par priorité DESC puis FIFO (v4.1)
+                               Utilisé par worker-meta pour respecter les priorités
         """
         with self._get_conn() as conn:
+            # v4.1: Tri par priorité pour worker-meta (cohérent avec claim_next_task)
+            if order_by_priority:
+                order_clause = "ORDER BY COALESCE(calculated_priority, 2) DESC, created_at ASC"
+            else:
+                order_clause = "ORDER BY created_at ASC"
+
             if limit:
                 rows = conn.execute(
-                    "SELECT * FROM tasks WHERE status = ? ORDER BY created_at ASC LIMIT ?",
+                    f"SELECT * FROM tasks WHERE status = ? {order_clause} LIMIT ?",
                     (status.value, limit)
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM tasks WHERE status = ? ORDER BY created_at ASC",
+                    f"SELECT * FROM tasks WHERE status = ? {order_clause}",
                     (status.value,)
                 ).fetchall()
             return [task_from_row(dict(row)) for row in rows]
@@ -602,6 +804,71 @@ class PrepTasksDB:
             )
             conn.commit()
 
+    def recalculate_proxy_counts(self, task_id: int) -> Dict[str, int]:
+        """
+        v4.1: Recalcule les compteurs de proxies depuis file_queue.
+
+        Utilisé après cleanup des doublons FAILED pour remettre les compteurs à jour.
+        Compte uniquement le status le plus récent par file_id.
+
+        Returns:
+            Dict avec completed, failed, skipped
+        """
+        # Utiliser la connexion prep_queues pour accéder à file_queue
+        import sqlite3
+        # self.db_path est un Path, convertir en string pour le replace
+        queues_db_path = str(self.db_path).replace("prep_tasks.db", "prep_queues.db")
+
+        with sqlite3.connect(queues_db_path) as queues_conn:
+            queues_conn.row_factory = sqlite3.Row
+
+            # Compter les fichiers uniques par status (prendre le plus récent par file_id)
+            row = queues_conn.execute("""
+                WITH latest_status AS (
+                    SELECT file_id, status
+                    FROM file_queue
+                    WHERE task_id = ?
+                    AND id IN (
+                        SELECT MAX(id) FROM file_queue
+                        WHERE task_id = ?
+                        GROUP BY file_id
+                    )
+                )
+                SELECT
+                    COUNT(CASE WHEN status = 'DONE' THEN 1 END) as completed,
+                    COUNT(CASE WHEN status = 'FAILED' THEN 1 END) as failed,
+                    COUNT(CASE WHEN status = 'SKIPPED' THEN 1 END) as skipped
+                FROM latest_status
+            """, (task_id, task_id)).fetchone()
+
+            counts = {
+                "completed": row["completed"] or 0,
+                "failed": row["failed"] or 0,
+                "skipped": row["skipped"] or 0
+            }
+
+        # Mettre à jour les compteurs dans tasks
+        with self._get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE tasks SET
+                    proxies_completed = ?,
+                    proxies_failed = ?,
+                    proxies_skipped = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (counts["completed"], counts["failed"], counts["skipped"],
+                 datetime.utcnow().isoformat(), task_id)
+            )
+            conn.commit()
+            logger.info(
+                f"[Task {task_id}] Proxy counts recalculated: "
+                f"completed={counts['completed']}, failed={counts['failed']}, skipped={counts['skipped']}"
+            )
+
+        return counts
+
     def update_source_path(self, task_id: int, new_path: str):
         """
         Met à jour le chemin source d'une tâche.
@@ -672,6 +939,8 @@ class PrepTasksDB:
         Réclame atomiquement la prochaine tâche disponible pour un worker.
 
         v4.0: Filtre par type de pipeline selon la spécialisation du worker.
+        v4.1: Tri par priorité (plus haute d'abord), puis FIFO.
+              Exclut les tâches avec calculated_priority = 0 (en pause).
 
         Args:
             worker_id: ID du worker
@@ -689,6 +958,7 @@ class PrepTasksDB:
 
             try:
                 # v4.0: Filtre par pipeline selon la spécialisation du worker
+                # v4.1: Tri par priorité DESC puis FIFO, exclut priorité 0
                 if preferred_pipeline in ("GPU", "HYBRID"):
                     # Worker spécialisé: uniquement tâches du bon type
                     row = conn.execute(
@@ -697,7 +967,8 @@ class PrepTasksDB:
                         WHERE status = 'QUEUED'
                           AND assigned_worker_id IS NULL
                           AND dominant_pipeline_type = ?
-                        ORDER BY created_at ASC
+                          AND COALESCE(calculated_priority, 2) > 0
+                        ORDER BY COALESCE(calculated_priority, 2) DESC, created_at ASC
                         LIMIT 1
                         """,
                         (preferred_pipeline,)
@@ -707,8 +978,10 @@ class PrepTasksDB:
                     row = conn.execute(
                         """
                         SELECT id FROM tasks
-                        WHERE status = 'QUEUED' AND assigned_worker_id IS NULL
-                        ORDER BY created_at ASC
+                        WHERE status = 'QUEUED'
+                          AND assigned_worker_id IS NULL
+                          AND COALESCE(calculated_priority, 2) > 0
+                        ORDER BY COALESCE(calculated_priority, 2) DESC, created_at ASC
                         LIMIT 1
                         """
                     ).fetchone()

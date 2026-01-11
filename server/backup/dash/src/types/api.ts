@@ -157,6 +157,20 @@ export interface SystemStats {
     today_size: number;
     today_size_human: string;
   };
+  // v1.1.0: Stats Unraid (CPU, GPU, températures, réseau)
+  unraid?: {
+    cpu_percent: number;
+    gpu_percent: number;
+    temp_cpu: number | null;
+    temp_mb: number | null;
+    temp_nvme: number | null;
+    net_rx_speed: number;
+    net_tx_speed: number;
+    disk_used_bytes: number;
+    disk_total_bytes: number;
+    timestamp?: string;
+    error?: string;
+  };
 }
 
 export interface ConfigLists {

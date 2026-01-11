@@ -275,8 +275,8 @@ class PipelineOrchestratorV3:
         # Nombre de slots disponibles
         available_slots = max_concurrent - scanning_count
 
-        # Récupérer les tâches READY
-        tasks = self.db.tasks.get_tasks_by_status(TaskStatus.READY, limit=available_slots)
+        # Récupérer les tâches READY triées par priorité (v4.1)
+        tasks = self.db.tasks.get_tasks_by_status(TaskStatus.READY, limit=available_slots, order_by_priority=True)
 
         for task in tasks:
             self.db.tasks.update_status(task.id, TaskStatus.SCANNING)

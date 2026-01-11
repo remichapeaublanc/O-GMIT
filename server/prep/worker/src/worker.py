@@ -95,6 +95,47 @@ import yaml
 # Import local pour déduplication (v3.3.0)
 from deep_hash import compute_deep_hash
 
+
+# =============================================================================
+# Utilitaires fichiers - Permissions ouvertes pour accès SMB
+# =============================================================================
+
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """
+    Crée un dossier avec permissions ouvertes (0o777).
+    Permet la suppression via SMB par l'utilisateur 'remi'.
+
+    Contrairement à os.makedirs(), cette fonction:
+    - Ignore le umask du processus
+    - Applique les permissions sur TOUS les dossiers créés dans la chaîne
+
+    Args:
+        path: Chemin du dossier à créer
+        mode: Permissions (défaut 0o777 = rwxrwxrwx)
+    """
+    if os.path.exists(path):
+        return
+
+    # Trouver le premier parent existant
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:  # Racine atteinte
+            break
+        current = parent
+
+    # Créer les dossiers du plus haut au plus bas
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            # Race condition - un autre processus l'a créé
+            pass
+
+
 # =============================================================================
 # Variables globales pour contrôle FFmpeg
 # =============================================================================
@@ -435,8 +476,8 @@ WORKER_ID = _safe_int("WORKER_ID", 1)
 # =============================================================================
 
 # Pinning par défaut selon la préférence du worker
-DEFAULT_PINNING_GPU = os.environ.get("PINNING_GPU", "12-15")
-DEFAULT_PINNING_HYBRID = os.environ.get("PINNING_HYBRID", "0-11")
+DEFAULT_PINNING_GPU = os.environ.get("PINNING_GPU", "14-15")
+DEFAULT_PINNING_HYBRID = os.environ.get("PINNING_HYBRID", "0-13")
 
 # Device VAAPI (GPU Intel)
 VAAPI_DEVICE = os.environ.get("VAAPI_DEVICE", "/dev/dri/renderD128")
@@ -481,11 +522,11 @@ STRATEGY_GPU_FULL = EncodingStrategyConfig(
 STRATEGY_HYBRID = EncodingStrategyConfig(
     name="HYBRID",
     pinning=DEFAULT_PINNING_HYBRID,
-    resolution="1280x720",
+    resolution="1920x1080",
     codec="hevc_vaapi",
     profile="main10",
     quality=20,
-    quality_level="REDUCED",
+    quality_level="OPTIMAL",
     use_hwaccel_decode=False,  # Décodage CPU
     use_hwaccel_encode=True,   # Encodage GPU via hwupload
     timeout_factor=TIMEOUT_FACTOR_HYBRID,
@@ -1089,6 +1130,45 @@ class PrepAPIClient:
             logger.error(f"Erreur get_rushes_for_task: {e}")
         return []
 
+    def claim_file(self, task_id: int) -> Optional[Dict[str, Any]]:
+        """
+        Réclame le prochain fichier d'une tâche (tri SJF).
+
+        v3.4.0: Utilise l'endpoint claim-file qui trie par durée croissante
+        (Shortest Job First) pour maximiser le débit.
+
+        Args:
+            task_id: ID de la tâche
+
+        Returns:
+            Dict avec queue_id et file info, ou None si plus de fichiers
+        """
+        try:
+            resp = self.session.post(
+                f"{self.base_url}/api/workers/{WORKER_ID}/claim-file",
+                params={"task_id": task_id},
+                timeout=10
+            )
+
+            if resp.status_code != 200:
+                return None
+
+            data = resp.json()
+
+            if data.get("status") == "no_file":
+                return None
+
+            if data.get("status") == "claimed":
+                return {
+                    "queue_id": data.get("queue_id"),
+                    "file": data.get("file")
+                }
+
+        except Exception as e:
+            logger.error(f"Erreur claim_file: {e}")
+
+        return None
+
     # =========================================================================
     # DÉDUPLICATION (v3.3.0)
     # =========================================================================
@@ -1431,7 +1511,8 @@ def build_ffmpeg_command_v4(
             "-c:v", "hevc_vaapi",
             "-profile:v", strategy.profile,
             "-global_quality", str(strategy.quality),
-            "-g", "30",  # GOP 1 keyframe/seconde
+            "-g", "60",  # GOP 2 keyframes/seconde (optimisé 2026-01-11)
+            "-low_power", "1",  # Mode économie d'énergie (aucun impact vitesse)
         ])
 
     # =========================================================================
@@ -1445,7 +1526,7 @@ def build_ffmpeg_command_v4(
             "-c:v", "hevc_vaapi",
             "-profile:v", strategy.profile,
             "-global_quality", str(strategy.quality),
-            "-g", "30",
+            "-g", "60",  # GOP optimisé (2026-01-11)
         ])
 
     # =========================================================================
@@ -1512,9 +1593,9 @@ def generate_proxy_v4(
     if not os.path.exists(source_path):
         return False, f"Source non trouvée: {source_path}", None, "NONE", "NONE", 0
 
-    # Créer le dossier de destination
+    # Créer le dossier de destination (permissions ouvertes pour SMB)
     output_dir = os.path.dirname(output_path)
-    os.makedirs(output_dir, exist_ok=True)
+    makedirs_open(output_dir)
 
     # Déterminer l'ordre de fallback selon pipeline_type
     if pipeline_type == "HYBRID":
@@ -1562,10 +1643,13 @@ def generate_proxy_v4(
 
         try:
             # Lancer FFmpeg avec taskset (déjà inclus dans cmd)
+            # v4.1: start_new_session=True pour créer un process group dédié
+            # Permet de pause/kill tous les processus enfants (GPU encoder, etc.)
             process = subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
+                start_new_session=True,
             )
 
             # Thread de lecture de la progression
@@ -1612,24 +1696,27 @@ def generate_proxy_v4(
                     last_heartbeat_time = now
 
                     # Gestion PAUSE/RESUME/KILL
+                    # v4.1: Utiliser os.killpg() pour affecter tout le process group
+                    # (FFmpeg + encodeurs GPU enfants)
                     command = heartbeat_response.get("task_command")
                     if command:
+                        pgid = os.getpgid(process.pid)
                         if command == "PAUSE" and not is_paused:
-                            logger.info(f"PAUSE reçu - SIGSTOP envoyé à FFmpeg (pid={process.pid})")
-                            process.send_signal(signal.SIGSTOP)
+                            logger.info(f"PAUSE reçu - SIGSTOP envoyé au process group (pgid={pgid})")
+                            os.killpg(pgid, signal.SIGSTOP)
                             is_paused = True
                         elif command == "RESUME" and is_paused:
-                            logger.info(f"RESUME reçu - SIGCONT envoyé à FFmpeg (pid={process.pid})")
-                            process.send_signal(signal.SIGCONT)
+                            logger.info(f"RESUME reçu - SIGCONT envoyé au process group (pgid={pgid})")
+                            os.killpg(pgid, signal.SIGCONT)
                             is_paused = False
                         elif command == "KILL":
                             logger.warning("KILL reçu - arrêt de FFmpeg")
                             stop_reader.set()
-                            process.terminate()
+                            os.killpg(pgid, signal.SIGTERM)
                             try:
                                 process.wait(timeout=5)
                             except subprocess.TimeoutExpired:
-                                process.kill()
+                                os.killpg(pgid, signal.SIGKILL)
                             if os.path.exists(output_path):
                                 os.remove(output_path)
                             _current_ffmpeg_process = None
@@ -1826,9 +1913,9 @@ def generate_proxy(
     if not os.path.exists(source_path):
         return False, f"Source non trouvée: {source_path}", None
 
-    # Créer le dossier de destination
+    # Créer le dossier de destination (permissions ouvertes pour SMB)
     output_dir = os.path.dirname(output_path)
-    os.makedirs(output_dir, exist_ok=True)
+    makedirs_open(output_dir)
 
     start_time = time.time()
 
@@ -1855,10 +1942,13 @@ def generate_proxy(
 
     try:
         # Utiliser Popen avec capture de stderr pour la progression
+        # v4.1: start_new_session=True pour créer un process group dédié
+        # Permet de pause/kill tous les processus enfants (GPU encoder, etc.)
         process = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,  # Capturer stderr pour -progress
+            start_new_session=True,
         )
 
         # Démarrer le thread de lecture de la progression
@@ -1925,27 +2015,30 @@ def generate_proxy(
                     )
 
             # Vérifier si une commande est en attente (via la réponse du heartbeat)
+            # v4.1: Utiliser os.killpg() pour affecter tout le process group
+            # (FFmpeg + encodeurs GPU enfants)
             if heartbeat_response:
                 command = heartbeat_response.get("task_command")
                 if command:
+                    pgid = os.getpgid(process.pid)
                     if command == "PAUSE" and not is_paused:
-                        logger.info(f"PAUSE reçu - SIGSTOP envoyé à FFmpeg (pid={process.pid})")
-                        process.send_signal(signal.SIGSTOP)
+                        logger.info(f"PAUSE reçu - SIGSTOP envoyé au process group (pgid={pgid})")
+                        os.killpg(pgid, signal.SIGSTOP)
                         is_paused = True
 
                     elif command == "RESUME" and is_paused:
-                        logger.info(f"RESUME reçu - SIGCONT envoyé à FFmpeg (pid={process.pid})")
-                        process.send_signal(signal.SIGCONT)
+                        logger.info(f"RESUME reçu - SIGCONT envoyé au process group (pgid={pgid})")
+                        os.killpg(pgid, signal.SIGCONT)
                         is_paused = False
 
                     elif command == "KILL":
                         logger.warning("KILL reçu - arrêt de FFmpeg et de la tâche")
                         stop_reader.set()  # Arrêter le thread de lecture
-                        process.terminate()
+                        os.killpg(pgid, signal.SIGTERM)
                         try:
                             process.wait(timeout=5)
                         except subprocess.TimeoutExpired:
-                            process.kill()
+                            os.killpg(pgid, signal.SIGKILL)
                         # Nettoyer le fichier partiel
                         if os.path.exists(output_path):
                             os.remove(output_path)
@@ -2065,9 +2158,9 @@ def copy_proxy(
     if not os.path.exists(source_path):
         return False, f"Proxy source non trouvé: {source_path}", None
 
-    # Créer le dossier de destination
+    # Créer le dossier de destination (permissions ouvertes pour SMB)
     target_dir = os.path.dirname(target_proxy_path)
-    os.makedirs(target_dir, exist_ok=True)
+    makedirs_open(target_dir)
 
     start_time = time.time()
 
@@ -2324,6 +2417,9 @@ def process_task_files(
     """
     Traite tous les fichiers d'une tâche.
 
+    v3.4.0: Utilise claim_file() en boucle pour respecter le tri SJF
+    (Shortest Job First) - les fichiers les plus courts sont traités en premier.
+
     Args:
         api: Client API
         task: La tâche à traiter
@@ -2339,18 +2435,43 @@ def process_task_files(
     error_count = 0
     was_killed = False
 
-    # Récupérer les rushes de cette tâche
-    rushes = api.get_rushes_for_task(task_id)
+    # v3.4.0: Utiliser le count de la tâche pour la progression
+    total_files = task.get("files_video_master", 0)
 
-    if not rushes:
-        logger.info(f"[W{worker_id}] Tâche {task_id}: aucun rush à traiter")
+    if total_files == 0:
+        logger.info(f"[W{worker_id}] Tâche {task_id}: aucun fichier à traiter")
         return 0, 0, False
 
-    total_rushes = len(rushes)
-    logger.info(f"[W{worker_id}] Tâche {task_id}: {total_rushes} fichier(s) à traiter")
+    logger.info(f"[W{worker_id}] Tâche {task_id}: {total_files} fichier(s) à traiter")
 
-    # Traiter chaque fichier
-    for idx, rush in enumerate(rushes, 1):
+    # v3.4.0: Boucle claim_file() pour tri SJF (fichiers courts en premier)
+    idx = 0
+    while True:
+        # Réclamer le prochain fichier (trié par durée croissante côté API)
+        claim_result = api.claim_file(task_id)
+
+        if not claim_result:
+            # Plus de fichiers à traiter
+            break
+
+        idx += 1
+        file_data = claim_result.get("file", {})
+
+        # Mapper le format API vers le format attendu par process_rush
+        rush = {
+            "id": str(file_data.get("id")),
+            "task_id": str(task_id),
+            "source_path": file_data.get("absolute_path"),
+            "filename": file_data.get("filename"),
+            "file_size": file_data.get("file_size", 0),
+            "duration_ms": file_data.get("duration_ms"),
+            "width": file_data.get("width"),
+            "height": file_data.get("height"),
+            "deep_hash": None,
+            "is_duplicate": False,
+            "codec_name": file_data.get("codec_name"),
+        }
+
         filename = rush.get("filename", "unknown")
 
         # Heartbeat + vérification pause/disabled
@@ -2382,7 +2503,7 @@ def process_task_files(
             was_killed = True
             break
 
-        logger.info(f"[W{worker_id}] [{idx}/{total_rushes}] {filename}")
+        logger.info(f"[W{worker_id}] [{idx}/{total_files}] {filename}")
 
         # Traiter le rush
         success, task_killed = process_rush(api, rush, config)
@@ -2436,6 +2557,17 @@ def worker_loop():
             sys.exit(1)
 
     logger.info(f"[W{WORKER_ID}] API connectée")
+
+    # v4.0.2: Récupérer le pinning CPU depuis la DB via l'API
+    initial_state = api.worker_heartbeat_v2(worker_id=WORKER_ID) or {}
+    db_pinning = initial_state.get("default_pinning")
+    if db_pinning:
+        # Mettre à jour les stratégies HYBRID et CPU avec le pinning de la DB
+        STRATEGY_HYBRID.pinning = db_pinning
+        STRATEGY_CPU_ULTRAFAST.pinning = db_pinning
+        logger.info(f"[W{WORKER_ID}] CPU pinning configuré depuis DB: {db_pinning}")
+    else:
+        logger.info(f"[W{WORKER_ID}] CPU pinning par défaut: {DEFAULT_PINNING_HYBRID}")
 
     # Charger le profil FFmpeg
     config = load_proxy_config(api)

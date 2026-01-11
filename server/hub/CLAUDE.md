@@ -1,9 +1,9 @@
 # B0 HUB - Contexte Claude Code
 
 **Version brique:** v0.3.0
-**Version globale:** v12.5.0
+**Version globale:** v13.0.0
 **Statut:** PROTOTYPE
-**Date:** 2025-12-28
+**Date:** 2026-01-07
 
 ---
 
@@ -26,11 +26,11 @@
 │                 B0 HUB - OÙ ÉDITER LES FICHIERS                         │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
-│  ✅ ÉDITER ICI : /Volumes/O-GMIT_Server/hub/                            │
+│  ✅ ÉDITER ICI : /Volumes/appdata/o-gmit/hub/                            │
 │  ❌ NE JAMAIS ÉDITER : /Users/.../O-GMIT_Master/server/hub/             │
 │                                                                         │
 │  WORKFLOW :                                                             │
-│  1. Éditer sur NAS : /Volumes/O-GMIT_Server/hub/                        │
+│  1. Éditer sur NAS : /Volumes/appdata/o-gmit/hub/                        │
 │  2. Tester : docker restart ogmit-hub                                   │
 │  3. Sync vers Mac : rsync NAS → Mac local                               │
 │  4. Git push depuis Mac local                                           │
@@ -45,7 +45,7 @@
 ### Ce que cette brique PEUT modifier
 
 ```
-/Volumes/O-GMIT_Server/hub/
+/Volumes/appdata/o-gmit/hub/
 ├── src/                        # ✅ Code Python
 ├── requirements.txt            # ✅ Dépendances
 └── Dockerfile                  # ✅ Build container
@@ -54,11 +54,11 @@
 ### Ce que cette brique NE PEUT PAS modifier
 
 ```
-❌ /Volumes/O-GMIT_Server/backup/         # Brique 1
-❌ /Volumes/O-GMIT_Server/prep/           # Brique 2
-❌ /Volumes/O-GMIT_Server/notes/          # Brique 3
-❌ /Volumes/O-GMIT_Server/edit/           # Brique 4
-❌ /Volumes/O-GMIT_Server/shared/         # Config partagée
+❌ /Volumes/appdata/o-gmit/backup/         # Brique 1
+❌ /Volumes/appdata/o-gmit/prep/           # Brique 2
+❌ /Volumes/appdata/o-gmit/notes/          # Brique 3
+❌ /Volumes/appdata/o-gmit/edit/           # Brique 4
+❌ /Volumes/appdata/o-gmit/shared/         # Config partagée
 ```
 
 ---
@@ -172,16 +172,16 @@ hub:
 
 ```bash
 # Logs Hub
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-hub --tail 100"
+ssh unraid "docker logs ogmit-hub --tail 100"
 
 # Redémarrer
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-hub"
+ssh unraid "docker restart ogmit-hub"
 
 # Test
-curl -s http://192.168.1.200:8000/api/health | python3 -m json.tool
+curl -s http://192.168.0.1:8000/api/health | python3 -m json.tool
 
 # Accès interface
-open http://192.168.1.200:8000
+open http://192.168.0.1:8000
 ```
 
 ---
@@ -220,4 +220,4 @@ open http://192.168.1.200:8000
 
 Pour les questions spécifiques à B0 Hub :
 - Ce fichier pour le contexte
-- `/Volumes/O-GMIT_Server/CLAUDE.md` pour les règles globales
+- `/Volumes/appdata/o-gmit/CLAUDE.md` pour les règles globales

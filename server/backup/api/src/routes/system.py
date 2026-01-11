@@ -1,13 +1,16 @@
 """
 Routes System - O-GMIT API v11.0.4
 Statistiques système du serveur (stockage + fichiers indexés)
+v1.1.0 - 2026-01-10: Ajout stats Unraid (CPU, GPU, températures, réseau)
 """
 import os
 import time
+import json
 import sqlite3
 import logging
 from typing import Dict
 from datetime import datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Depends
 
@@ -23,6 +26,9 @@ DB_FILE = os.path.join(DATA_DIR, "files_index.db")
 
 # Chemin de montage NAS
 NAS_MOUNT_PATH = os.environ.get("NAS_MOUNT", "/app/mnt_data")
+
+# Fichier de stats système Unraid (généré par daemon sur l'hôte)
+SYSTEM_STATS_FILE = Path(DATA_DIR) / "system_stats.json"
 
 
 def _get_storage_stats(path: str = None) -> Dict:
@@ -175,6 +181,48 @@ def _get_files_stats() -> Dict:
         }
 
 
+def _get_unraid_stats() -> Dict:
+    """
+    Lit les stats système Unraid depuis le fichier JSON partagé.
+    Ce fichier est mis à jour toutes les 5 secondes par system_stats_daemon.sh.
+
+    Returns:
+        {
+            "cpu_percent": float,
+            "gpu_percent": float,
+            "temp_cpu": float | None,
+            "temp_mb": float | None,
+            "temp_nvme": float | None,
+            "net_rx_speed": int (bytes/s),
+            "net_tx_speed": int (bytes/s),
+            "disk_used_bytes": int,
+            "disk_total_bytes": int,
+            "timestamp": str
+        }
+    """
+    try:
+        if SYSTEM_STATS_FILE.exists():
+            with open(SYSTEM_STATS_FILE, "r") as f:
+                data = json.load(f)
+            return {
+                "cpu_percent": data.get("cpu_percent", 0),
+                "gpu_percent": data.get("gpu_percent", 0),
+                "temp_cpu": data.get("temp_cpu"),
+                "temp_mb": data.get("temp_mb"),
+                "temp_nvme": data.get("temp_nvme"),
+                "net_rx_speed": data.get("net_rx_speed", 0),
+                "net_tx_speed": data.get("net_tx_speed", 0),
+                "disk_used_bytes": data.get("disk_used_bytes", 0),
+                "disk_total_bytes": data.get("disk_total_bytes", 0),
+                "timestamp": data.get("timestamp"),
+            }
+        else:
+            return {"error": "Stats file not found"}
+    except Exception as e:
+        logger.error(f"Erreur lecture stats Unraid: {e}")
+        return {"error": str(e)}
+
+
 @router.get("/stats")
 def api_get_system_stats(token_info: Dict = Depends(verify_token)):
     """
@@ -182,9 +230,11 @@ def api_get_system_stats(token_info: Dict = Depends(verify_token)):
 
     - storage: Espace disque NAS
     - files: Statistiques fichiers indexés (total + aujourd'hui)
+    - unraid: Stats système Unraid (CPU, GPU, températures, réseau)
     """
     return {
         "timestamp": time.time(),
         "storage": _get_storage_stats(),
-        "files": _get_files_stats()
+        "files": _get_files_stats(),
+        "unraid": _get_unraid_stats()
     }

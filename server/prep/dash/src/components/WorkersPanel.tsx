@@ -2,9 +2,9 @@
 // Architecture Multi-Workers v1.0 - O-GMIT Prep
 import { useState } from 'react';
 import {
-  Users,
   Play,
   Pause,
+  Square,
   Circle,
   Loader2,
   ChevronDown,
@@ -18,9 +18,10 @@ import type { WorkerInfo, WorkersSummary } from '../services/api';
 interface WorkersPanelProps {
   workersData: WorkersSummary | null;
   isLoading: boolean;
-  onSetActiveCount: (count: number) => void;
   onPauseWorker: (workerId: number) => void;
   onResumeWorker: (workerId: number) => void;
+  onStopWorker?: (workerId: number) => void;
+  onEnableWorker?: (workerId: number) => void;
   onPauseAll: () => void;
   onResumeAll: () => void;
 }
@@ -68,18 +69,33 @@ function formatETA(seconds: number | null): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+// Labels des workers selon leur spécialisation (HYBRID=CPU, GPU)
+function getWorkerTypeLabel(workerId: number): { label: string; type: 'CPU' | 'GPU' } {
+  // Worker 1 est HYBRID (afficher "CPU" pour simplifier)
+  // Workers 2 et 3 sont GPU
+  if (workerId === 1) {
+    return { label: `CPU ${workerId}`, type: 'CPU' };
+  }
+  return { label: `GPU ${workerId}`, type: 'GPU' };
+}
+
 // Composant pour un worker individuel
 function WorkerCard({
   worker,
   onPause,
   onResume,
+  onStop,
+  onEnable,
 }: {
   worker: WorkerInfo;
   onPause: () => void;
   onResume: () => void;
+  onStop?: () => void;
+  onEnable?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const statusDisplay = getWorkerStatusDisplay(worker.status);
+  const workerType = getWorkerTypeLabel(worker.id);
 
   return (
     <div
@@ -93,9 +109,9 @@ function WorkerCard({
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <span
-            className={`flex items-center justify-center w-5 h-5 rounded-full text-xs font-bold ${statusDisplay.bgColor} ${statusDisplay.color}`}
+            className={`flex items-center justify-center px-1.5 h-5 rounded-full text-[10px] font-bold ${statusDisplay.bgColor} ${statusDisplay.color}`}
           >
-            {worker.id}
+            {workerType.label}
           </span>
           <span className={`text-xs ${statusDisplay.color} flex items-center gap-1`}>
             {statusDisplay.icon}
@@ -119,12 +135,32 @@ function WorkerCard({
                 <button
                   onClick={onPause}
                   className="p-1 hover:bg-yellow-500/20 rounded text-yellow-400"
-                  title="Mettre en pause ce worker"
+                  title="Mettre en pause (finit le fichier en cours)"
                 >
                   <Pause className="w-3 h-3" />
                 </button>
               )}
+              {/* Bouton stop pour désactiver le worker */}
+              {onStop && (
+                <button
+                  onClick={onStop}
+                  className="p-1 hover:bg-red-500/20 rounded text-red-400"
+                  title="Arrêter ce worker (désactiver)"
+                >
+                  <Square className="w-3 h-3" />
+                </button>
+              )}
             </>
+          )}
+          {/* Bouton enable si worker désactivé */}
+          {(!worker.enabled || worker.status === 'DISABLED') && onEnable && (
+            <button
+              onClick={onEnable}
+              className="p-1 hover:bg-emerald-500/20 rounded text-emerald-400"
+              title="Réactiver ce worker"
+            >
+              <Play className="w-3 h-3" />
+            </button>
           )}
 
           {/* Toggle expand si tâche en cours */}
@@ -196,9 +232,10 @@ function WorkerCard({
 export function WorkersPanel({
   workersData,
   isLoading,
-  onSetActiveCount,
   onPauseWorker,
   onResumeWorker,
+  onStopWorker,
+  onEnableWorker,
   onPauseAll,
   onResumeAll,
 }: WorkersPanelProps) {
@@ -210,48 +247,58 @@ export function WorkersPanel({
     );
   }
 
-  const { workers, global_pause, active_count, queue_length } = workersData;
+  const { workers, global_pause, queue_length, global_speed, global_eta_seconds } = workersData;
+
+  // v4.1: Utiliser les valeurs calculées par l'API (ETA global pour tous les fichiers)
+  const globalSpeed = global_speed || 0;
+  const globalEtaSeconds = global_eta_seconds || 0;
+
+  // Formater l'ETA en format lisible (heures:minutes:secondes ou minutes:secondes)
+  const formatGlobalETA = (seconds: number): string => {
+    if (seconds <= 0) return '--:--';
+    const hours = Math.floor(seconds / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
+    const secs = Math.floor(seconds % 60);
+    if (hours > 0) {
+      return `${hours}h${mins.toString().padStart(2, '0')}`;
+    }
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  };
 
   return (
     <div className="space-y-3">
-      {/* Sélecteur nombre de workers */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-xs text-ogmit-text-muted">
-          <Users className="w-4 h-4" />
-          <span>Workers actifs</span>
-        </div>
-        <div className="flex items-center gap-1">
-          {[1, 2, 3].map((count) => (
-            <button
-              key={count}
-              onClick={() => onSetActiveCount(count)}
-              className={`w-7 h-7 rounded text-sm font-medium transition-colors ${
-                active_count === count
-                  ? 'bg-cyan-500 text-white'
-                  : 'bg-ogmit-bg text-ogmit-text-muted hover:bg-ogmit-card hover:text-ogmit-text'
-              }`}
-            >
-              {count}
-            </button>
-          ))}
-        </div>
+      {/* Header: Vitesse globale d'encodage */}
+      <div className="flex items-center gap-2 text-xs">
+        <Zap className="w-4 h-4 text-yellow-400" />
+        <span className="text-ogmit-text-muted">Vitesse encodage</span>
+        <span className={`font-bold ${globalSpeed > 0 ? 'text-yellow-400' : 'text-ogmit-text-muted'}`}>
+          {globalSpeed > 0 ? `${globalSpeed.toFixed(1)}x` : '--'}
+        </span>
       </div>
+
+      {/* ETA global estimé (v4.1: calcul backend pour tous les fichiers) */}
+      {globalEtaSeconds > 0 && (
+        <div className="flex items-center gap-2 text-[10px] text-ogmit-text-muted">
+          <Clock className="w-3 h-3" />
+          <span>ETA: {formatGlobalETA(globalEtaSeconds)}</span>
+        </div>
+      )}
 
       {/* Queue info */}
       {queue_length > 0 && (
         <div className="flex items-center justify-between px-2 py-1.5 bg-cyan-500/10 border border-cyan-500/30 rounded text-xs">
-          <span className="text-cyan-400">{queue_length} fichier(s) en queue</span>
+          <span className="text-cyan-400">{queue_length} fichier(s) à traiter</span>
         </div>
       )}
 
-      {/* Pause globale */}
+      {/* Pause liste d'attente */}
       {global_pause ? (
         <button
           onClick={onResumeAll}
           className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 rounded text-xs transition-colors"
         >
           <Play className="w-3 h-3" />
-          Reprendre tous les workers
+          Reprendre la liste d'attente
         </button>
       ) : (
         <button
@@ -259,14 +306,14 @@ export function WorkersPanel({
           className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 rounded text-xs transition-colors"
         >
           <PauseCircle className="w-3 h-3" />
-          Pause globale
+          Pause liste d'attente
         </button>
       )}
 
       {global_pause && (
         <div className="flex items-center gap-1 text-[10px] text-yellow-400">
           <Pause className="w-3 h-3" />
-          Pause globale active
+          Liste d'attente en pause
         </div>
       )}
 
@@ -278,6 +325,8 @@ export function WorkersPanel({
             worker={worker}
             onPause={() => onPauseWorker(worker.id)}
             onResume={() => onResumeWorker(worker.id)}
+            onStop={onStopWorker ? () => onStopWorker(worker.id) : undefined}
+            onEnable={onEnableWorker ? () => onEnableWorker(worker.id) : undefined}
           />
         ))}
       </div>

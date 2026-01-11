@@ -166,6 +166,11 @@ class Task:
     # v4.0: Pipeline dominant (HYBRID si au moins un fichier HYBRID)
     dominant_pipeline_type: str = "GPU"
 
+    # v4.1: Système de priorités
+    priority_offset: int = 0              # Ajustement manuel (+/-)
+    calculated_priority: int = 2          # Priorité finale (0-5)
+    is_guest: bool = False                # True si opérateur invité (nom-XX)
+
     # Timestamps
     created_at: str = ""
     updated_at: str = ""
@@ -401,6 +406,10 @@ def task_from_row(row: dict) -> Task:
         assigned_worker_id=row.get("assigned_worker_id"),
         assigned_at=row.get("assigned_at"),
         dominant_pipeline_type=row.get("dominant_pipeline_type", "GPU"),
+        # v4.1: Priorités
+        priority_offset=row.get("priority_offset", 0),
+        calculated_priority=row.get("calculated_priority", 2),
+        is_guest=bool(row.get("is_guest", 0)),
         created_at=row.get("created_at", ""),
         updated_at=row.get("updated_at", ""),
     )

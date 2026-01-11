@@ -1,9 +1,9 @@
 # B1 BACKUP - Contexte Claude Code
 
 **Version brique:** v1.9.2
-**Version globale:** v13.2.1
+**Version globale:** v13.0.0
 **Statut:** PRODUCTION (Deep Analysis 2025-12-28 - Score 8.9/10)
-**Date:** 2025-12-28
+**Date:** 2026-01-07
 
 ---
 
@@ -36,13 +36,13 @@
 │                                                                         │
 │  API + DASH + PWA                                                       │
 │  ════════════════                                                       │
-│  ✅ ÉDITER ICI : /Volumes/O-GMIT_Server/backup/                         │
+│  ✅ ÉDITER ICI : /Volumes/appdata/o-gmit/backup/                         │
 │  ❌ NE JAMAIS ÉDITER : /Users/.../O-GMIT_Master/server/backup/          │
 │                                                                         │
 │  AGENT MACOS (EXCEPTION)                                                │
 │  ═══════════════════════                                                │
 │  ✅ ÉDITER ICI : /Users/.../O-GMIT_Master/agent/                        │
-│  ❌ NE JAMAIS ÉDITER : /Volumes/O-GMIT_Server/backup/agent/             │
+│  ❌ NE JAMAIS ÉDITER : /Volumes/appdata/o-gmit/backup/agent/             │
 │     (c'est une COPIE de sauvegarde)                                     │
 │                                                                         │
 │  WORKFLOW :                                                             │
@@ -59,7 +59,7 @@
 ### Ce que cette brique PEUT modifier
 
 ```
-/Volumes/O-GMIT_Server/backup/
+/Volumes/appdata/o-gmit/backup/
 ├── api/                        # ✅ Backend FastAPI
 │   ├── src/                    # Code Python
 │   ├── tests/                  # Tests unitaires
@@ -77,7 +77,7 @@
     ├── index.html              # Point d'entrée
     └── nginx.conf              # Config serveur
 
-/Volumes/O-GMIT_Server/shared/
+/Volumes/appdata/o-gmit/shared/
 ├── data/tasks.json             # ✅ État des jobs (écriture)
 ├── data/files_index.db         # ✅ Index SQLite (écriture)
 ├── data/activity_log.json      # ✅ Journal activité (écriture)
@@ -87,12 +87,12 @@
 ### Ce que cette brique NE PEUT PAS modifier
 
 ```
-❌ /Volumes/O-GMIT_Server/prep/          # Brique 2
-❌ /Volumes/O-GMIT_Server/notes/         # Brique 3
-❌ /Volumes/O-GMIT_Server/edit/          # Brique 4
-❌ /Volumes/O-GMIT_Server/hub/           # Brique 0
-❌ /Volumes/O-GMIT_Server/shared/config/ # Config partagée (demander avis)
-❌ /Volumes/O-GMIT_Server/backup/agent/  # Copie agent (éditer sur Mac)
+❌ /Volumes/appdata/o-gmit/prep/          # Brique 2
+❌ /Volumes/appdata/o-gmit/notes/         # Brique 3
+❌ /Volumes/appdata/o-gmit/edit/          # Brique 4
+❌ /Volumes/appdata/o-gmit/hub/           # Brique 0
+❌ /Volumes/appdata/o-gmit/shared/config/ # Config partagée (demander avis)
+❌ /Volumes/appdata/o-gmit/backup/agent/  # Copie agent (éditer sur Mac)
 ```
 
 ---
@@ -356,18 +356,18 @@ CREATE INDEX idx_path ON files(path);
 
 ```bash
 # Logs API
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100"
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-api --tail 100 | grep -E 'ERROR|WARNING'"
+ssh unraid "docker logs ogmit-backup-api --tail 100"
+ssh unraid "docker logs ogmit-backup-api --tail 100 | grep -E 'ERROR|WARNING'"
 
 # Logs Dashboard
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-backup-dash --tail 50"
+ssh unraid "docker logs ogmit-backup-dash --tail 50"
 
 # État tasks.json
-cat /Volumes/O-GMIT_Server/shared/data/tasks.json | python3 -m json.tool | head -100
+cat /Volumes/appdata/o-gmit/shared/data/tasks.json | python3 -m json.tool | head -100
 
 # Index SQLite
-ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/shared/data/files_index.db 'SELECT COUNT(*) FROM files;'"
-ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/shared/data/files_index.db 'SELECT * FROM files ORDER BY id DESC LIMIT 5;'"
+ssh nas-ogmit "sqlite3 /mnt/system/appdata/o-gmit/shared/data/files_index.db 'SELECT COUNT(*) FROM files;'"
+ssh nas-ogmit "sqlite3 /mnt/system/appdata/o-gmit/shared/data/files_index.db 'SELECT * FROM files ORDER BY id DESC LIMIT 5;'"
 ```
 
 ### Test API
@@ -377,30 +377,30 @@ ssh nas-ogmit "sqlite3 /volume1/O-GMIT_Server/shared/data/files_index.db 'SELECT
 API_TOKEN="demo_admin_xxxxxxxxxxxxxxxx"
 
 # Health check
-curl -s -H "X-API-Token: $API_TOKEN" http://192.168.1.200:9001/api/health | python3 -m json.tool
+curl -s -H "X-API-Token: $API_TOKEN" http://192.168.0.1:9001/api/health | python3 -m json.tool
 
 # Liste jobs
-curl -s -H "X-API-Token: $API_TOKEN" http://192.168.1.200:9001/api/jobs | python3 -m json.tool
+curl -s -H "X-API-Token: $API_TOKEN" http://192.168.0.1:9001/api/jobs | python3 -m json.tool
 
 # État complet
-curl -s -H "X-API-Token: $API_TOKEN" http://192.168.1.200:9001/api/admin/state | python3 -m json.tool
+curl -s -H "X-API-Token: $API_TOKEN" http://192.168.0.1:9001/api/admin/state | python3 -m json.tool
 ```
 
 ### Redémarrage services
 
 ```bash
 # Redémarrer API seule
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-backup-api"
+ssh unraid "docker restart ogmit-backup-api"
 
 # Redémarrer toute la brique
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-backup-api ogmit-backup-dash ogmit-backup-pwa"
+ssh unraid "docker restart ogmit-backup-api ogmit-backup-dash ogmit-backup-pwa"
 
 # Rebuild complet
 ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build backup-api backup-dash backup-pwa"
 ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose up -d backup-api backup-dash backup-pwa"
 
 # Rebuild dashboard seul (après modif React)
-cd /Volumes/O-GMIT_Server/backup/dash && npm run build
+cd /Volumes/appdata/o-gmit/backup/dash && npm run build
 ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build backup-dash"
 ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose up -d backup-dash"
 ```
@@ -446,7 +446,7 @@ ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose u
 
 ```nginx
 # Configuration CSP centralisée
-set $csp_local_ip "192.168.1.200";
+set $csp_local_ip "192.168.0.1";
 set $csp_public_domain "example.com";
 ```
 
@@ -454,7 +454,7 @@ set $csp_public_domain "example.com";
 
 ```env
 NAS_DATA_VOLUME=/volume1/O-GMIT_Data
-NAS_LOCAL_IP=192.168.1.200
+NAS_LOCAL_IP=192.168.0.1
 ```
 
 ### Variables .env obligatoires (agent)
@@ -482,7 +482,7 @@ NAS_LOCAL_MOUNT=/Volumes/VOTRE_VOLUME_NAS
 
 ### Avant toute modification
 
-1. Vérifier que l'API répond : `curl http://192.168.1.200:9001/api/health`
+1. Vérifier que l'API répond : `curl http://192.168.0.1:9001/api/health`
 2. Vérifier les jobs existants : `/api/jobs`
 3. Vérifier les logs : pas d'erreurs récentes
 
@@ -570,4 +570,4 @@ Voir: `docs/audits/2025-12-20_Audit-Complet-B1-v1.9.0.md`
 Pour les questions spécifiques à B1 Backup, voir d'abord :
 - Ce fichier pour le contexte
 - `docs/architecture/ARCHITECTURE_LOGIQUE_AGENT_SERVEUR.md` pour la logique Agent/Serveur
-- `/Volumes/O-GMIT_Server/CLAUDE.md` pour les règles globales
+- `/Volumes/appdata/o-gmit/CLAUDE.md` pour les règles globales

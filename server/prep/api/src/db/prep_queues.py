@@ -321,9 +321,38 @@ class PrepQueuesDB:
             conn.commit()
             return result.rowcount > 0
 
+    def disable_worker(self, worker_id: int) -> bool:
+        """Désactive complètement un worker (enabled=0, status=DISABLED)."""
+        with self._get_conn() as conn:
+            result = conn.execute(
+                """
+                UPDATE workers_state
+                SET enabled = 0, paused = 0, status = 'DISABLED'
+                WHERE id = ?
+                """,
+                (worker_id,)
+            )
+            conn.commit()
+            return result.rowcount > 0
+
+    def enable_worker(self, worker_id: int) -> bool:
+        """Réactive un worker désactivé (enabled=1, status=STANDBY)."""
+        with self._get_conn() as conn:
+            result = conn.execute(
+                """
+                UPDATE workers_state
+                SET enabled = 1, status = 'STANDBY'
+                WHERE id = ? AND enabled = 0
+                """,
+                (worker_id,)
+            )
+            conn.commit()
+            return result.rowcount > 0
+
     def clear_worker_task(self, worker_id: int):
         """Libère un worker de sa tâche actuelle."""
         with self._get_conn() as conn:
+            # v4.1: Respecter le flag enabled - un worker disabled reste DISABLED
             conn.execute(
                 """
                 UPDATE workers_state SET
@@ -334,7 +363,11 @@ class PrepQueuesDB:
                     encoding_speed = 0,
                     encoding_eta_seconds = 0,
                     ffmpeg_pid = NULL,
-                    status = CASE WHEN paused = 1 THEN 'PAUSED' ELSE 'STANDBY' END
+                    status = CASE
+                        WHEN enabled = 0 THEN 'DISABLED'
+                        WHEN paused = 1 THEN 'PAUSED'
+                        ELSE 'STANDBY'
+                    END
                 WHERE id = ?
                 """,
                 (worker_id,)
@@ -734,6 +767,41 @@ class PrepQueuesDB:
             conn.execute("DELETE FROM file_queue WHERE task_id = ?", (task_id,))
             conn.commit()
 
+    def cleanup_failed_duplicates(self, task_id: int) -> int:
+        """
+        v4.1: Supprime les entrées FAILED en double dans file_queue.
+
+        Quand une tâche est relancée avec "Relancer", de nouvelles entrées sont créées
+        pour les fichiers échoués. Si le fichier réussit ensuite, l'ancienne entrée
+        FAILED reste et fausse les comptages.
+
+        Cette méthode supprime les entrées FAILED pour lesquelles il existe une entrée
+        DONE plus récente pour le même file_id.
+
+        Returns:
+            Nombre d'entrées supprimées
+        """
+        with self._get_conn() as conn:
+            # Trouver les entrées FAILED qui ont aussi une entrée DONE pour le même file_id
+            result = conn.execute("""
+                DELETE FROM file_queue
+                WHERE id IN (
+                    SELECT failed.id
+                    FROM file_queue failed
+                    INNER JOIN file_queue done ON failed.file_id = done.file_id
+                        AND failed.task_id = done.task_id
+                    WHERE failed.task_id = ?
+                        AND failed.status = 'FAILED'
+                        AND done.status = 'DONE'
+                        AND done.id > failed.id
+                )
+            """, (task_id,))
+            conn.commit()
+            deleted = result.rowcount
+            if deleted > 0:
+                logger.info(f"[Queue] Cleaned up {deleted} duplicate FAILED entries for task {task_id}")
+            return deleted
+
     # =========================================================================
     # WORKERS META (Scan)
     # =========================================================================
@@ -954,6 +1022,67 @@ class PrepQueuesDB:
                 return w
         return None
 
+    def get_task_remaining_duration(self, task_id: int, exclude_current: bool = True) -> float:
+        """
+        Retourne la durée totale des fichiers en attente pour une tâche (en secondes).
+
+        v4.0.1: Utilisé pour calculer l'ETA global de la tâche.
+
+        Args:
+            task_id: ID de la tâche
+            exclude_current: Si True, exclut le premier fichier (celui en cours de traitement)
+                            car file_queue.status n'est pas mis à jour par le worker.
+
+        Note: Le worker traite les fichiers dans l'ordre SJF (durée croissante),
+        donc le fichier en cours est le premier dans cet ordre.
+        """
+        with self._get_conn() as conn:
+            if exclude_current:
+                # Exclure le premier fichier (en cours de traitement) via subquery
+                # Le worker utilise SJF donc le fichier en cours est le plus court PENDING
+                row = conn.execute(
+                    f"""
+                    SELECT COALESCE(SUM(duration_seconds), 0) as total
+                    FROM file_queue
+                    WHERE task_id = ? AND status = 'PENDING'
+                      AND id NOT IN (
+                          SELECT id FROM file_queue
+                          WHERE task_id = ? AND status = 'PENDING'
+                          ORDER BY COALESCE(duration_seconds, {DURATION_UNKNOWN_FALLBACK}) ASC
+                          LIMIT 1
+                      )
+                    """,
+                    (task_id, task_id)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(duration_seconds), 0) as total
+                    FROM file_queue
+                    WHERE task_id = ? AND status = 'PENDING'
+                    """,
+                    (task_id,)
+                ).fetchone()
+            return float(row["total"]) if row else 0.0
+
+    def get_global_remaining_duration(self) -> float:
+        """
+        Retourne la durée totale de TOUS les fichiers en attente (en secondes).
+
+        v4.1: Calcule la durée de tous les fichiers PENDING dans la file_queue,
+        utilisé pour l'ETA global affiché dans le dashboard.
+        Note: seuls les fichiers des tâches actives (QUEUED/PROXYING) sont dans la queue.
+        """
+        with self._get_conn() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(duration_seconds), 0) as total
+                FROM file_queue
+                WHERE status = 'PENDING'
+                """
+            ).fetchone()
+            return float(row["total"]) if row else 0.0
+
     def get_workers_summary(self) -> Dict[str, Any]:
         """Retourne un résumé de l'état des workers."""
         config = self.get_config()
@@ -963,29 +1092,54 @@ class PrepQueuesDB:
         standby = [w for w in workers if w.status == WorkerStatus.STANDBY]
         paused = [w for w in workers if w.paused]
 
+        # v4.0.1: Construire la liste avec ETA global calculé
+        worker_dicts = []
+        for w in workers:
+            # Calculer ETA global si worker actif sur une tâche
+            task_global_eta = 0
+            if w.current_task_id and w.encoding_speed and w.encoding_speed > 0:
+                remaining_duration = self.get_task_remaining_duration(w.current_task_id)
+                # ETA global = ETA fichier en cours + (durée fichiers restants / vitesse)
+                task_global_eta = (w.encoding_eta_seconds or 0) + (remaining_duration / w.encoding_speed)
+
+            worker_dicts.append({
+                "id": w.id,
+                "enabled": w.enabled,
+                "status": w.status.value,
+                "paused": w.paused,
+                "current_task_id": w.current_task_id,
+                "current_file_name": w.current_file_name,
+                "encoding_percent": w.encoding_percent,
+                "encoding_speed": w.encoding_speed,
+                "encoding_eta_seconds": w.encoding_eta_seconds,
+                "task_global_eta_seconds": round(task_global_eta),  # v4.0.1
+            })
+
+        # v4.1: Calculer l'ETA global pour tous les fichiers en attente
+        global_remaining_duration = self.get_global_remaining_duration()
+        # Vitesse globale = somme des vitesses des workers actifs
+        global_speed = sum(w.encoding_speed or 0 for w in working)
+        # ETA global = durée restante / vitesse (si vitesse > 0)
+        # + max des ETAs fichiers en cours (car ils finiront en parallèle)
+        current_files_eta = max((w.encoding_eta_seconds or 0 for w in working), default=0)
+        if global_speed > 0:
+            global_eta_seconds = current_files_eta + (global_remaining_duration / global_speed)
+        else:
+            global_eta_seconds = 0
+
         return {
             "active_count": config.active_workers_count,
             "global_pause": config.global_pause,
-            "workers": [
-                {
-                    "id": w.id,
-                    "enabled": w.enabled,
-                    "status": w.status.value,
-                    "paused": w.paused,
-                    "current_task_id": w.current_task_id,
-                    "current_file_name": w.current_file_name,
-                    "encoding_percent": w.encoding_percent,
-                    "encoding_speed": w.encoding_speed,
-                    "encoding_eta_seconds": w.encoding_eta_seconds,
-                }
-                for w in workers
-            ],
+            "workers": worker_dicts,
             "counts": {
                 "working": len(working),
                 "standby": len(standby),
                 "paused": len(paused),
             },
             "queue_pending": self.get_pending_count(),
+            "global_speed": round(global_speed, 2),  # v4.1
+            "global_eta_seconds": round(global_eta_seconds),  # v4.1
+            "global_remaining_duration": round(global_remaining_duration),  # v4.1 debug
         }
 
     # =========================================================================
@@ -1132,3 +1286,133 @@ class PrepQueuesDB:
         results["tasks_reset"] = len(results["dead_proxy_workers"]) + len(results["dead_scan_workers"])
 
         return results
+
+    # =========================================================================
+    # CONFIGURATION PRIORITÉS (v4.1)
+    # =========================================================================
+
+    def get_priority_config(self) -> Dict[str, Any]:
+        """
+        Récupère la configuration des priorités.
+
+        Returns:
+            Dict avec:
+            - disable_guest_proxies: bool
+            - priority_operators: List[str]
+            - priority_cameras: List[str]
+        """
+        import json
+
+        with self._get_conn() as conn:
+            rows = conn.execute("SELECT key, value FROM priority_config").fetchall()
+
+            config = {}
+            for row in rows:
+                key = row["key"]
+                value = row["value"]
+                # Convertir JSON si nécessaire
+                if key in ("priority_operators", "priority_cameras"):
+                    try:
+                        config[key] = json.loads(value) if value else []
+                    except json.JSONDecodeError:
+                        config[key] = []
+                elif key == "disable_guest_proxies":
+                    config[key] = value.lower() == "true" if value else False
+                else:
+                    config[key] = value
+
+            return config
+
+    def update_priority_config(self, **kwargs) -> Dict[str, Any]:
+        """
+        Met à jour la configuration des priorités.
+
+        Args:
+            disable_guest_proxies: bool - Si True, invités à priorité 0
+            priority_operators: List[str] - Opérateurs prioritaires (+1)
+            priority_cameras: List[str] - Caméras prioritaires (+1)
+
+        Returns:
+            Configuration mise à jour
+        """
+        import json
+
+        valid_keys = {"disable_guest_proxies", "priority_operators", "priority_cameras"}
+        updates = {k: v for k, v in kwargs.items() if k in valid_keys}
+
+        if not updates:
+            return self.get_priority_config()
+
+        with self._get_conn() as conn:
+            for key, value in updates.items():
+                # Convertir en string pour stockage
+                if key in ("priority_operators", "priority_cameras"):
+                    value_str = json.dumps(value) if isinstance(value, list) else "[]"
+                elif key == "disable_guest_proxies":
+                    value_str = "true" if value else "false"
+                else:
+                    value_str = str(value)
+
+                conn.execute(
+                    "INSERT OR REPLACE INTO priority_config (key, value) VALUES (?, ?)",
+                    (key, value_str)
+                )
+
+            conn.commit()
+
+        logger.info(f"Priority config updated: {updates}")
+        return self.get_priority_config()
+
+    def get_available_operators(self) -> List[str]:
+        """
+        Récupère la liste des opérateurs disponibles depuis shared/config/operators.json.
+
+        Returns:
+            Liste des noms d'opérateurs
+        """
+        import json
+        from pathlib import Path
+
+        # Chercher le fichier de config
+        config_paths = [
+            Path("/app/config/operators.json"),
+            Path("/app/mnt_shared/config/operators.json"),
+        ]
+
+        for config_path in config_paths:
+            if config_path.exists():
+                try:
+                    with open(config_path) as f:
+                        data = json.load(f)
+                        return data.get("operators", [])
+                except Exception as e:
+                    logger.warning(f"Erreur lecture {config_path}: {e}")
+
+        return []
+
+    def get_available_cameras(self) -> List[str]:
+        """
+        Récupère la liste des caméras disponibles depuis shared/config/cameras.json.
+
+        Returns:
+            Liste des noms de caméras
+        """
+        import json
+        from pathlib import Path
+
+        # Chercher le fichier de config
+        config_paths = [
+            Path("/app/config/cameras.json"),
+            Path("/app/mnt_shared/config/cameras.json"),
+        ]
+
+        for config_path in config_paths:
+            if config_path.exists():
+                try:
+                    with open(config_path) as f:
+                        data = json.load(f)
+                        return data.get("cameras", [])
+                except Exception as e:
+                    logger.warning(f"Erreur lecture {config_path}: {e}")
+
+        return []

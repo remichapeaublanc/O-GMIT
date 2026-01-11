@@ -148,6 +148,38 @@ ssh unraid "cd /mnt/user/appdata/o-gmit/prep && docker-compose up -d --build ogm
 - Après modification du code source ET build local `npm run build` réussi
 - Ne PAS toucher aux services API (`-api`) ou workers sans validation
 
+### RÈGLE #8 : User Shares UNIQUEMENT - JAMAIS les pools (CRITIQUE)
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│            ⚠️  UNRAID - USER SHARES OBLIGATOIRES  ⚠️                     │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  TOUJOURS utiliser les USER SHARES :                                    │
+│  ════════════════════════════════════                                   │
+│  • /mnt/user/DATA/          → Données rushes/proxies (principal)        │
+│  • /mnt/user/SSD_DATA/      → Si besoin spécifique SSD/cache            │
+│  • /mnt/user/HDD_DATA/      → Si besoin spécifique HDD/archive          │
+│  • /mnt/user/appdata/       → Code et configuration                     │
+│                                                                         │
+│  JAMAIS accéder directement aux pools :                                 │
+│  ══════════════════════════════════════                                 │
+│  • /mnt/cache/...           → INTERDIT (crée des split folders)         │
+│  • /mnt/archive/...         → INTERDIT (crée des split folders)         │
+│                                                                         │
+│  POURQUOI : Unraid utilise shfs (Share File System) pour gérer          │
+│  intelligemment la répartition des données entre pools. Écrire          │
+│  directement sur un pool crée des "split folders" qui peuvent           │
+│  causer des erreurs ENOSPC même avec de l'espace disponible.            │
+│                                                                         │
+│  NE JAMAIS MODIFIER :                                                   │
+│  • Configuration des shares Unraid (shareUseCache, etc.)                │
+│  • Paramètres du mover                                                  │
+│  • Laisser Unraid gérer ses fichiers                                    │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
 ---
 
 ## ARCHITECTURE GLOBALE

@@ -1,6 +1,6 @@
 // Sélecteur de mode Pipeline (Manuel / Semi-Auto / Full-Auto)
 import { useState } from 'react';
-import { Settings, Play, Zap, Hand, AlertTriangle, X } from 'lucide-react';
+import { Settings, Zap, Hand, AlertTriangle, X } from 'lucide-react';
 import type { PipelineMode } from '../services/api';
 
 interface ModeSelectorProps {
@@ -10,22 +10,17 @@ interface ModeSelectorProps {
   disabled?: boolean;
 }
 
-// Labels et descriptions des modes
-const MODE_INFO: Record<PipelineMode, { label: string; icon: React.ReactNode; description: string; color: string }> = {
-  MANUAL: {
+// Labels et descriptions des modes (MANUAL retiré, SEMI_AUTO renommé en Manuel)
+const MODE_INFO: Record<PipelineMode, { label: string; icon: React.ReactNode; description: string; color: string } | null> = {
+  MANUAL: null,  // Mode retiré de l'interface
+  SEMI_AUTO: {
     label: 'Manuel',
     icon: <Hand className="w-4 h-4" />,
-    description: 'Chaque étape nécessite un clic',
+    description: 'Un bouton "Traiter" par tâche',
     color: 'text-gray-400',
   },
-  SEMI_AUTO: {
-    label: 'Semi-Auto',
-    icon: <Play className="w-4 h-4" />,
-    description: 'Un bouton "Traiter" par tâche',
-    color: 'text-blue-400',
-  },
   FULL_AUTO: {
-    label: 'Full Auto',
+    label: 'Automatique',
     icon: <Zap className="w-4 h-4" />,
     description: 'Tout automatique (sync, scan, proxy)',
     color: 'text-emerald-400',
@@ -39,8 +34,8 @@ export function ModeSelector({ currentMode, onModeChange, hasRunningTasks, disab
   const handleModeClick = (mode: PipelineMode) => {
     if (mode === currentMode || disabled) return;
 
-    // Si on passe vers MANUAL et qu'il y a des tâches en cours, demander confirmation
-    if (mode === 'MANUAL' && hasRunningTasks) {
+    // Si on passe vers SEMI_AUTO (Manuel) et qu'il y a des tâches en cours, demander confirmation
+    if (mode === 'SEMI_AUTO' && hasRunningTasks) {
       setPendingMode(mode);
       setShowConfirmModal(true);
     } else {
@@ -72,6 +67,8 @@ export function ModeSelector({ currentMode, onModeChange, hasRunningTasks, disab
         <div className="space-y-1">
           {(Object.keys(MODE_INFO) as PipelineMode[]).map((mode) => {
             const info = MODE_INFO[mode];
+            // Ne pas afficher les modes retirés (null)
+            if (!info) return null;
             const isSelected = mode === currentMode;
 
             return (

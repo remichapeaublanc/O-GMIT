@@ -5,7 +5,7 @@
 
 import { useState, useEffect } from 'react';
 import { Film, FileCode, Settings, Download, RefreshCw, CheckCircle, XCircle, Loader2 } from 'lucide-react';
-import { getHealth, isAuthenticated, getUserName, logout, type HealthResponse } from './services/api';
+import { getHealth, isAuthenticated, getUserName, logout, getUserRole, setUserRole, validateToken, getToken, getSystemStats, type HealthResponse, type SystemStats } from './services/api';
 import LoginForm from './components/LoginForm';
 import Header from './components/Header';
 import XMLGenerator from './components/XMLGenerator';
@@ -19,18 +19,51 @@ function App() {
   // Auth state
   const [authenticated, setAuthenticated] = useState(isAuthenticated());
   const [userName, setUserNameState] = useState(getUserName() || '');
+  const [userRole, setUserRoleState] = useState(getUserRole() || '');
+
+  // v13.0: Revalidation auto-login si cookies manquants (accès IP)
+  useEffect(() => {
+    const revalidateAuth = async () => {
+      if (!authenticated) return;
+
+      const savedName = getUserName();
+      const savedRole = getUserRole();
+
+      if (!savedName || !savedRole) {
+        const token = getToken();
+        if (token) {
+          try {
+            const result = await validateToken(token);
+            if (result.valid && result.name) {
+              setUserNameState(result.name);
+              if (result.role) {
+                setUserRole(result.role);
+                setUserRoleState(result.role);
+              }
+            }
+          } catch (err) {
+            console.error('[SSO/B4] Revalidation error:', err);
+          }
+        }
+      }
+    };
+
+    revalidateAuth();
+  }, [authenticated]);
 
   // Dashboard state
   const [activeTab, setActiveTab] = useState<Tab>('xml');
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [systemStats, setSystemStats] = useState<SystemStats | null>(null);
 
   const fetchHealth = async () => {
     try {
       setIsLoading(true);
-      const data = await getHealth();
+      const [data, stats] = await Promise.all([getHealth(), getSystemStats()]);
       setHealth(data);
+      setSystemStats(stats);
       setHealthError(null);
     } catch (err) {
       setHealthError(err instanceof Error ? err.message : 'Connection failed');
@@ -49,10 +82,14 @@ function App() {
     return () => clearInterval(interval);
   }, [authenticated]);
 
-  // Handle login success
-  const handleLoginSuccess = (name: string) => {
+  // Handle login success - v13.0: stocker nom ET rôle
+  const handleLoginSuccess = (name: string, role?: string) => {
     setAuthenticated(true);
     setUserNameState(name);
+    if (role) {
+      setUserRole(role);
+      setUserRoleState(role);
+    }
   };
 
   // Handle logout
@@ -60,6 +97,7 @@ function App() {
     logout();
     setAuthenticated(false);
     setUserNameState('');
+    setUserRoleState('');
     setHealth(null);
   };
 
@@ -77,7 +115,7 @@ function App() {
 
   return (
     <div className="min-h-screen bg-ogmit-bg text-ogmit-text">
-      <Header userName={userName} onLogout={handleLogout} />
+      <Header userName={userName} userRole={userRole} onLogout={handleLogout} systemStats={systemStats} />
 
       {/* Status Bar */}
       <div className="bg-ogmit-darker/50 border-b border-ogmit-border px-6 py-2">

@@ -36,6 +36,8 @@ interface SmartSorterProps {
   onPauseFFmpeg: (taskId: string) => void;
   onResumeFFmpeg: (taskId: string) => void;
   onKillTask: (taskId: string) => void;
+  // v4.1: Callback pour rafraîchir après changement de priorité
+  onPriorityChange?: () => void;
 }
 
 interface GroupStats {
@@ -264,6 +266,7 @@ export function SmartSorter({
   onPauseFFmpeg,
   onResumeFFmpeg,
   onKillTask,
+  onPriorityChange,
 }: SmartSorterProps) {
   // État des contrôles - par défaut groupé par statut
   const [groupBy, setGroupBy] = useState<GroupBy>('status');
@@ -578,6 +581,7 @@ export function SmartSorter({
                       onPauseFFmpeg={onPauseFFmpeg}
                       onResumeFFmpeg={onResumeFFmpeg}
                       onKillTask={onKillTask}
+                      onPriorityChange={onPriorityChange}
                     />
                   ))}
                 </div>

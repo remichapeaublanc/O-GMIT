@@ -3,8 +3,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { LoginForm } from './components/LoginForm';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
-import { StatsCards } from './components/StatsCards';
 import { SmartSorter } from './components/SmartSorter';
+import PriorityConfigPanel from './components/PriorityConfig';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import { AlertCircle, X } from 'lucide-react';
 
@@ -13,6 +13,10 @@ import {
   logout,
   getUserName,
   setUserName as setUserNameCookie,
+  getUserRole,
+  setUserRole as setUserRoleCookie,
+  validateToken,
+  getToken,
   fetchTasks,
   fetchStats,
   fetchWorkerStatus,
@@ -23,32 +27,28 @@ import {
   resumeTask,
   archiveTask,
   deleteTask,
-  pauseProxyQueue,
-  resumeProxyQueue,
-  stopWorker,
-  allowWorker,
   pauseFFmpeg,
   resumeFFmpeg,
   killTask,
   fetchPipelineMode,
   setPipelineMode,
   processTask,
-  fetchFFmpegProfiles,
-  setActiveFFmpegProfile,
   checkHealth,
   checkBackupHealth,
   // Multi-Workers v1.0
   fetchWorkersStatus,
-  setWorkersActiveCount,
   pauseWorker,
   resumeWorker,
+  stopWorkerProcess,
+  enableWorker,
   pauseAllWorkers,
   resumeAllWorkers,
-  // TODO: REMOVE FOR PRODUCTION - Debug/test only
-  resetDatabase,
+  // Reset soft (préserve cache dedup)
   resetTasks,
+  // v4.2: System stats (CPU/GPU/Disk)
+  fetchSystemStats,
 } from './services/api';
-import type { PipelineMode, FFmpegProfile, WorkersSummary } from './services/api';
+import type { PipelineMode, WorkersSummary, SystemStats } from './services/api';
 
 import type { PrepTask, PrepStats, WorkerStatus } from './types/api';
 
@@ -58,9 +58,39 @@ const POLL_INTERVAL = 5000;
 function Dashboard() {
   const toast = useToast();
 
-  // Auth state - SSO: récupérer le nom depuis le cookie partagé
+  // Auth state - SSO: récupérer nom et rôle depuis les cookies partagés
   const [authenticated, setAuthenticated] = useState(isAuthenticated());
   const [userName, setUserNameState] = useState(getUserName() || (isAuthenticated() ? 'Utilisateur' : ''));
+  const [userRole, setUserRoleState] = useState(getUserRole() || '');
+
+  // v13.0: Auto-login - revalider le token si cookies manquants (accès par IP)
+  useEffect(() => {
+    const initAuth = async () => {
+      if (!isAuthenticated()) return;
+
+      const savedName = getUserName();
+      const savedRole = getUserRole();
+
+      if (!savedName || !savedRole) {
+        // Cookies manquants - revalider le token
+        const token = getToken();
+        if (token) {
+          try {
+            const result = await validateToken(token);
+            if (result.valid && result.name) {
+              setUserNameState(result.name);
+              setUserRoleState(result.role || '');
+              setUserNameCookie(result.name);
+              setUserRoleCookie(result.role || '');
+            }
+          } catch {
+            // Ignorer les erreurs, garder les valeurs partielles
+          }
+        }
+      }
+    };
+    initAuth();
+  }, []);
 
   // Data state
   const [tasks, setTasks] = useState<PrepTask[]>([]);
@@ -73,18 +103,11 @@ function Dashboard() {
   // UI state
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<{ created: number; skipped: number } | null>(null);
-  // TODO: REMOVE FOR PRODUCTION - Debug/test only
-  const [isResetting, setIsResetting] = useState(false);
   const [isResettingTasks, setIsResettingTasks] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
 
   // Pipeline mode state
   const [pipelineMode, setPipelineModeState] = useState<PipelineMode>('MANUAL');
-
-  // FFmpeg profiles state
-  const [ffmpegProfiles, setFfmpegProfiles] = useState<FFmpegProfile[]>([]);
-  const [activeProfileId, setActiveProfileId] = useState<string>('dev_current');
-  const [profilesLoading, setProfilesLoading] = useState(true);
 
   // Multi-Workers v1.0 state
   const [workersData, setWorkersData] = useState<WorkersSummary | null>(null);
@@ -96,6 +119,9 @@ function Dashboard() {
     b1: boolean;
   }>({ api: false, b1: false });
 
+  // v4.2: System stats (CPU/GPU/Disk)
+  const [systemStats, setSystemStats] = useState<SystemStats | null>(null);
+
   // Charger les données
   const loadData = useCallback(async () => {
     try {
@@ -105,7 +131,7 @@ function Dashboard() {
         proxy_stats: {},
         queue_paused: false,
       };
-      const [tasksData, statsData, workerData, modeData, workersResult, healthResult, b1HealthResult] = await Promise.all([
+      const [tasksData, statsData, workerData, modeData, workersResult, healthResult, b1HealthResult, systemStatsResult] = await Promise.all([
         fetchTasks().catch(() => ({ tasks: [] })),
         fetchStats().catch(() => defaultStats),
         fetchWorkerStatus().catch(() => null),
@@ -113,6 +139,7 @@ function Dashboard() {
         fetchWorkersStatus().catch(() => null),
         checkHealth().catch(() => null),
         checkBackupHealth().catch(() => ({ available: false })),
+        fetchSystemStats().catch(() => null),  // v4.2
       ]);
       setTasks(tasksData.tasks || []);
       setStats(statsData);
@@ -120,6 +147,7 @@ function Dashboard() {
       setPipelineModeState(modeData.mode);
       setWorkersData(workersResult);
       setWorkersLoading(false);
+      setSystemStats(systemStatsResult);  // v4.2
       // Health status
       setHealthStatus({
         api: healthResult !== null,
@@ -139,43 +167,33 @@ function Dashboard() {
     }
   }, []);
 
-  // Charger les profils FFmpeg (une seule fois au démarrage)
-  const loadProfiles = useCallback(async () => {
-    try {
-      setProfilesLoading(true);
-      const profilesData = await fetchFFmpegProfiles();
-      setFfmpegProfiles(profilesData.profiles || []);
-      setActiveProfileId(profilesData.active_profile || 'dev_current');
-    } catch (err) {
-      console.error('Erreur chargement profils FFmpeg:', err);
-    } finally {
-      setProfilesLoading(false);
-    }
-  }, []);
-
   // Polling
   useEffect(() => {
     if (!authenticated) return;
 
     loadData();
-    loadProfiles(); // Charger les profils au démarrage
     const interval = setInterval(loadData, POLL_INTERVAL);
     return () => clearInterval(interval);
-  }, [authenticated, loadData, loadProfiles]);
+  }, [authenticated, loadData]);
 
   // Handlers
-  // Login handler - SSO: stocker le nom dans le cookie partagé
-  const handleLoginSuccess = (name: string) => {
+  // Login handler - SSO: stocker nom ET rôle dans les cookies partagés
+  const handleLoginSuccess = (name: string, role?: string) => {
     setUserNameCookie(name);  // Cookie SSO
     setUserNameState(name);   // State local
+    if (role) {
+      setUserRoleCookie(role);  // Cookie SSO
+      setUserRoleState(role);   // State local
+    }
     setAuthenticated(true);
   };
 
   // Logout handler - SSO: supprime les cookies partagés
   const handleLogout = () => {
-    logout();  // Supprime cookies SSO
+    logout();  // Supprime cookies SSO (token, user, role)
     setAuthenticated(false);
     setUserNameState('');
+    setUserRoleState('');
     setTasks([]);
     setStats(null);
   };
@@ -199,22 +217,7 @@ function Dashboard() {
     }
   };
 
-  // TODO: REMOVE FOR PRODUCTION - Debug/test only
-  const handleResetDb = async () => {
-    setIsResetting(true);
-    try {
-      const result = await resetDatabase();
-      toast.success(`Base nettoyée: ${result.deleted.tasks_deleted} tâches, ${result.deleted.files_deleted} fichiers supprimés`);
-      setSyncResult(null);
-      await loadData();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erreur reset');
-    } finally {
-      setIsResetting(false);
-    }
-  };
-
-  // TODO: REMOVE FOR PRODUCTION - Debug/test only
+  // Reset soft (préserve le cache dedup)
   const handleResetTasks = async () => {
     setIsResettingTasks(true);
     try {
@@ -272,22 +275,6 @@ function Dashboard() {
     }
   };
 
-  // Handler pour sélectionner un profil FFmpeg
-  const handleSelectProfile = async (profileId: string) => {
-    try {
-      const result = await setActiveFFmpegProfile(profileId);
-      setActiveProfileId(profileId);
-
-      if (result.warning) {
-        toast.warning(`Profil "${result.profile_name}" activé - ${result.warning}`);
-      } else {
-        toast.success(`Profil "${result.profile_name}" activé`);
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erreur changement profil');
-    }
-  };
-
   const handlePause = async (taskId: string) => {
     try {
       await pauseTask(taskId);
@@ -328,46 +315,6 @@ function Dashboard() {
     }
   };
 
-  const handlePauseQueue = async () => {
-    try {
-      await pauseProxyQueue();
-      toast.info('Queue proxy mise en pause');
-      await loadData();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erreur pause queue');
-    }
-  };
-
-  const handleResumeQueue = async () => {
-    try {
-      await resumeProxyQueue();
-      toast.info('Queue proxy reprise');
-      await loadData();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erreur reprise queue');
-    }
-  };
-
-  const handleStopWorker = async () => {
-    try {
-      await stopWorker();
-      toast.warning('Arrêt du worker demandé');
-      await loadData();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erreur arrêt worker');
-    }
-  };
-
-  const handleAllowWorker = async () => {
-    try {
-      await allowWorker();
-      toast.success('Worker autorisé à redémarrer');
-      await loadData();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erreur autorisation worker');
-    }
-  };
-
   // FFmpeg control handlers
   const handlePauseFFmpeg = async (taskId: string) => {
     try {
@@ -403,16 +350,6 @@ function Dashboard() {
   // Multi-Workers v1.0 Handlers
   // ==========================================================================
 
-  const handleSetWorkersCount = async (count: number) => {
-    try {
-      const result = await setWorkersActiveCount(count);
-      toast.success(result.message || `${result.active_count} worker(s) actif(s)`);
-      await loadData();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Erreur changement workers');
-    }
-  };
-
   const handlePauseWorker = async (workerId: number) => {
     try {
       await pauseWorker(workerId);
@@ -430,6 +367,26 @@ function Dashboard() {
       await loadData();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Erreur reprise worker');
+    }
+  };
+
+  const handleStopWorker = async (workerId: number) => {
+    try {
+      const result = await stopWorkerProcess(workerId);
+      toast.warning(`Worker ${workerId} arrêté${result.task_id ? ` (tâche ${result.task_id} en erreur)` : ''}`);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur arrêt worker');
+    }
+  };
+
+  const handleEnableWorker = async (workerId: number) => {
+    try {
+      await enableWorker(workerId);
+      toast.success(`Worker ${workerId} réactivé`);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur réactivation worker');
     }
   };
 
@@ -465,31 +422,22 @@ function Dashboard() {
       <div className={`hidden lg:block ${showSidebar ? '' : 'lg:hidden'}`}>
         <Sidebar
           stats={stats}
-          workerStatus={workerStatus}
           pipelineMode={pipelineMode}
           onModeChange={handleModeChange}
           onSync={handleSync}
           isSyncing={isSyncing}
           syncResult={syncResult}
-          onResetDb={handleResetDb}
-          isResetting={isResetting}
           onResetTasks={handleResetTasks}
           isResettingTasks={isResettingTasks}
-          onPauseQueue={handlePauseQueue}
-          onResumeQueue={handleResumeQueue}
-          onStopWorker={handleStopWorker}
-          onAllowWorker={handleAllowWorker}
-          ffmpegProfiles={ffmpegProfiles}
-          activeProfileId={activeProfileId}
-          profilesLoading={profilesLoading}
-          onSelectProfile={handleSelectProfile}
           workersData={workersData}
           workersLoading={workersLoading}
-          onSetWorkersCount={handleSetWorkersCount}
           onPauseWorker={handlePauseWorker}
           onResumeWorker={handleResumeWorker}
+          onStopWorker={handleStopWorker}
+          onEnableWorker={handleEnableWorker}
           onPauseAllWorkers={handlePauseAllWorkers}
           onResumeAllWorkers={handleResumeAllWorkers}
+          systemStats={systemStats}
         />
       </div>
 
@@ -500,31 +448,22 @@ function Dashboard() {
           <div className="absolute left-0 top-0 h-full">
             <Sidebar
               stats={stats}
-              workerStatus={workerStatus}
               pipelineMode={pipelineMode}
               onModeChange={handleModeChange}
               onSync={handleSync}
               isSyncing={isSyncing}
               syncResult={syncResult}
-              onResetDb={handleResetDb}
-              isResetting={isResetting}
               onResetTasks={handleResetTasks}
               isResettingTasks={isResettingTasks}
-              onPauseQueue={handlePauseQueue}
-              onResumeQueue={handleResumeQueue}
-              onStopWorker={handleStopWorker}
-              onAllowWorker={handleAllowWorker}
-              ffmpegProfiles={ffmpegProfiles}
-              activeProfileId={activeProfileId}
-              profilesLoading={profilesLoading}
-              onSelectProfile={handleSelectProfile}
               workersData={workersData}
               workersLoading={workersLoading}
-              onSetWorkersCount={handleSetWorkersCount}
               onPauseWorker={handlePauseWorker}
               onResumeWorker={handleResumeWorker}
+              onStopWorker={handleStopWorker}
+              onEnableWorker={handleEnableWorker}
               onPauseAllWorkers={handlePauseAllWorkers}
               onResumeAllWorkers={handleResumeAllWorkers}
+              systemStats={systemStats}
             />
           </div>
         </div>
@@ -534,9 +473,11 @@ function Dashboard() {
       <div className="flex-1 flex flex-col overflow-hidden">
         <Header
           userName={userName}
+          userRole={userRole}
           lastUpdate={lastUpdate}
           isLoading={isLoading}
           healthStatus={healthStatus}
+          systemStats={systemStats}
           onRefresh={loadData}
           onLogout={handleLogout}
           onToggleSidebar={() => setShowSidebar(!showSidebar)}
@@ -557,8 +498,8 @@ function Dashboard() {
             </div>
           )}
 
-          {/* Stats Cards - Compteurs informatifs */}
-          <StatsCards stats={stats} />
+          {/* v4.1: Configuration des priorités (zone dépliable) */}
+          <PriorityConfigPanel onConfigChange={loadData} />
 
           {/* Smart Sorter - Affichage des tâches avec groupement et filtres */}
           <SmartSorter
@@ -575,6 +516,7 @@ function Dashboard() {
             onPauseFFmpeg={handlePauseFFmpeg}
             onResumeFFmpeg={handleResumeFFmpeg}
             onKillTask={handleKillTask}
+            onPriorityChange={loadData}
           />
         </main>
       </div>

@@ -333,6 +333,9 @@ def sync_job_to_task(job: Dict[str, Any]) -> Optional[int]:
         project_name = "UNKNOWN_PROJECT"
 
     # Créer la tâche avec toutes les infos B1
+    # v4.1: Récupérer la config priorités pour calcul initial correct
+    priority_config = db.queues.get_priority_config()
+
     try:
         task_id = db.tasks.create_task(
             b1_job_id=job_id,
@@ -345,6 +348,7 @@ def sync_job_to_task(job: Dict[str, Any]) -> Optional[int]:
             card_label=job.get("card_label") or job.get("source_name"),
             b1_expected_files=expected_files,
             b1_expected_size=expected_size,
+            priority_config=priority_config,
         )
 
         logger.info(
@@ -457,6 +461,9 @@ def create_task_from_folder(source_path: str) -> Optional[int]:
     sig_base = f"manual_{source_path}_{datetime.now().isoformat()}"
     b1_signature = hashlib.sha256(sig_base.encode()).hexdigest()[:16]
 
+    # v4.1: Récupérer la config priorités pour calcul initial correct
+    priority_config = db.queues.get_priority_config()
+
     try:
         task_id = db.tasks.create_task(
             b1_job_id=None,  # Pas de lien avec B1
@@ -469,6 +476,7 @@ def create_task_from_folder(source_path: str) -> Optional[int]:
             card_label=None,
             b1_expected_files=0,
             b1_expected_size=0,
+            priority_config=priority_config,
         )
 
         logger.info(

@@ -1560,6 +1560,574 @@ Soit pour une nuit de 15h de rushes : **~5-6 heures de traitement**
 | 2026-01-09 | **DÉCOUVERTE : 2 HYBRID simultanés = CONTRE-PRODUCTIF (ProRes <1x)** |
 | 2026-01-09 | Simulation production 6 fichiers / 3 workers : débit global 4.13x |
 | 2026-01-09 | **CONCLUSION : Encodeur GPU est le goulot, pas le décodeur** |
+| 2026-01-10 | Tests CPU Pinning systématiques - Phases 1 à 5 |
+| 2026-01-10 | **DÉCOUVERTE : GPU indépendant du CPU, 1 core suffit par worker GPU** |
+| 2026-01-10 | **DÉCOUVERTE : 2 sessions GPU = optimal (6x), 3 sessions = saturation (3.5x)** |
+| 2026-01-10 | Configuration optimale : 2 GPU workers sur cores 14+15, pas de HYBRID en parallèle |
+
+---
+
+## Tests CPU Pinning Systématiques
+
+### Date : 2026-01-10
+
+### Objectif
+
+Déterminer la configuration optimale de CPU pinning pour maximiser le throughput avec 1-3 workers en parallèle, en utilisant des fichiers de production réels.
+
+### Configuration matérielle
+
+- **CPU** : Intel Core i5-1240P
+  - P-cores (0-7) : 4 cœurs × 2 threads, jusqu'à 4.4 GHz
+  - E-cores (8-15) : 8 cœurs, jusqu'à 3.3 GHz
+- **GPU** : Intel Iris Xe Graphics
+
+### Fichiers de test
+
+| Fichier | Codec | Durée | Taille | Source |
+|---------|-------|-------|--------|--------|
+| FX3_H264_10bit.MP4 | H264 yuv422p10le 4K | **109s** | 2.7 GB | Sony FX3 |
+| FX6_HEVC_10bit.MP4 | HEVC yuv422p10le 4K | **130s** | 3.2 GB | Sony FX6 |
+| FX6_NEW.MP4 | HEVC yuv422p10le 4K | **113s** | 2.8 GB | Sony FX6 |
+
+---
+
+### Phase 1 : HYBRID Solo (FX3 H264 → CPU decode + GPU encode)
+
+Test de l'impact du nombre de cores sur le pipeline HYBRID.
+
+| Pinning | Cores | Speed | Variation |
+|---------|-------|-------|-----------|
+| 0-15 | 16 (tous) | **1.70x** | Référence |
+| 0-13 | 14 | 1.40x | -18% |
+| 0-11 | 12 | 1.35x | -21% |
+| 0-9 | 10 | 1.27x | -25% |
+| 8-15 | 8 (E-cores seuls) | **1.09x** | -36% |
+
+**Conclusion Phase 1** : Le pipeline HYBRID est très gourmand en CPU. La performance décroît linéairement avec le nombre de cores. Les E-cores seuls sont insuffisants.
+
+---
+
+### Phase 2 : GPU Solo (FX6 HEVC → GPU decode + GPU encode)
+
+Test de l'impact du CPU pinning sur le pipeline full GPU.
+
+| Pinning | Cores | Speed | Variation |
+|---------|-------|-------|-----------|
+| 0-15 | 16 (tous) | 3.73x | Référence |
+| 0-11 | 12 | 3.73x | 0% |
+| 8-15 | 8 (E-cores) | 3.77x | +1% |
+| 12-15 | 4 (E-cores) | **3.78x** | +1% |
+| 14-15 | 2 (E-cores) | **3.78x** | +1% |
+
+**DÉCOUVERTE MAJEURE** : Le GPU encoding est **totalement indépendant du CPU pinning**. Le GPU Intel Iris Xe fait tout le travail (decode VAAPI + encode HEVC_VAAPI). **2 cores suffisent** pour un worker GPU.
+
+---
+
+### Phase 3 : 2 GPU Workers en Parallèle
+
+Test de l'impact du partage vs séparation des cores CPU.
+
+| Config | Pinning | Cores/Worker | Speed/Worker | Total |
+|--------|---------|--------------|--------------|-------|
+| P3-1 Partagé | 12-15 / 12-15 | 4 partagés | 1.65x | **3.3x** |
+| P3-2 Split 2+2 | 12-13 / 14-15 | 2 dédiés | 2.98x | **~6.0x** |
+| P3-3 Split 4+4 | 8-11 / 12-15 | 4 dédiés | 2.98x | **~6.0x** |
+| **P3-bis Split 1+1** | **14 / 15** | **1 dédié** | **3.0x** | **~6.0x** |
+
+**DÉCOUVERTE MAJEURE** : Les cores CPU **dédiés** par worker sont essentiels, même pour GPU encoding. Le partage des mêmes cores cause du context switching qui ralentit le GPU de 45%.
+
+**1 core dédié par GPU worker suffit** pour maintenir la performance optimale.
+
+### Vérification avec fichiers différents
+
+Test avec deux fichiers FX6 de durées différentes pour confirmer les mesures :
+
+| Test | Fichier | Durée | Speed Solo | Speed Parallèle |
+|------|---------|-------|------------|-----------------|
+| Solo 1 | FX6 Original | 130s | **3.80x** | - |
+| Solo 2 | FX6 Nouveau | 113s | **3.83x** | - |
+| Parallèle | Les deux | 243s total | - | 3.09x + 3.03x |
+
+**Calcul du throughput :**
+- **Solo séquentiel** : 34s + 30s = 64s pour 243s → **3.8x**
+- **Parallèle** : 42s pour 243s → **5.79x** (+53%)
+
+---
+
+### Phase 5 : 1 HYBRID + 2 GPU en Parallèle
+
+Test de la configuration cible initiale (3 workers).
+
+| Config | Workers | HYBRID | GPU1 | GPU2 | Total |
+|--------|---------|--------|------|------|-------|
+| P5-1 Tout partagé | 0-15 | 0.94x | 1.33x | 1.33x | **3.6x** |
+| P5-2 Split 12/2/2 | 0-11/12-13/14-15 | 0.88x | 1.19x | 1.19x | **3.26x** |
+| P5-3 Split 14/1/1 | 0-13/14/15 | 0.89x | 1.21x | 1.21x | **3.31x** |
+| P5-4 HYBRID CPU-only | CPU/14/15 | 1.55x | 1.46x | 1.46x | **4.47x** |
+
+**DÉCOUVERTE CRITIQUE** : Avec 3 workers utilisant tous le GPU pour l'encodage, le throughput total (3.3-4.5x) est **inférieur** à 2 GPU seuls (6.0x).
+
+**Explication** : Le GPU Intel Iris Xe gère efficacement **2 sessions d'encodage simultanées**. Au-delà, la saturation GPU dégrade significativement les performances de tous les workers.
+
+---
+
+### Comparaison Globale des Configurations
+
+| Configuration | Workers | Throughput Total | vs 2 GPU |
+|---------------|---------|------------------|----------|
+| **2 GPU (split 1+1)** | 2 | **6.0x** | Référence |
+| 2 GPU (split 2+2) | 2 | 6.0x | = |
+| 1 HYBRID CPU + 2 GPU | 3 | 4.47x | -26% |
+| 2 GPU (partagé) | 2 | 3.3x | -45% |
+| 1 HYBRID + 1 GPU | 2 | 3.33x | -44% |
+| 1 HYBRID + 2 GPU | 3 | 3.31x | -45% |
+| 1 HYBRID CPU + 1 GPU | 2 | 3.14x | -48% |
+
+---
+
+### Conclusions des Tests du 2026-01-10
+
+#### Découvertes clés
+
+1. **GPU encoding = indépendant du CPU** : Le GPU fait tout le travail, 1-2 cores CPU suffisent par worker GPU.
+
+2. **Cores dédiés = essentiels** : Même pour GPU, le partage de cores cause -45% de performance (context switching).
+
+3. **2 sessions GPU = optimal** : L'Intel Iris Xe est optimisé pour 2 encodages simultanés. Au-delà, saturation.
+
+4. **3 workers = contre-productif** : Ajouter un 3ème worker (HYBRID ou GPU) dégrade le throughput total.
+
+#### Configuration Optimale Révisée
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│              CONFIGURATION OPTIMALE (RÉVISÉE 2026-01-10)                │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  Worker GPU 1              Worker GPU 2              (Worker HYBRID)    │
+│  ─────────────             ─────────────             ─────────────────  │
+│  Pinning: core 14          Pinning: core 15          DÉSACTIVÉ          │
+│  Pipeline: GPU_FULL        Pipeline: GPU_FULL        (ou séquentiel)    │
+│  Fichiers: HEVC            Fichiers: HEVC                               │
+│                                                                         │
+│  Vitesse: ~3.0x            Vitesse: ~3.0x            -                  │
+│                                                                         │
+│  THROUGHPUT TOTAL: ~6.0x                                                │
+│                                                                         │
+│  Cores 0-13 : LIBRES pour système, transferts Thunderbolt, etc.         │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+#### Commandes avec pinning optimal
+
+```bash
+# Worker GPU 1 (core 14)
+docker exec <container> taskset -c 14 ffmpeg \
+  -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 -hwaccel_output_format vaapi \
+  -i "<input_hevc>" \
+  -vf "scale_vaapi=w=1280:h=720:format=nv12" \
+  -c:v hevc_vaapi -global_quality 28 -c:a copy "<output>"
+
+# Worker GPU 2 (core 15)
+docker exec <container> taskset -c 15 ffmpeg \
+  -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 -hwaccel_output_format vaapi \
+  -i "<input_hevc>" \
+  -vf "scale_vaapi=w=1280:h=720:format=nv12" \
+  -c:v hevc_vaapi -global_quality 28 -c:a copy "<output>"
+```
+
+#### Impact sur la stratégie de production
+
+| Ancien modèle (1 HYBRID + 2 GPU) | Nouveau modèle (2 GPU only) |
+|----------------------------------|------------------------------|
+| Throughput: ~3.5x | Throughput: **~6.0x** |
+| 3 workers actifs | 2 workers actifs |
+| Mix fichiers GPU/HYBRID | Fichiers GPU uniquement |
+| Cores 0-11 occupés par HYBRID | Cores 0-13 libres |
+
+**Recommandation** : Pour les sources H264 10-bit (FX3) ou ProRes, les traiter **séquentiellement** après les fichiers HEVC, plutôt qu'en parallèle. Cela évite la saturation GPU et maintient un throughput optimal.
+
+---
+
+## Tests Approfondis - 2026-01-11
+
+Suite aux tests du 2026-01-10, tests approfondis pour valider la configuration finale et optimiser les paramètres FFmpeg pour la production.
+
+### Objectifs de cette session
+
+1. Refaire tous les tests depuis le début pour assurer la cohérence
+2. Tester l'impact des paramètres FFmpeg recommandés
+3. Valider la configuration finale 2 workers
+
+### Fichiers de test
+
+| Fichier | Codec | Durée | Pipeline |
+|---------|-------|-------|----------|
+| FX6_HEVC_10bit.MP4 | HEVC 10-bit | 130s | GPU_FULL possible |
+| FX3_H264_10bit.MP4 | H264 10-bit | 109s | HYBRID requis |
+| FX6_NEW.MP4 | HEVC 10-bit | 113s | GPU_FULL possible |
+
+---
+
+### Phase A : Baselines (Solo)
+
+Tests individuels pour établir les références.
+
+| Test | Fichier | Pipeline | Pinning | Vitesse |
+|------|---------|----------|---------|---------|
+| A1 | FX6 HEVC | GPU_FULL | core 15 | **3.80x** |
+| A2 | FX3 H264 | HYBRID | cores 0-14 | **1.37x** |
+| A3 | FX6_NEW | GPU_FULL | core 14 | **3.83x** |
+
+**Constat** : Performance GPU stable (~3.8x), HYBRID limité par CPU decode (~1.4x).
+
+---
+
+### Phase B : 2x GPU Parallèle
+
+| Test | Config | Pinning | W1 | W2 | Total |
+|------|--------|---------|----|----|-------|
+| B1 | 2x GPU | 14 / 15 | 3.09x | 3.02x | **5.8x** |
+
+**Confirmation** : Deux workers GPU en parallèle atteignent ~6x de throughput.
+
+---
+
+### Phase C : Tests Combinés HYBRID + GPU
+
+Tests systématiques pour comprendre l'interaction entre pipelines.
+
+| Test | Configuration | Pinning | W1 | W2 | Total | Observation |
+|------|---------------|---------|----|----|-------|-------------|
+| C1 | HYBRID + GPU | 0-14 / 15 | 1.20x | 1.68x | **2.6x** | GPU très impacté |
+| C3 | 2x HYBRID | 0-14 / 0-14 | 0.71x | 0.61x | **1.2x** | CATASTROPHE |
+| C4 | HYBRID(4c) + GPU | 0-3 / 15 | 0.69x | 3.80x | **1.5x** | CPU bottleneck |
+| C5 | CPU(libx264) + GPU | 0-14 / 15 | 1.58x | 1.72x | **2.5x** | GPU encore impacté |
+| C6 | CPU(P-cores) + GPU(E-core) | 0-7 / 15 | 1.17x | 3.85x | **2.6x** | Séparation P/E fonctionne |
+| C7 | 2x GPU (E-cores) | 14 / 15 | 3.10x | 3.03x | **5.8x** | Confirmé |
+| C8 | HYBRID + GPU | 0-13 / 14-15 | 1.22x | 2.63x | **2.7x** | GPU légèrement impacté |
+| C9 | GPU + GPU | 0-13 / 14-15 | 3.05x | 2.98x | **5.7x** | Pinning large OK pour GPU |
+| C10 | 2x HYBRID séq. | 0-13 / 0-13 | 1.27x | 1.08x | **1.17x** | Pire que séquentiel |
+| C11 | HYBRID(HQ) + GPU | 0-13 / 14-15 | 1.14x | 1.34x | **2.5x** | 1080p HQ impacte |
+
+#### Découvertes clés Phase C
+
+1. **2x HYBRID = catastrophe** : Le parallélisme HYBRID dégrade les performances (-54% vs séquentiel)
+2. **HYBRID impacte le GPU** : Même avec pinning séparé, le GPU perd 30-55% de performance
+3. **Séparation P-cores/E-cores aide** : Le GPU retrouve sa pleine puissance avec isolation stricte
+4. **Le GPU tolère un pinning large** : C9 montre que GPU(0-13) = GPU(14-15) en performance
+
+---
+
+### Tests avec Paramètres Production (1080p q20 Main10)
+
+Correction des tests précédents qui utilisaient 720p q28.
+
+| Test | Config | Pinning | W1 | W2 | Total |
+|------|--------|---------|----|----|-------|
+| REAL-A1 | 1x GPU | 15 | **3.78x** | - | 3.78x |
+| REAL-B1 | 2x GPU | 14 / 15 | 2.62x | 2.50x | **4.9x** |
+| REAL-C8 | HYBRID + GPU | 0-13 / 14-15 | 1.32x | 1.48x | **2.7x** |
+
+**Important** : Avec les paramètres production (1080p q20), le throughput 2x GPU passe de 5.8x à 4.9x.
+
+---
+
+### Optimisation Paramètres FFmpeg
+
+Tests individuels pour mesurer l'impact de chaque paramètre sur un encodage GPU solo.
+
+#### Configuration de référence (BASE)
+
+```bash
+taskset -c 15 ffmpeg -y -hide_banner \
+  -hwaccel vaapi -hwaccel_output_format vaapi -hwaccel_device /dev/dri/renderD128 \
+  -i FX6_HEVC_10bit.MP4 \
+  -vf "scale_vaapi=w=1920:h=1080:format=p010" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 30 \
+  -c:a copy -f mov output.mov
+```
+
+| Test | Modification | Vitesse | Taille | Delta taille |
+|------|--------------|---------|--------|--------------|
+| BASE | p010 main10 q20 g30 | 3.78x | 59 Mo | Référence |
+| T1 | g=1 (All-Intra) | 3.76x | 477 Mo | **+708%** |
+| T2 | low_power=1 | 3.79x | 59 Mo | = |
+| T3 | q=25 | 3.78x | 37 Mo | **-37%** |
+| T4 | nv12 (8-bit) | 3.79x | 66 Mo | +12% |
+| T5 | g=60 | 3.78x | 50 Mo | **-15%** |
+| T6 | 720p | 3.78x | 39 Mo | -34% |
+| T7 | q25+g60+low_power | 3.78x | 33 Mo | **-44%** |
+
+#### Découvertes Paramètres
+
+1. **Vitesse constante** : Le GPU encode à ~3.78x quelle que soit la qualité, résolution ou GOP
+2. **low_power=1** : Aucun impact négatif, économise probablement de l'énergie
+3. **g=60** : Réduit la taille de 15% sans impact vitesse (GOP optimal pour proxies)
+4. **g=1 (All-Intra)** : Catastrophe pour la taille (+708%), aucun intérêt
+5. **q=25 vs q=20** : 37% de taille en moins, qualité suffisante pour proxies review
+
+---
+
+### Tests Paramètres Avancés
+
+#### ICQ Mode (Rate Control)
+
+```bash
+# Tentative d'utiliser ICQ (Intelligent Constant Quality)
+-rc_mode ICQ -global_quality 20
+```
+
+**Résultat** : ÉCHEC - "Driver does not support ICQ RC mode"
+
+Le driver Intel VAAPI supporte uniquement : `CQP`, `CBR`, `VBR`, `QVBR`.
+Le mode par défaut avec `-global_quality` est suffisant.
+
+#### hwaccel_output_format vaapi
+
+| Test | Configuration | Résultat |
+|------|---------------|----------|
+| T8 | SANS hwaccel_output_format | **ÉCHEC** |
+| T9 | scale_vaapi=1920:1080 (court) | **ÉCHEC** sur source 10-bit |
+| T9b | scale_vaapi=1920:1080:format=p010 | **OK** - 3.78x |
+
+**Conclusion critique** : `-hwaccel_output_format vaapi` est **OBLIGATOIRE** pour le pipeline zero-copy.
+Sans lui, scale_vaapi ne peut pas traiter les frames.
+
+Le format de sortie doit être explicite pour les sources 10-bit :
+- Source 10-bit → `:format=p010`
+- Source 8-bit → `:format=nv12`
+
+---
+
+### Configuration Finale Production
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│           CONFIGURATION OPTIMALE FINALE (2026-01-11)                    │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  PARAMÈTRES COMMUNS (tous workers)                                      │
+│  ══════════════════════════════════                                     │
+│  • Codec: hevc_vaapi                                                    │
+│  • Résolution: 1920x1080                                                │
+│  • Profil: main10 (10-bit)                                              │
+│  • Qualité: global_quality 20                                           │
+│  • GOP: g=60                                                            │
+│  • Mode: low_power=1                                                    │
+│  • Audio: copy                                                          │
+│  • Container: MOV                                                       │
+│                                                                         │
+│  Worker 1 (HYBRID)            Worker 2 (GPU_FULL)         Worker 3      │
+│  ─────────────────            ───────────────────         ────────      │
+│  Pinning: 0-13                Pinning: 14-15              DÉSACTIVÉ     │
+│  Décodage: CPU                Décodage: GPU (VAAPI)                     │
+│  Encodage: GPU (hwupload)     Encodage: GPU (VAAPI)                     │
+│  Fichiers: H264 10-bit,       Fichiers: HEVC (tous)                     │
+│            ProRes, fallback                                             │
+│                                                                         │
+│  Vitesse: ~1.3x               Vitesse: ~3.0x              -             │
+│                                                                         │
+│  STRATÉGIE :                                                            │
+│  • Priorité GPU_FULL pour tous les fichiers HEVC                        │
+│  • HYBRID uniquement pour H264 10-bit ou fallback                       │
+│  • Jamais 2 workers en parallèle sur des fichiers différents            │
+│                                                                         │
+│  THROUGHPUT ESTIMÉ :                                                    │
+│  • 2x GPU (HEVC only): ~4.9x                                            │
+│  • HYBRID + GPU (mix): ~2.7x                                            │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### Commandes FFmpeg Production
+
+#### Worker 1 - HYBRID (CPU decode + GPU encode)
+
+```bash
+taskset -c 0-13 ffmpeg -y -hide_banner \
+  -i "<input_h264_10bit>" \
+  -vaapi_device /dev/dri/renderD128 \
+  -vf "scale=1920:1080,format=p010le,hwupload" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 60 \
+  -c:a copy -f mov "<output>.mov"
+```
+
+#### Worker 2 - GPU_FULL (GPU decode + GPU encode)
+
+```bash
+taskset -c 14-15 ffmpeg -y -hide_banner \
+  -hwaccel vaapi -hwaccel_output_format vaapi -hwaccel_device /dev/dri/renderD128 \
+  -i "<input_hevc>" \
+  -vf "scale_vaapi=w=1920:h=1080:format=p010" \
+  -c:v hevc_vaapi -profile:v main10 -global_quality 20 -g 60 -low_power 1 \
+  -c:a copy -f mov "<output>.mov"
+```
+
+---
+
+### Synthèse des Apprentissages
+
+| Découverte | Impact | Action |
+|------------|--------|--------|
+| GPU constant ~3.78x | Qualité/résolution n'affectent pas vitesse | Encoder en 1080p HQ sans pénalité |
+| 2 sessions GPU max | Au-delà, saturation | Limiter à 2 workers |
+| HYBRID impacte GPU | Contention bus mémoire | Éviter mix HYBRID+GPU |
+| low_power=1 neutre | Aucun impact mesurable | Activer systématiquement |
+| g=60 optimal | -15% taille, 0% vitesse | GOP 60 pour tous |
+| hwaccel_output_format requis | Pipeline zero-copy | Obligatoire pour GPU_FULL |
+| ICQ non supporté | Driver Intel limité | Utiliser mode par défaut |
+
+---
+
+## Test Production Réel - 2026-01-11
+
+### Configuration du Test
+
+Test en conditions réelles avec 8 tâches chargées depuis B1 (30 fichiers au total).
+
+| Worker | Cores | Pipeline | Rôle |
+|--------|-------|----------|------|
+| Worker 1 (Mixte) | 0-13 | ANY | Prend TOUTES les tâches, cascade fallback |
+| Worker 2 (GPU) | 14-15 | GPU | Uniquement tâches GPU compatibles |
+
+**Paramètres FFmpeg:** HEVC 1080p Main10 q20 g60 low_power=1
+
+---
+
+### Résultats Worker 1 (HYBRID/Mixte)
+
+| # | Fichier | Codec | Durée Source | Encodage | Vitesse |
+|---|---------|-------|--------------|----------|---------|
+| 1 | A001C0001_251218_R04B02.MOV | ProRes | 1427.2s (23m47s) | 826.9s | **1.73x** |
+| 2 | A001C0002_251218_R04B02.MOV | H264 10-bit | 2156.1s (35m56s) | 1028.7s | **2.10x** |
+| 3 | A0001.MP4 | H264 10-bit | 1429.4s (23m49s) | 724.8s | **1.97x** |
+| 4 | A0002.MP4 | H264 10-bit | 2157.6s (35m58s) | 1102.2s | **1.96x** |
+| 5 | fichier_fx3.MP4 | H264 10-bit | 109.0s (1m49s) | 91.5s | **1.19x** |
+
+**Totaux Worker 1:**
+- Durée source: **7279.3s (2h01m19s)**
+- Temps encodage: **3774.2s (1h02m54s)**
+- **Vitesse moyenne: 1.93x**
+
+---
+
+### Résultats Worker 2 (GPU_FULL)
+
+| # | Fichier | Codec | Durée Source | Encodage | Vitesse |
+|---|---------|-------|--------------|----------|---------|
+| 1 | 1000010124-stabilized.mp4 | H264 8-bit | 9.0s | 2.5s | **3.59x** |
+| 2 | 1000010145-stabilized.mp4 | H264 8-bit | 16.4s | 3.5s | **4.67x** |
+| 3 | fichier_fx6.MP4 | HEVC | 129.6s | 153.7s | **0.84x** |
+| 4 | C0122.MP4 | HEVC | 1.9s | 4.5s | **0.43x** |
+| 5 | C0130.MP4 | HEVC | 4.8s | 8.5s | **0.56x** |
+| 6 | C0136.MP4 | HEVC | 5.8s | 10.6s | **0.55x** |
+| 7 | C0118.MP4 | HEVC | 6.2s | 11.6s | **0.54x** |
+| 8 | C0127.MP4 | HEVC | 6.2s | 10.6s | **0.59x** |
+| 9 | C0120.MP4 | HEVC | 6.7s | 12.1s | **0.56x** |
+| 10 | C0123.MP4 | HEVC | 7.2s | 13.5s | **0.53x** |
+| 11 | C0117.MP4 | HEVC | 7.7s | 14.0s | **0.55x** |
+| 12 | C0129.MP4 | HEVC | 8.2s | 14.0s | **0.58x** |
+| 13 | C0125.MP4 | HEVC | 9.1s | 15.5s | **0.59x** |
+| 14 | C0124.MP4 | HEVC | 9.6s | 17.0s | **0.56x** |
+| 15 | C0126.MP4 | HEVC | 10.1s | 16.5s | **0.61x** |
+| 16 | C0121.MP4 | HEVC | 11.0s | 20.0s | **0.55x** |
+| 17 | C0132.MP4 | HEVC | 11.0s | 17.6s | **0.63x** |
+| 18 | C0119.MP4 | HEVC | 11.5s | 20.1s | **0.57x** |
+| 19 | C0128.MP4 | HEVC | 12.0s | 21.6s | **0.56x** |
+| 20 | C0131.MP4 | HEVC | 13.4s | 25.1s | **0.54x** |
+| 21 | C0134.MP4 | HEVC | 14.4s | 30.9s | **0.47x** |
+| 22 | C0133.MP4 | HEVC | 17.8s | 32.7s | **0.54x** |
+| 23 | C0135.MP4 | HEVC | 19.7s | 35.7s | **0.55x** |
+| 24 | A0138.MP4 | HEVC | 95.0s | 166.3s | **0.57x** |
+| 25 | A0137.MP4 | HEVC | 112.8s | 160.8s | **0.70x** |
+| - | A0137.MP4 (DEDUP) | - | 112.8s | 1.2s | **copie** |
+
+**Totaux Worker 2:**
+- Durée source: **547.2s (9m07s)** + 112.8s DEDUP = **660.0s (11m00s)**
+- Temps encodage: **859.0s (14m19s)**
+- **Vitesse moyenne: 0.64x** (avec contention GPU)
+
+---
+
+### Vitesses par Type de Source
+
+| Type | Fichiers | Durée Totale | Vitesse Moyenne |
+|------|----------|--------------|-----------------|
+| ProRes FX6 (HYBRID) | 1 | 23m47s | **1.73x** |
+| H264 10-bit (HYBRID fallback) | 4 | 1h37m32s | **1.97x** |
+| H264 8-bit (GPU sans contention) | 2 | 25s | **4.13x** |
+| HEVC FX6 (GPU avec contention) | 23 | 8m42s | **0.56x** |
+
+---
+
+### Résumé Global
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         RÉSUMÉ GLOBAL DU TEST                           │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  DURÉE WALL-CLOCK (réelle)                                              │
+│  ═════════════════════════                                              │
+│  Début  : 2026-01-10 23:24:20                                           │
+│  Fin    : 2026-01-11 00:27:28                                           │
+│  Total  : 1h 03min 08s (3788s)                                          │
+│                                                                         │
+│  CONTENU TRAITÉ                                                         │
+│  ═════════════════                                                      │
+│  Worker 1 : 2h01m19s de rushes                                          │
+│  Worker 2 : 11m00s de rushes (dont 1m53s DEDUP)                         │
+│  TOTAL    : 2h12m19s de rushes (7939s)                                  │
+│                                                                         │
+│  VITESSE GLOBALE (THROUGHPUT)                                           │
+│  ════════════════════════════                                           │
+│  7939s traités en 3788s = 2.10x temps réel                              │
+│                                                                         │
+│  FICHIERS                                                               │
+│  ════════                                                               │
+│  Total: 30 fichiers (5 HYBRID + 25 GPU + 1 DEDUP)                       │
+│  Échecs: 0 (tous les fallbacks ont réussi)                              │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+### Analyse Contention GPU
+
+| Phase | Période | Worker 2 Vitesse | Cause |
+|-------|---------|------------------|-------|
+| Avant contention | 23:24 - 23:24 | **4.13x** | GPU seul |
+| Pendant contention | 23:24 - 00:27 | **0.56x** | HYBRID utilise GPU encode |
+
+**Impact mesuré:** Quand HYBRID tourne, GPU_FULL passe de **4.13x → 0.56x** (perte de 86%)
+
+---
+
+### Validation des Fonctionnalités
+
+| Fonctionnalité | Statut | Détails |
+|----------------|--------|---------|
+| Cascade Fallback | **OK** | GPU_FULL → HYBRID fonctionne automatiquement |
+| DEDUP Cache | **OK** | Hash identique détecté, copie en 1.2s |
+| Pipeline ANY | **OK** | Worker 1 prend toutes les tâches |
+| Pipeline GPU | **OK** | Worker 2 réservé aux tâches GPU compatibles |
+| HEVC Main10 | **OK** | Tous les proxies en 1080p HEVC 10-bit |
+
+---
+
+### Conclusions Test Production
+
+1. **Throughput global 2.10x** en conditions réelles avec contention GPU
+2. **HYBRID solo performant** : ~2x temps réel quand GPU non contended
+3. **Contention GPU confirmée** : Impact majeur (-86%) quand HYBRID + GPU_FULL parallèles
+4. **Cascade fallback fiable** : Tous les H264 10-bit redirigés vers HYBRID avec succès
+5. **DEDUP fonctionnel** : Économie de temps sur fichiers déjà traités
+
+**Recommandation** : Pour maximiser le throughput, éviter le parallélisme HYBRID + GPU_FULL. Privilégier un seul worker GPU actif ou séquentialiser les pipelines.
 
 ---
 

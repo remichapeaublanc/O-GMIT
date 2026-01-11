@@ -1,97 +1,31 @@
-// Formulaire de connexion
-import { useState } from 'react';
-// v13.3: Film retiré (remplacé par emoji)
-import { Loader2, AlertCircle } from 'lucide-react';
-import { login, AuthResponse } from '../services/api';
+/**
+ * LoginForm B2 Prep
+ * v13.0: Utilise le composant partagé avec configuration B2
+ */
+
+import { LoginForm as SharedLoginForm } from '../shared/auth';
 
 interface LoginFormProps {
-  onLoginSuccess: (tokenName: string) => void;
+  onLoginSuccess: (name: string, role?: string) => void;
 }
+
+// Configuration spécifique B2 Prep
+const B2_CONFIG = {
+  title: 'B2 Prep Dashboard',
+  subtitle: 'Préparation des fichiers',
+  icon: '🎬',
+  version: 'O-GMIT v13.0 - B2 Prep',
+  placeholder: 'Entrez votre token...',
+  showRememberMe: false,
+};
 
 export function LoginForm({ onLoginSuccess }: LoginFormProps) {
-  const [token, setToken] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!token.trim()) {
-      setError('Veuillez entrer un token');
-      return;
-    }
-
-    setIsLoading(true);
-    setError(null);
-
-    try {
-      const result: AuthResponse = await login(token.trim());
-      if (result.valid) {
-        onLoginSuccess(result.token_name || 'Utilisateur');
-      } else {
-        setError(result.message || 'Token invalide');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur de connexion');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   return (
-    <div className="min-h-screen bg-ogmit-bg flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        {/* Logo - v13.3: Charte graphique unifiee */}
-        <div className="text-center mb-8">
-          <div className="flex items-center justify-center gap-3 mb-4">
-            <span className="text-5xl">🎬</span>
-          </div>
-          <h1 className="text-2xl font-bold text-ogmit-text">Preparation des fichiers</h1>
-        </div>
-
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="bg-ogmit-card border border-ogmit-border rounded-lg p-6">
-          <div className="mb-4">
-            <label htmlFor="token" className="block text-sm font-medium text-ogmit-text mb-2">
-              Token d'accès
-            </label>
-            <input
-              id="token"
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="Entrez votre token..."
-              className="w-full px-4 py-3 bg-ogmit-bg border border-ogmit-border rounded-lg text-ogmit-text placeholder-ogmit-text-muted focus:outline-none focus:border-ogmit-accent transition-colors"
-              autoFocus
-            />
-          </div>
-
-          {error && (
-            <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-lg flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
-              <span className="text-sm text-red-400">{error}</span>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={isLoading}
-            className="w-full py-3 bg-ogmit-accent hover:bg-ogmit-accent-hover disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2"
-          >
-            {isLoading ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Connexion...
-              </>
-            ) : (
-              'Se connecter'
-            )}
-          </button>
-        </form>
-
-        <p className="text-center text-xs text-ogmit-text-muted mt-6">
-          Prep Dashboard v3.0
-        </p>
-      </div>
-    </div>
+    <SharedLoginForm
+      config={B2_CONFIG}
+      onLoginSuccess={(name, role) => onLoginSuccess(name, role)}
+    />
   );
 }
+
+export default LoginForm;

@@ -29,6 +29,7 @@ export type TaskStatus =
   | 'COMPLETED'         // Toutes étapes terminées
   | 'DONE'              // Alias COMPLETED (API v3)
   | 'COMPLETED_WITH_ERRORS'  // Terminé mais certains fichiers en erreur
+  | 'DONE_WITH_ERRORS'  // Alias COMPLETED_WITH_ERRORS (API v3)
   // États spéciaux
   | 'PAUSED'            // Mis en pause par l'utilisateur (queue)
   | 'ERROR';            // Erreur bloquante
@@ -48,14 +49,34 @@ export type FileType =
   | 'system'            // Fichier système (.DS_Store, etc.)
   | 'other';            // Autre
 
-export type Priority = 0 | 1 | 2 | 3 | 4;
+// v4.1: Priorités dynamiques (0-5)
+// 0 = Pause (jamais traité), 1-5 = actif (5 = max)
+export type Priority = 0 | 1 | 2 | 3 | 4 | 5;
 export const PRIORITY_LABELS: Record<Priority, string> = {
-  0: 'URGENT',
-  1: 'HIGH',
-  2: 'NORMAL',
-  3: 'LOW',
-  4: 'BATCH'
+  0: 'PAUSE',
+  1: 'TRÈS BAS',
+  2: 'BAS',
+  3: 'NORMAL',
+  4: 'HAUT',
+  5: 'URGENT'
 };
+
+// Couleurs des pastilles de priorité (TailwindCSS)
+export const PRIORITY_COLORS: Record<Priority, string> = {
+  0: 'bg-gray-400 text-gray-800',
+  1: 'bg-green-200 text-green-800',
+  2: 'bg-green-300 text-green-800',
+  3: 'bg-green-400 text-white',
+  4: 'bg-green-500 text-white',
+  5: 'bg-green-600 text-white'
+};
+
+// Configuration des priorités
+export interface PriorityConfig {
+  disable_guest_proxies: boolean;
+  priority_operators: string[];
+  priority_cameras: string[];
+}
 
 // =============================================================================
 // INTERFACES
@@ -67,7 +88,14 @@ export interface PrepTask {
   source_path: string;          // Chemin des rushes
   source_type: string;          // backup, manual
   status: TaskStatus;           // Statut workflow manuel
-  priority: Priority;           // 0=URGENT, 1=HIGH, 2=NORMAL, 3=LOW, 4=BATCH
+
+  // v4.1: Priorités dynamiques
+  calculated_priority: Priority;  // Priorité finale (0-5)
+  priority_offset: number;        // Ajustement manuel
+  is_guest: boolean;              // True si opérateur invité (nom-XX)
+
+  // Legacy (rétrocompatibilité)
+  priority?: Priority;            // Déprécié, utiliser calculated_priority
 
   // Métadonnées
   operator_name?: string;       // Nom du cadreur
@@ -423,6 +451,7 @@ export const isStepCompleted = (status: TaskStatus, step: Step): boolean => {
     COMPLETED: 3,         // proxy terminé
     DONE: 3,              // alias COMPLETED
     COMPLETED_WITH_ERRORS: 3,
+    DONE_WITH_ERRORS: 3,  // alias COMPLETED_WITH_ERRORS
     PAUSED: 0,            // On ne sait pas où on en est
     ERROR: 0,
   };
@@ -464,7 +493,8 @@ export interface EncodingProgress {
   rush_id: string | null;           // ID du rush en cours
   current_file: string | null;      // Nom du fichier en cours
   progress_percent: number;         // Pourcentage (0-100)
-  progress_eta_seconds: number;     // ETA en secondes
+  progress_eta_seconds: number;     // ETA fichier en cours (secondes)
+  task_global_eta_seconds: number;  // v4.0.1: ETA global tâche (secondes)
   encoding_speed: number;           // Vitesse (1.0 = temps réel, 2.0 = 2x)
   source_duration_ms: number;       // Durée du fichier source
   timestamp: string;                // Timestamp de la mise à jour

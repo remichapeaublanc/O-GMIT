@@ -18,7 +18,9 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from typing import Optional, List, Dict
 from datetime import datetime
+from pathlib import Path
 import os
+import json
 import logging
 
 from config import get_edit_config, get_cors_origins
@@ -1245,6 +1247,43 @@ async def delete_generated_file(
         return {"success": True, "message": f"Fichier {safe_filename} supprimé"}
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"Erreur suppression: {e}")
+
+
+# ============================================================
+# System Stats (v1.1.0 - Stats Unraid partagées)
+# ============================================================
+
+SYSTEM_STATS_FILE = Path(DATA_DIR) / "system_stats.json"
+
+
+@app.get("/api/system/stats")
+async def get_system_stats(token_info: Dict = Depends(verify_token)):
+    """
+    Récupère les statistiques système Unraid depuis le fichier JSON partagé.
+    Ce fichier est mis à jour toutes les 5 secondes par system_stats_daemon.sh.
+    """
+    try:
+        if SYSTEM_STATS_FILE.exists():
+            with open(SYSTEM_STATS_FILE, "r") as f:
+                data = json.load(f)
+            return {
+                "status": "ok",
+                "cpu_percent": data.get("cpu_percent", 0),
+                "gpu_percent": data.get("gpu_percent", 0),
+                "temp_cpu": data.get("temp_cpu"),
+                "temp_mb": data.get("temp_mb"),
+                "temp_nvme": data.get("temp_nvme"),
+                "net_rx_speed": data.get("net_rx_speed", 0),
+                "net_tx_speed": data.get("net_tx_speed", 0),
+                "disk_used_bytes": data.get("disk_used_bytes", 0),
+                "disk_total_bytes": data.get("disk_total_bytes", 0),
+                "timestamp": data.get("timestamp"),
+            }
+        else:
+            return {"status": "error", "error": "Stats file not found"}
+    except Exception as e:
+        logger.error(f"Erreur lecture stats système: {e}")
+        return {"status": "error", "error": str(e)}
 
 
 if __name__ == "__main__":

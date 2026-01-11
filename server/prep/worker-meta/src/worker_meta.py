@@ -153,6 +153,10 @@ class FileResult:
     file_created_at: Optional[str] = None
     file_modified_at: Optional[str] = None
 
+    # v4.0: Worker Strategy - Pipeline et codec source
+    pipeline_type: Optional[str] = None           # 'GPU' ou 'HYBRID'
+    codec_source: Optional[str] = None            # 'hevc', 'h264_8bit', 'h264_10bit', 'prores', etc.
+
     # Informations classification
     is_in_proxy_folder: bool = False
     confidence: str = "high"
@@ -755,6 +759,80 @@ def classify_video_by_resolution(
 
 
 # =============================================================================
+# v4.0: Classification Codec → Pipeline Type
+# =============================================================================
+
+def determine_pipeline_type(
+    codec_video: Optional[str],
+    pix_fmt: Optional[str],
+    bit_depth: Optional[int]
+) -> Tuple[str, str]:
+    """
+    Détermine le type de pipeline d'encodage optimal pour un fichier vidéo.
+
+    v4.0 Worker Strategy:
+    - GPU: Codecs supportés par VAAPI decode (hevc, h264 8-bit, vp9, av1)
+    - HYBRID: Codecs nécessitant décodage CPU (h264 10-bit/4:2:2, prores, dnxhd, etc.)
+
+    Args:
+        codec_video: Codec vidéo (ex: 'hevc', 'h264', 'prores')
+        pix_fmt: Format pixel (ex: 'yuv420p', 'yuv422p10le')
+        bit_depth: Profondeur de bits (8, 10, 12)
+
+    Returns:
+        Tuple[pipeline_type, codec_source]
+        - pipeline_type: 'GPU' ou 'HYBRID'
+        - codec_source: Classification du codec source (ex: 'hevc', 'h264_8bit', 'h264_10bit', 'prores')
+    """
+    if not codec_video:
+        return "GPU", "unknown"
+
+    codec = codec_video.lower()
+    pix = (pix_fmt or "").lower()
+
+    # Codecs avec décodage GPU VAAPI supporté
+    gpu_decode_codecs = ['hevc', 'h265', 'vp9', 'av1']
+
+    # H264: dépend du format pixel et bit depth
+    if codec in ['h264', 'avc', 'avc1']:
+        # H264 4:2:2 ou 10-bit → HYBRID (VAAPI ne décode pas bien)
+        is_422 = '422' in pix
+        is_10bit = bit_depth == 10 or '10' in pix
+
+        if is_422 or is_10bit:
+            codec_source = "h264_10bit" if is_10bit else "h264_422"
+            return "HYBRID", codec_source
+        else:
+            return "GPU", "h264_8bit"
+
+    # HEVC/H265: généralement supporté par VAAPI
+    if codec in gpu_decode_codecs:
+        return "GPU", codec
+
+    # ProRes: décodage CPU uniquement
+    if 'prores' in codec:
+        return "HYBRID", "prores"
+
+    # DNxHD/DNxHR: décodage CPU uniquement
+    if 'dnx' in codec:
+        return "HYBRID", "dnxhd"
+
+    # RED/BRAW: décodage CPU (codecs RAW)
+    if codec in ['r3d', 'redcode', 'braw']:
+        return "HYBRID", codec
+
+    # XAVC: généralement H264 4:2:2 10-bit
+    if 'xavc' in codec:
+        return "HYBRID", "xavc"
+
+    # Codecs exotiques ou inconnus → HYBRID par défaut (plus sûr)
+    if codec not in gpu_decode_codecs:
+        return "HYBRID", codec
+
+    return "GPU", codec
+
+
+# =============================================================================
 # Extraction dates fichier système
 # =============================================================================
 
@@ -904,6 +982,17 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
         height = metadata.get('height') if metadata else None
         category, confidence, reason = classify_video_by_resolution(height, file_size, config)
 
+        # v4.0: Déterminer pipeline_type et codec_source pour VIDEO_MASTER
+        # Default à "GPU" pour éviter NULL en DB (cohérent avec prep_queues.sql DEFAULT)
+        pipeline_type = "GPU"
+        codec_source = None
+        if category == FileCategory.VIDEO_MASTER and metadata:
+            pipeline_type, codec_source = determine_pipeline_type(
+                metadata.get('codec_video'),
+                metadata.get('pix_fmt'),
+                metadata.get('bit_depth')
+            )
+
         # v3.3.0: Extraire dates fichier système
         file_created_at, file_modified_at = get_file_dates(file_path)
 
@@ -942,6 +1031,9 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
             # v3.3.0: Dates fichier système
             file_created_at=file_created_at,
             file_modified_at=file_modified_at,
+            # v4.0: Worker Strategy
+            pipeline_type=pipeline_type,
+            codec_source=codec_source,
             is_in_proxy_folder=False,
             confidence=confidence,
             reason=reason

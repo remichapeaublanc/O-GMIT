@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { RefreshCw, Filter, Search, Link2, FileText, Clock, LogOut } from 'lucide-react'
+import { RefreshCw, Filter, Search, Link2, FileText, Clock, LogOut, Cpu, Monitor, Thermometer, ArrowDownToLine, ArrowUpFromLine } from 'lucide-react'
 import NotesList from './components/NotesList'
 import NoteDetailModal from './components/NoteDetailModal'
 import NoteEditModal from './components/NoteEditModal'
@@ -7,7 +7,7 @@ import TimelineView from './components/TimelineView'
 import LinkingModal from './components/LinkingModal'
 import { LoginForm } from './components/LoginForm'
 import { useApi } from './hooks/useApi'
-import { isAuthenticated, logout, getUserName, setUserName } from './services/api'
+import { isAuthenticated, logout, getUserName, setUserName, getUserRole, setUserRole, validateToken, getToken } from './services/api'
 
 // Types
 export interface Note {
@@ -56,13 +56,114 @@ export interface Stats {
   recent_syncs: number
 }
 
+// v1.1.0: Stats système Unraid
+interface SystemStats {
+  status: string
+  cpu_percent: number
+  gpu_percent: number
+  temp_cpu: number | null
+  temp_mb: number | null
+  temp_nvme: number | null
+  net_rx_speed: number
+  net_tx_speed: number
+  disk_used_bytes: number
+  disk_total_bytes: number
+  timestamp?: string
+  error?: string
+}
+
+// Formater les bytes/s en format lisible
+function formatSpeed(bytesPerSecond: number): string {
+  if (bytesPerSecond < 1024) return `${bytesPerSecond}o/s`
+  if (bytesPerSecond < 1024 * 1024) return `${(bytesPerSecond / 1024).toFixed(0)}K/s`
+  if (bytesPerSecond < 1024 * 1024 * 1024) return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)}M/s`
+  return `${(bytesPerSecond / (1024 * 1024 * 1024)).toFixed(2)}G/s`
+}
+
+// Couleur réseau selon le débit
+function getNetworkColor(bytesPerSecond: number): string {
+  const MB = 1024 * 1024
+  if (bytesPerSecond < 100 * MB) return 'text-emerald-400'
+  if (bytesPerSecond < 800 * MB) return 'text-orange-400'
+  return 'text-red-400'
+}
+
+// Barre de charge horizontale
+function LoadBar({ value, label, icon: Icon }: {
+  value: number | null
+  label: string
+  icon: React.ComponentType<{ className?: string }>
+}) {
+  if (value === null) return null
+
+  const getColor = (v: number) => {
+    if (v < 50) return 'bg-emerald-500'
+    if (v < 80) return 'bg-orange-500'
+    return 'bg-red-500'
+  }
+
+  const getTextColor = (v: number) => {
+    if (v < 50) return 'text-emerald-400'
+    if (v < 80) return 'text-orange-400'
+    return 'text-red-400'
+  }
+
+  return (
+    <div className="flex items-center gap-1" title={`${label}: ${value.toFixed(0)}%`}>
+      <Icon className={`w-3 h-3 ${getTextColor(value)}`} />
+      <div className="relative w-12 h-4 bg-gray-700 rounded-sm overflow-hidden">
+        <div
+          className={`h-full transition-all duration-300 ${getColor(value)}`}
+          style={{ width: `${Math.min(100, value)}%` }}
+        />
+        <span className="absolute inset-0 flex items-center justify-center text-[9px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
+          {value.toFixed(0)}%
+        </span>
+      </div>
+    </div>
+  )
+}
+
 type View = 'list' | 'timeline'
 type FilterType = 'all' | 'unlinked' | 'linked' | 'high_rating'
 
 function App() {
-  // Auth state - SSO: récupérer le nom depuis le cookie partagé
+  // Auth state - SSO: récupérer le nom et rôle depuis les cookies partagés
   const [authenticated, setAuthenticated] = useState(isAuthenticated())
   const [userName, setUserNameState] = useState(getUserName() || '')
+  const [userRole, setUserRoleState] = useState(getUserRole() || '')
+
+  // v13.0: Revalidation auto-login si cookies manquants (accès IP)
+  useEffect(() => {
+    const revalidateAuth = async () => {
+      if (!authenticated) return;
+
+      const savedName = getUserName();
+      const savedRole = getUserRole();
+
+      // Si nom OU rôle manquant, revalider via API
+      if (!savedName || !savedRole) {
+        const token = getToken();
+        if (token) {
+          try {
+            const result = await validateToken(token);
+            if (result.valid && result.name) {
+              setUserName(result.name);
+              setUserNameState(result.name);
+              if (result.role) {
+                setUserRole(result.role);
+                setUserRoleState(result.role);
+              }
+            }
+          } catch (err) {
+            console.error('[SSO/B3] Revalidation error:', err);
+          }
+        }
+      }
+    };
+
+    revalidateAuth();
+  }, [authenticated]);
 
   // Dashboard state
   const [view, setView] = useState<View>('timeline')
@@ -78,13 +179,18 @@ function App() {
   const [operatorFilter, setOperatorFilter] = useState<string>('')
   const [dayFilter, setDayFilter] = useState<string>('')
   const [isLoading, setIsLoading] = useState(true)
+  const [systemStats, setSystemStats] = useState<SystemStats | null>(null)
 
-  const { fetchNotes, fetchStats, fetchTasks, linkNoteToTask, autoMatch, updateNote } = useApi()
+  const { fetchNotes, fetchStats, fetchTasks, linkNoteToTask, autoMatch, updateNote, fetchSystemStats } = useApi()
 
-  // Login handler - SSO: stocker le nom dans le cookie partagé
-  const handleLoginSuccess = (name: string) => {
+  // Login handler - SSO: stocker le nom et rôle dans les cookies partagés
+  const handleLoginSuccess = (name: string, role?: string) => {
     setUserName(name)  // Cookie SSO
     setUserNameState(name)  // State local
+    if (role) {
+      setUserRole(role)  // Cookie SSO
+      setUserRoleState(role)  // State local
+    }
     setAuthenticated(true)
   }
 
@@ -93,6 +199,7 @@ function App() {
     logout()  // Supprime cookies SSO
     setAuthenticated(false)
     setUserNameState('')
+    setUserRoleState('')
   }
 
   // Si non authentifié, afficher le formulaire de connexion
@@ -104,20 +211,22 @@ function App() {
   const loadData = useCallback(async () => {
     setIsLoading(true)
     try {
-      const [notesData, statsData, tasksData] = await Promise.all([
+      const [notesData, statsData, tasksData, sysStats] = await Promise.all([
         fetchNotes({ filter, operator: operatorFilter, day: dayFilter }),
         fetchStats(),
-        fetchTasks()
+        fetchTasks(),
+        fetchSystemStats()
       ])
       setNotes(notesData)
       setStats(statsData)
       setTasks(tasksData)
+      setSystemStats(sysStats)
     } catch (error) {
       console.error('Erreur chargement données:', error)
     } finally {
       setIsLoading(false)
     }
-  }, [filter, operatorFilter, dayFilter, fetchNotes, fetchStats, fetchTasks])
+  }, [filter, operatorFilter, dayFilter, fetchNotes, fetchStats, fetchTasks, fetchSystemStats])
 
   useEffect(() => {
     loadData()
@@ -195,6 +304,37 @@ function App() {
           </div>
 
           <div className="flex items-center gap-3">
+            {/* Stats système Unraid */}
+            {systemStats && systemStats.status === 'ok' && (
+              <div className="hidden md:flex items-center gap-3">
+                <LoadBar value={systemStats.cpu_percent} label="CPU" icon={Cpu} />
+                <LoadBar value={systemStats.gpu_percent} label="GPU" icon={Monitor} />
+                {systemStats.temp_cpu !== null && (
+                  <div className="flex items-center gap-1" title={`CPU: ${systemStats.temp_cpu}°C`}>
+                    <Thermometer className={`w-3 h-3 ${
+                      systemStats.temp_cpu < 65 ? 'text-emerald-400' :
+                      systemStats.temp_cpu < 80 ? 'text-orange-400' : 'text-red-400'
+                    }`} />
+                    <span className={`text-xs font-medium ${
+                      systemStats.temp_cpu < 65 ? 'text-emerald-400' :
+                      systemStats.temp_cpu < 80 ? 'text-orange-400' : 'text-red-400'
+                    }`}>{systemStats.temp_cpu}°</span>
+                  </div>
+                )}
+                <div className="flex items-center gap-2 text-xs">
+                  <div className={`flex items-center gap-0.5 ${getNetworkColor(systemStats.net_rx_speed)}`}>
+                    <ArrowDownToLine className="w-3 h-3" />
+                    <span className="font-medium">{formatSpeed(systemStats.net_rx_speed)}</span>
+                  </div>
+                  <div className={`flex items-center gap-0.5 ${getNetworkColor(systemStats.net_tx_speed)}`}>
+                    <ArrowUpFromLine className="w-3 h-3" />
+                    <span className="font-medium">{formatSpeed(systemStats.net_tx_speed)}</span>
+                  </div>
+                </div>
+                <span className="text-ogmit-border">|</span>
+              </div>
+            )}
+
             {/* Stats rapides dans le header */}
             {stats && (
               <div className="flex items-center gap-3 text-sm">
@@ -252,7 +392,10 @@ function App() {
 
             {/* User & Logout */}
             <div className="flex items-center gap-2 ml-2 pl-2 border-l border-ogmit-border">
-              <span className="text-sm text-ogmit-text-muted">{userName || 'Utilisateur'}</span>
+              <span className="text-sm text-ogmit-text-muted">
+                {userName || 'Utilisateur'}
+                {userRole && <span className="text-ogmit-text-muted/70"> ({userRole})</span>}
+              </span>
               <button
                 onClick={handleLogout}
                 className="p-2 bg-ogmit-border hover:bg-red-500/20 rounded-lg transition"

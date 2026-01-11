@@ -1,9 +1,9 @@
 # B3 NOTES - Contexte Claude Code
 
 **Version brique:** v0.4.1
-**Version globale:** v12.5.0
+**Version globale:** v13.0.0
 **Statut:** PRODUCTION
-**Date:** 2025-12-28
+**Date:** 2026-01-07
 
 ---
 
@@ -46,11 +46,11 @@
 │                 B3 NOTES - OÙ ÉDITER LES FICHIERS                       │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
-│  ✅ ÉDITER ICI : /Volumes/O-GMIT_Server/notes/                          │
+│  ✅ ÉDITER ICI : /Volumes/appdata/o-gmit/notes/                          │
 │  ❌ NE JAMAIS ÉDITER : /Users/.../O-GMIT_Master/server/notes/           │
 │                                                                         │
 │  WORKFLOW :                                                             │
-│  1. Éditer sur NAS : /Volumes/O-GMIT_Server/notes/                      │
+│  1. Éditer sur NAS : /Volumes/appdata/o-gmit/notes/                      │
 │  2. Tester : docker restart ogmit-notes-api                             │
 │  3. Sync vers Mac : rsync NAS → Mac local                               │
 │  4. Git push depuis Mac local                                           │
@@ -65,7 +65,7 @@
 ### Ce que cette brique PEUT modifier
 
 ```
-/Volumes/O-GMIT_Server/notes/
+/Volumes/appdata/o-gmit/notes/
 ├── api/src/                    # ✅ Backend FastAPI
 ├── pwa/                        # ✅ PWA HTML/JS/CSS
 ├── app/                        # ✅ Application Capacitor (iOS/Android)
@@ -76,11 +76,11 @@
 ### Ce que cette brique NE PEUT PAS modifier
 
 ```
-❌ /Volumes/O-GMIT_Server/backup/         # Brique 1
-❌ /Volumes/O-GMIT_Server/prep/           # Brique 2
-❌ /Volumes/O-GMIT_Server/edit/           # Brique 4
-❌ /Volumes/O-GMIT_Server/hub/            # Brique 0
-❌ /Volumes/O-GMIT_Server/shared/config/  # Config partagée (lecture seule)
+❌ /Volumes/appdata/o-gmit/backup/         # Brique 1
+❌ /Volumes/appdata/o-gmit/prep/           # Brique 2
+❌ /Volumes/appdata/o-gmit/edit/           # Brique 4
+❌ /Volumes/appdata/o-gmit/hub/            # Brique 0
+❌ /Volumes/appdata/o-gmit/shared/config/  # Config partagée (lecture seule)
 ```
 
 ---
@@ -316,22 +316,22 @@ La note doit :
 
 ```bash
 # Logs API Notes
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-notes-api --tail 100"
+ssh unraid "docker logs ogmit-notes-api --tail 100"
 
 # Logs PWA (Nginx)
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-notes-pwa --tail 100"
+ssh unraid "docker logs ogmit-notes-pwa --tail 100"
 
 # Redémarrer B3
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-notes-api ogmit-notes-pwa"
+ssh unraid "docker restart ogmit-notes-api ogmit-notes-pwa"
 
 # Test API avec token
-curl -s -H "X-API-Token: YOUR_TOKEN" http://192.168.1.200:9003/api/notes | python3 -m json.tool
+curl -s -H "X-API-Token: YOUR_TOKEN" http://192.168.0.1:9003/api/notes | python3 -m json.tool
 
 # Health check (public)
-curl -s http://192.168.1.200:9003/health | python3 -m json.tool
+curl -s http://192.168.0.1:9003/health | python3 -m json.tool
 
 # Accès PWA
-open http://192.168.1.200:8030
+open http://192.168.0.1:8030
 ```
 
 ---
@@ -399,4 +399,4 @@ open http://192.168.1.200:8030
 
 Pour les questions spécifiques à B3 Notes :
 - Ce fichier pour le contexte
-- `/Volumes/O-GMIT_Server/CLAUDE.md` pour les règles globales
+- `/Volumes/appdata/o-gmit/CLAUDE.md` pour les règles globales

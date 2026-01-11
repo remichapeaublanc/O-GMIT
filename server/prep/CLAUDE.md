@@ -1,9 +1,9 @@
 # B2 PREP - Contexte Claude Code
 
 **Version brique:** v3.3.0
-**Version globale:** v12.6.0
+**Version globale:** v13.0.0
 **Statut:** PRODUCTION
-**Date:** 2025-12-31
+**Date:** 2026-01-07
 **Audit:** [AUDIT_B2_CORRECTIONS_2025-12-31.md](docs/audits/AUDIT_B2_CORRECTIONS_2025-12-31.md)
 
 ---
@@ -50,11 +50,11 @@
 │                 B2 PREP - OÙ ÉDITER LES FICHIERS                        │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
-│  ✅ ÉDITER ICI : /Volumes/O-GMIT_Server/prep/                           │
+│  ✅ ÉDITER ICI : /Volumes/appdata/o-gmit/prep/                           │
 │  ❌ NE JAMAIS ÉDITER : /Users/.../O-GMIT_Master/server/prep/            │
 │                                                                         │
 │  WORKFLOW :                                                             │
-│  1. Éditer sur NAS : /Volumes/O-GMIT_Server/prep/                       │
+│  1. Éditer sur NAS : /Volumes/appdata/o-gmit/prep/                       │
 │  2. Tester : docker restart ogmit-prep-api                              │
 │  3. Sync vers Mac : rsync NAS → Mac local                               │
 │  4. Git push depuis Mac local                                           │
@@ -69,7 +69,7 @@
 ### Ce que cette brique PEUT modifier
 
 ```
-/Volumes/O-GMIT_Server/prep/
+/Volumes/appdata/o-gmit/prep/
 ├── api/src/                    # ✅ Backend FastAPI (Alpine)
 ├── dash/src/                   # ✅ Dashboard React
 ├── worker/src/                 # ✅ Workers Proxy FFmpeg (1-3)
@@ -81,11 +81,39 @@
 ### Ce que cette brique NE PEUT PAS modifier
 
 ```
-❌ /Volumes/O-GMIT_Server/backup/         # Brique 1
-❌ /Volumes/O-GMIT_Server/notes/          # Brique 3
-❌ /Volumes/O-GMIT_Server/edit/           # Brique 4
-❌ /Volumes/O-GMIT_Server/hub/            # Brique 0
-❌ /Volumes/O-GMIT_Server/shared/config/  # Sauf prep: dans settings.yaml
+❌ /Volumes/appdata/o-gmit/backup/         # Brique 1
+❌ /Volumes/appdata/o-gmit/notes/          # Brique 3
+❌ /Volumes/appdata/o-gmit/edit/           # Brique 4
+❌ /Volumes/appdata/o-gmit/hub/            # Brique 0
+❌ /Volumes/appdata/o-gmit/shared/config/  # Sauf prep: dans settings.yaml
+```
+
+### RÈGLE CRITIQUE : USER SHARES UNIQUEMENT (Unraid)
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│            ⚠️  CHEMINS DE DONNÉES - TOUJOURS USER SHARES  ⚠️             │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  B2 Prep manipule des chemins de données (rushes, proxies).             │
+│  TOUJOURS utiliser les user shares, JAMAIS les pools directement.       │
+│                                                                         │
+│  ✅ UTILISER :                                                          │
+│  • /mnt/user/DATA/         → Montage Docker: /app/mnt_data              │
+│  • /mnt/user/SSD_DATA/     → Si besoin spécifique SSD                   │
+│  • /mnt/user/HDD_DATA/     → Si besoin spécifique HDD                   │
+│                                                                         │
+│  ❌ JAMAIS :                                                            │
+│  • /mnt/cache/DATA/        → Crée des split folders !                   │
+│  • /mnt/archive/DATA/      → Crée des split folders !                   │
+│                                                                         │
+│  POURQUOI : Écrire directement sur les pools (cache/archive) crée       │
+│  des "split folders" qui peuvent causer des erreurs ENOSPC même         │
+│  avec 17TB d'espace libre. Laisser Unraid/shfs gérer la répartition.    │
+│                                                                         │
+│  NE JAMAIS MODIFIER la configuration des shares Unraid.                 │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -290,22 +318,22 @@ Le worker-meta classe les fichiers en 7 catégories (config: `file_categories.ya
 
 ```bash
 # Logs API Prep
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-api --tail 100"
+ssh unraid "docker logs ogmit-prep-api --tail 100"
 
 # Logs Workers Proxy
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-worker-1 --tail 100"
+ssh unraid "docker logs ogmit-prep-worker-1 --tail 100"
 
 # Logs Worker Metadata
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-prep-worker-meta --tail 100"
+ssh unraid "docker logs ogmit-prep-worker-meta --tail 100"
 
 # Redémarrer tous les containers B2
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-prep-api ogmit-prep-dash ogmit-prep-worker-meta ogmit-prep-worker-1"
+ssh unraid "docker restart ogmit-prep-api ogmit-prep-dash ogmit-prep-worker-meta ogmit-prep-worker-1"
 
 # Test API avec token
-curl -s -H "X-API-Token: YOUR_TOKEN" http://192.168.1.200:9002/api/tasks | python3 -m json.tool
+curl -s -H "X-API-Token: YOUR_TOKEN" http://192.168.0.1:9002/api/tasks | python3 -m json.tool
 
 # Health check (public)
-curl -s http://192.168.1.200:9002/health | python3 -m json.tool
+curl -s http://192.168.0.1:9002/health | python3 -m json.tool
 ```
 
 ---
@@ -369,4 +397,4 @@ curl -s http://192.168.1.200:9002/health | python3 -m json.tool
 
 Pour les questions spécifiques à B2 Prep :
 - Ce fichier pour le contexte
-- `/Volumes/O-GMIT_Server/CLAUDE.md` pour les règles globales
+- `/Volumes/appdata/o-gmit/CLAUDE.md` pour les règles globales

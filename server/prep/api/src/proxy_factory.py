@@ -1,22 +1,17 @@
 """
 O-GMIT Brique 2 - Proxy Factory
 ================================
-Génération de proxies 720p HEVC 10-bit via FFmpeg QSV.
+Génération de proxies 720p HEVC via FFmpeg VAAPI (Intel GPU).
 
-Commande de référence (CLAUDE.md):
+Commande de référence (VAAPI):
 ffmpeg -y -hide_banner \
-  -init_hw_device qsv=hw:/dev/dri/renderD128 \
-  -filter_hw_device hw \
-  -hwaccel qsv \
-  -hwaccel_output_format qsv \
+  -init_hw_device vaapi=hw:/dev/dri/renderD128 \
+  -hwaccel vaapi \
+  -hwaccel_output_format vaapi \
   -i "INPUT.MXF" \
-  -vf "vpp_qsv=w=1280:h=720:format=p010le" \
-  -c:v hevc_qsv \
-  -profile:v main10 \
-  -low_power 1 \
-  -preset veryfast \
-  -global_quality 25 \
-  -look_ahead 0 \
+  -vf "format=nv12,hwupload,scale_vaapi=w=1280:h=720" \
+  -c:v hevc_vaapi \
+  -profile:v main \
   -g 24 \
   -color_primaries bt2020 \
   -colorspace bt2020nc \
@@ -25,7 +20,7 @@ ffmpeg -y -hide_banner \
   -c:a aac -b:a 128k \
   "OUTPUT_PROXY.MP4"
 
-Performance cible: >15x temps réel (~360 fps pour 24fps source)
+Performance cible: >10x temps réel (hardware encoding Intel Iris Xe)
 """
 
 import os
@@ -71,21 +66,18 @@ class ProxyFactory:
     Utilise une queue et des workers pour paralléliser.
     """
 
-    # Commande FFmpeg QSV optimisée pour proxies Premiere Pro
+    # Commande FFmpeg VAAPI optimisée pour proxies Premiere Pro
+    # VAAPI (Video Acceleration API) - API Linux standard pour Intel GPU
+    # Note: Avec -hwaccel_output_format vaapi, les frames sont déjà sur GPU
     FFMPEG_CMD_TEMPLATE = [
         "ffmpeg", "-y", "-hide_banner",
-        "-init_hw_device", "qsv=hw:/dev/dri/renderD128",
-        "-filter_hw_device", "hw",
-        "-hwaccel", "qsv",
-        "-hwaccel_output_format", "qsv",
+        "-init_hw_device", "vaapi=hw:/dev/dri/renderD128",
+        "-hwaccel", "vaapi",
+        "-hwaccel_output_format", "vaapi",
         "-i", "{input}",
-        "-vf", "vpp_qsv=w=1280:h=720:format=p010le",
-        "-c:v", "hevc_qsv",
-        "-profile:v", "main10",
-        "-low_power", "1",
-        "-preset", "veryfast",
-        "-global_quality", "25",
-        "-look_ahead", "0",
+        "-vf", "scale_vaapi=w=1280:h=720:format=nv12",
+        "-c:v", "hevc_vaapi",
+        "-profile:v", "main",
         "-g", "24",
         "-color_primaries", "bt2020",
         "-colorspace", "bt2020nc",
@@ -372,13 +364,25 @@ def create_proxy(
 
 
 def check_qsv_available() -> bool:
-    """Vérifie si Intel QSV est disponible"""
+    """Vérifie si Intel VAAPI est disponible (anciennement QSV)"""
     try:
         result = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-init_hw_device", "qsv=hw", "-f", "lavfi", "-i", "nullsrc", "-t", "0.1", "-f", "null", "-"],
+            [
+                "ffmpeg", "-hide_banner",
+                "-init_hw_device", "vaapi=hw:/dev/dri/renderD128",
+                "-f", "lavfi", "-i", "nullsrc",
+                "-vf", "format=nv12,hwupload",
+                "-c:v", "hevc_vaapi",
+                "-t", "0.1", "-f", "null", "-"
+            ],
             capture_output=True,
             timeout=10,
         )
         return result.returncode == 0
     except:
         return False
+
+
+def check_vaapi_available() -> bool:
+    """Vérifie si Intel VAAPI est disponible"""
+    return check_qsv_available()  # Alias pour compatibilité

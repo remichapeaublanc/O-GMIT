@@ -114,26 +114,27 @@ profiles:
     pix_fmt: "yuv420p"
 
   # ============================================================================
-  # PROFIL PRODUCTION ORICO QSV (Intel Quick Sync Video)
+  # PROFIL PRODUCTION ORICO VAAPI (Intel Hardware Acceleration)
   # ============================================================================
   # Usage: Serveur de production Orico CF56 Pro avec Intel Iris Xe
+  # VAAPI (Video Acceleration API) - API Linux standard pour GPU Intel
+  # Optimisé après benchmark 2026-01-11 : g60, low_power, 1080p Main10, q20
+  # Vitesse GPU constante ~3.78x quelle que soit la qualité/résolution
   # ATTENTION: Ne fonctionne PAS sur Synology (pas de GPU Intel)
-  # Si sélectionné sur hardware incompatible → erreur remontée à l'utilisateur
-  production_qsv:
-    name: "Production Orico (QSV)"
-    description: "720p HEVC QSV - Requiert Intel GPU avec Quick Sync"
-    codec: "hevc_qsv"
+  production_vaapi:
+    name: "Production Orico (VAAPI)"
+    description: "1080p HEVC VAAPI Main10 - Intel GPU optimisé"
+    codec: "hevc_vaapi"
     preset: "veryfast"
-    resolution: "1280x720"
-    quality: 25
+    resolution: "1920x1080"
+    quality: 20
     audio: "copy"
     container: "mov"
-    hwaccel: "qsv"
-    # Paramètres spécifiques QSV
+    hwaccel: "vaapi"
+    # Paramètres spécifiques VAAPI (optimisés 2026-01-11)
     profile: "main10"
+    gop: 60
     low_power: true
-    look_ahead: 0
-    gop: 24
     # Préservation colorimétrie S-Log3/S-Gamut3
     preserve_color: true
     color_primaries: "bt2020"
@@ -141,23 +142,22 @@ profiles:
     tag: "hvc1"
 
   # ============================================================================
-  # PROFIL H264 QSV (Alternative production)
+  # PROFIL H264 VAAPI (Alternative production)
   # ============================================================================
   # Usage: Alternative au HEVC si compatibilité requise
   # Plus compatible que HEVC, légèrement moins efficace
-  production_h264_qsv:
-    name: "Production H264 (QSV)"
-    description: "720p H264 QSV - Alternative compatible"
-    codec: "h264_qsv"
+  production_h264_vaapi:
+    name: "Production H264 (VAAPI)"
+    description: "720p H264 VAAPI - Alternative compatible"
+    codec: "h264_vaapi"
     preset: "veryfast"
     resolution: "1280x720"
     quality: 23
     audio: "copy"
     container: "mov"
-    hwaccel: "qsv"
+    hwaccel: "vaapi"
     profile: "main"
     gop: 24
-    low_power: true
 
 # ============================================================================
 # CONFIGURATION GLOBALE
@@ -169,9 +169,9 @@ default_profile: "ultrafast_test"
 # Liste des profils qui nécessitent du hardware spécifique
 # Ces profils afficheront un avertissement si sélectionnés sur hardware incompatible
 hardware_required:
-  qsv:
-    - "production_qsv"
-    - "production_h264_qsv"
+  vaapi:
+    - "production_vaapi"
+    - "production_h264_vaapi"
   cuda:
     - "production_nvenc"  # Futur profil NVIDIA si besoin
 

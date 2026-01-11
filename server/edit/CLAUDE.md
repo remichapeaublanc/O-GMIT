@@ -1,9 +1,9 @@
 # B4 EDIT - Contexte Claude Code
 
 **Version brique:** v0.5.0
-**Version globale:** v12.7.0
+**Version globale:** v13.0.0
 **Statut:** DÉVELOPPEMENT
-**Date:** 2026-01-03
+**Date:** 2026-01-07
 
 ---
 
@@ -27,11 +27,11 @@
 │                 B4 EDIT - OÙ ÉDITER LES FICHIERS                        │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
-│  ✅ ÉDITER ICI : /Volumes/O-GMIT_Server/edit/                           │
+│  ✅ ÉDITER ICI : /Volumes/appdata/o-gmit/edit/                           │
 │  ❌ NE JAMAIS ÉDITER : /Users/.../O-GMIT_Master/server/edit/            │
 │                                                                         │
 │  WORKFLOW :                                                             │
-│  1. Éditer sur NAS : /Volumes/O-GMIT_Server/edit/                       │
+│  1. Éditer sur NAS : /Volumes/appdata/o-gmit/edit/                       │
 │  2. Tester : docker restart ogmit-edit-api                              │
 │  3. Sync vers Mac : rsync NAS → Mac local                               │
 │  4. Git push depuis Mac local                                           │
@@ -46,7 +46,7 @@
 ### Ce que cette brique PEUT modifier
 
 ```
-/Volumes/O-GMIT_Server/edit/
+/Volumes/appdata/o-gmit/edit/
 ├── api/src/                    # ✅ Backend FastAPI + XML
 ├── dash/                       # ✅ Dashboard
 └── Dockerfile                  # ✅ Build container
@@ -55,11 +55,11 @@
 ### Ce que cette brique NE PEUT PAS modifier
 
 ```
-❌ /Volumes/O-GMIT_Server/backup/         # Brique 1
-❌ /Volumes/O-GMIT_Server/prep/           # Brique 2
-❌ /Volumes/O-GMIT_Server/notes/          # Brique 3
-❌ /Volumes/O-GMIT_Server/hub/            # Brique 0
-❌ /Volumes/O-GMIT_Server/shared/         # Config partagée
+❌ /Volumes/appdata/o-gmit/backup/         # Brique 1
+❌ /Volumes/appdata/o-gmit/prep/           # Brique 2
+❌ /Volumes/appdata/o-gmit/notes/          # Brique 3
+❌ /Volumes/appdata/o-gmit/hub/            # Brique 0
+❌ /Volumes/appdata/o-gmit/shared/         # Config partagée
 ```
 
 ---
@@ -216,16 +216,16 @@ Python (Cerveau)          ExtendScript/UXP (Mains)
 
 ```bash
 # Logs API Edit
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-edit-api --tail 100"
+ssh unraid "docker logs ogmit-edit-api --tail 100"
 
 # Redémarrer
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-edit-api"
+ssh unraid "docker restart ogmit-edit-api"
 
 # Test API
-curl -s http://192.168.1.200:9004/api/health | python3 -m json.tool
+curl -s http://192.168.0.1:9004/api/health | python3 -m json.tool
 
 # Accès Dashboard
-open http://192.168.1.200:8504
+open http://192.168.0.1:8504
 ```
 
 ---
@@ -289,4 +289,4 @@ silencieuse dans Premiere Pro. Voir le document de suivi détaillé :
 
 Pour les questions spécifiques à B4 Edit :
 - Ce fichier pour le contexte
-- `/Volumes/O-GMIT_Server/CLAUDE.md` pour les règles globales
+- `/Volumes/appdata/o-gmit/CLAUDE.md` pour les règles globales

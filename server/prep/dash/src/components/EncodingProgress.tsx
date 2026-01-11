@@ -10,7 +10,7 @@
 
 import { Clock, Zap, Film } from 'lucide-react';
 import type { EncodingProgress as EncodingProgressType, PrepTask } from '../types/api';
-import { formatETA, formatSpeed, calculateGlobalProgress, estimateGlobalETA } from '../types/api';
+import { formatETA, formatSpeed, calculateGlobalProgress } from '../types/api';
 
 // =============================================================================
 // Barre de progression simple (réutilisable)
@@ -73,11 +73,8 @@ export function GlobalProgress({ task, encodingProgress }: GlobalProgressProps) 
   // Calculer la progression globale basée sur TOUS les fichiers traités
   const globalPercent = calculateGlobalProgress(processedFiles, totalFiles, currentFilePercent);
 
-  // Estimer l'ETA global (basé sur les succès uniquement car les erreurs sont rapides)
-  const avgDurationMs = encodingProgress?.source_duration_ms || 60000;
-  const currentSpeed = encodingProgress?.encoding_speed || 1;
-  const currentFileEta = encodingProgress?.progress_eta_seconds || 0;
-  const globalEta = estimateGlobalETA(successFiles, totalFiles, avgDurationMs, currentSpeed, currentFileEta);
+  // v4.0.1: Utiliser l'ETA global calculé côté serveur (basé sur les vraies durées des fichiers)
+  const globalEta = encodingProgress?.task_global_eta_seconds || 0;
 
   // Ne rien afficher si pas de fichiers ou pas en cours d'encodage
   if (totalFiles === 0 || task.status !== 'PROXYING') {
@@ -92,16 +89,16 @@ export function GlobalProgress({ task, encodingProgress }: GlobalProgressProps) 
     <div className="w-full space-y-1">
       <div className="flex items-center justify-between text-xs text-ogmit-text-muted">
         <span className="flex items-center gap-2">
-          <span className="flex items-center gap-1">
-            <Film className="w-3 h-3" />
-            <span>{processedFiles}/{totalFiles}</span>
-          </span>
-          {/* Afficher succès et erreurs séparément */}
+          <Film className="w-3 h-3" />
+          {/* Afficher uniquement succès et erreurs (ratio déjà affiché dans la ligne descriptive) */}
           {successFiles > 0 && (
             <span className="text-emerald-400">{successFiles} ✓</span>
           )}
           {errorFiles > 0 && (
             <span className="text-red-400 font-medium">{errorFiles} ✗</span>
+          )}
+          {successFiles === 0 && errorFiles === 0 && (
+            <span className="text-ogmit-text-muted">en cours...</span>
           )}
         </span>
         <span className="flex items-center gap-2">

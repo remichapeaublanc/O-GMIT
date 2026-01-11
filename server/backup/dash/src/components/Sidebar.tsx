@@ -49,9 +49,10 @@ export function Sidebar({
   };
 
   // Calculer le pourcentage de stockage
+  // v1.1.0: Seuils unifiés avec B2: vert < 40%, orange < 60%, rouge >= 60%
   const storagePercent = systemStats?.storage?.percent_used ?? 0;
   const storageColor =
-    storagePercent >= 90 ? 'text-red-400' : storagePercent >= 75 ? 'text-yellow-400' : 'text-emerald-400';
+    storagePercent >= 60 ? 'text-red-400' : storagePercent >= 40 ? 'text-yellow-400' : 'text-emerald-400';
 
   // Contenu de la sidebar
   const sidebarContent = (
@@ -152,9 +153,9 @@ export function Sidebar({
             <div className="w-full bg-ogmit-border rounded-full h-2">
               <div
                 className={`h-2 rounded-full transition-all duration-500 ${
-                  storagePercent >= 90
+                  storagePercent >= 60
                     ? 'bg-red-500'
-                    : storagePercent >= 75
+                    : storagePercent >= 40
                     ? 'bg-yellow-500'
                     : 'bg-emerald-500'
                 }`}

@@ -1,7 +1,7 @@
 // Application principale O-GMIT Dashboard React
 import { useState, useEffect, useMemo } from 'react';
 import { useApi } from './hooks/useApi';
-import { getApiToken, clearApiToken, getBlockedDevices } from './services/api';
+import { getApiToken, clearApiToken, getBlockedDevices, getUserName, getUserRole, setUserRole as saveUserRole, verifyToken } from './services/api';
 import { isRunningStatus } from './types/api';
 import type { Job, AvailableCard, BlockedDevice } from './types/api';
 import { ToastProvider } from './contexts/ToastContext';
@@ -15,7 +15,66 @@ import { DeltaDialog } from './components/dialogs/DeltaDialog';
 import { ArchiveDialog } from './components/dialogs/ArchiveDialog';
 import { DeleteJobDialog } from './components/dialogs/DeleteJobDialog';
 import { EditMetadataDialog } from './components/dialogs/EditMetadataDialog';
-import { RefreshCw, LogOut, AlertCircle, Download, Circle, LayoutDashboard } from 'lucide-react';
+import { RefreshCw, LogOut, AlertCircle, Download, Circle, LayoutDashboard, Cpu, Monitor, Thermometer, ArrowDownToLine, ArrowUpFromLine } from 'lucide-react';
+
+// Formater les bytes/s en format lisible (Ko/s, Mo/s, Go/s)
+function formatSpeed(bytesPerSecond: number): string {
+  if (bytesPerSecond < 1024) return `${bytesPerSecond}o/s`;
+  if (bytesPerSecond < 1024 * 1024) return `${(bytesPerSecond / 1024).toFixed(0)}K/s`;
+  if (bytesPerSecond < 1024 * 1024 * 1024) return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)}M/s`;
+  return `${(bytesPerSecond / (1024 * 1024 * 1024)).toFixed(2)}G/s`;
+}
+
+// Couleur réseau selon le débit: vert < 100 Mo/s, orange < 800 Mo/s, rouge >= 800 Mo/s
+function getNetworkColor(bytesPerSecond: number): string {
+  const MB = 1024 * 1024;
+  if (bytesPerSecond < 100 * MB) return 'text-emerald-400';
+  if (bytesPerSecond < 800 * MB) return 'text-orange-400';
+  return 'text-red-400';
+}
+
+// Barre de charge horizontale avec pourcentage affiché dedans
+function LoadBar({
+  value,
+  label,
+  icon: Icon,
+}: {
+  value: number | null;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}) {
+  if (value === null) return null;
+
+  const getColor = (v: number) => {
+    if (v < 50) return 'bg-emerald-500';
+    if (v < 80) return 'bg-orange-500';
+    return 'bg-red-500';
+  };
+
+  const getTextColor = (v: number) => {
+    if (v < 50) return 'text-emerald-400';
+    if (v < 80) return 'text-orange-400';
+    return 'text-red-400';
+  };
+
+  return (
+    <div
+      className="flex items-center gap-1"
+      title={`${label}: ${value.toFixed(0)}%`}
+    >
+      <Icon className={`w-3 h-3 ${getTextColor(value)}`} />
+      <div className="relative w-12 h-4 bg-gray-700 rounded-sm overflow-hidden">
+        <div
+          className={`h-full transition-all duration-300 ${getColor(value)}`}
+          style={{ width: `${Math.min(100, value)}%` }}
+        />
+        <span className="absolute inset-0 flex items-center justify-center text-[9px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
+          {value.toFixed(0)}%
+        </span>
+      </div>
+    </div>
+  );
+}
 
 // Type pour les params de création de job
 interface CreateJobParams {
@@ -126,8 +185,67 @@ function Dashboard({ userName, userRole, onLogout }: {
               Backup Dashboard
             </h1>
 
-            {/* Indicateurs + Actions */}
+            {/* Stats Unraid + Indicateurs + Actions */}
             <div className="flex items-center gap-4">
+              {/* Stats système Unraid */}
+              {systemStats?.unraid && !systemStats.unraid.error && (
+                <div className="hidden md:flex items-center gap-3">
+                  {/* CPU */}
+                  <LoadBar
+                    value={systemStats.unraid.cpu_percent}
+                    label="CPU"
+                    icon={Cpu}
+                  />
+                  {/* GPU */}
+                  <LoadBar
+                    value={systemStats.unraid.gpu_percent}
+                    label="GPU"
+                    icon={Monitor}
+                  />
+                  {/* Température CPU */}
+                  {systemStats.unraid.temp_cpu !== null && (
+                    <div
+                      className="flex items-center gap-1"
+                      title={`CPU: ${systemStats.unraid.temp_cpu}°C`}
+                    >
+                      <Thermometer
+                        className={`w-3 h-3 ${
+                          systemStats.unraid.temp_cpu < 65
+                            ? 'text-emerald-400'
+                            : systemStats.unraid.temp_cpu < 80
+                              ? 'text-orange-400'
+                              : 'text-red-400'
+                        }`}
+                      />
+                      <span
+                        className={`text-xs font-medium ${
+                          systemStats.unraid.temp_cpu < 65
+                            ? 'text-emerald-400'
+                            : systemStats.unraid.temp_cpu < 80
+                              ? 'text-orange-400'
+                              : 'text-red-400'
+                        }`}
+                      >
+                        {systemStats.unraid.temp_cpu}°
+                      </span>
+                    </div>
+                  )}
+                  {/* Réseau */}
+                  <div className="flex items-center gap-2 text-xs">
+                    <div className={`flex items-center gap-0.5 ${getNetworkColor(systemStats.unraid.net_rx_speed)}`}>
+                      <ArrowDownToLine className="w-3 h-3" />
+                      <span className="font-medium">{formatSpeed(systemStats.unraid.net_rx_speed)}</span>
+                    </div>
+                    <div className={`flex items-center gap-0.5 ${getNetworkColor(systemStats.unraid.net_tx_speed)}`}>
+                      <ArrowUpFromLine className="w-3 h-3" />
+                      <span className="font-medium">{formatSpeed(systemStats.unraid.net_tx_speed)}</span>
+                    </div>
+                  </div>
+                  {/* Séparateur */}
+                  <span className="text-ogmit-border">|</span>
+                </div>
+              )}
+
               {/* Indicateurs de connexion (style B2) */}
               <div className="hidden sm:flex items-center gap-3 text-xs">
                 {/* API B1 */}
@@ -304,12 +422,42 @@ function App() {
   const [logoutMessage, setLogoutMessage] = useState<string | null>(null);
 
   // Vérifier si un token existe au chargement
+  // v13.0: Récupérer userName ET userRole depuis les cookies SSO, revalider si manquants
   useEffect(() => {
-    const token = getApiToken();
-    if (token) {
-      setIsAuthenticated(true);
-    }
-    setIsCheckingAuth(false);
+    const initAuth = async () => {
+      const token = getApiToken();
+      if (token) {
+        setIsAuthenticated(true);
+        // Récupérer nom et rôle depuis les cookies SSO
+        const savedName = getUserName();
+        const savedRole = getUserRole();
+
+        if (savedName && savedRole) {
+          // Cookies disponibles - utiliser directement
+          setUserName(savedName);
+          setUserRole(savedRole);
+        } else {
+          // Cookies manquants (accès par IP ou première connexion)
+          // Revalider le token via l'API pour obtenir nom et rôle
+          try {
+            const result = await verifyToken(token);
+            if (result.valid && result.name) {
+              setUserName(result.name);
+              if (result.role) {
+                setUserRole(result.role);
+                // Stocker dans les cookies pour les prochaines fois
+                saveUserRole(result.role);
+              }
+            }
+          } catch {
+            // En cas d'erreur, utiliser les valeurs partielles disponibles
+            if (savedName) setUserName(savedName);
+          }
+        }
+      }
+      setIsCheckingAuth(false);
+    };
+    initAuth();
   }, []);
 
   // Handlers
@@ -317,6 +465,8 @@ function App() {
     setIsAuthenticated(true);
     setUserName(name);
     setUserRole(role);
+    // v13.0: Sauvegarder le rôle dans un cookie pour l'auto-login
+    saveUserRole(role);
     setLogoutMessage(null); // Effacer le message après login réussi
   };
 

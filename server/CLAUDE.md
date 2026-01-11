@@ -96,7 +96,7 @@ Pour clarifier sur quelle brique on travaille :
 
 ```bash
 # TOUJOURS vérifier les logs en premier (via Dockge ou SSH)
-ssh nas-ogmit "docker logs ogmit-backup-api --tail 100"
+ssh unraid "docker logs ogmit-backup-api --tail 100"
 # Ou via l'interface Dockge: http://10.10.1.1:5001
 ```
 
@@ -105,6 +105,41 @@ ssh nas-ogmit "docker logs ogmit-backup-api --tail 100"
 2. Identifier la cause racine
 3. Proposer une correction qui ne casse pas le code existant
 4. Si risque d'impact sur autre brique → **demander avis**
+
+### RÈGLE #6 : Rebuild Docker automatique AUTORISÉ
+
+**Permission accordée** : Claude peut rebuilder les containers Docker automatiquement après modification du code frontend (dashboards React).
+
+**Contexte** : Les dashboards React nécessitent un rebuild Docker après chaque modification pour que les changements soient visibles dans le navigateur.
+
+**Méthode 1 - Via Dockge (recommandé)** :
+```
+http://192.168.0.1:5001 (WiFi) ou http://10.10.1.1:5001 (Thunderbolt)
+→ Sélectionner le stack → Cliquer "Update" ou "Restart"
+```
+
+**Méthode 2 - Via SSH avec docker compose** :
+```bash
+# IMPORTANT: Toujours utiliser docker compose pour rester compatible avec Dockge
+# Ne JAMAIS utiliser "docker run" directement (crée des containers orphelins)
+
+# Rebuild un service spécifique d'un stack
+ssh unraid "cd /mnt/user/appdata/dockge/stacks/ogmit-<stack> && docker compose up -d --build <service>"
+
+# Exemples concrets :
+ssh unraid "cd /mnt/user/appdata/dockge/stacks/ogmit-backup && docker compose up -d --build backup-dash"
+ssh unraid "cd /mnt/user/appdata/dockge/stacks/ogmit-prep && docker compose up -d --build prep-dash"
+ssh unraid "cd /mnt/user/appdata/dockge/stacks/ogmit-notes && docker compose up -d --build notes-dash"
+ssh unraid "cd /mnt/user/appdata/dockge/stacks/ogmit-edit && docker compose up -d --build edit-dash"
+```
+
+**Containers concernés** :
+| Stack | Service | Container | Port |
+|-------|---------|-----------|------|
+| ogmit-backup | backup-dash | ogmit-backup-dash | 8501 |
+| ogmit-prep | prep-dash | ogmit-prep-dash | 8502 |
+| ogmit-notes | notes-dash | ogmit-notes-dash | 8503 |
+| ogmit-edit | edit-dash | ogmit-edit-dash | 8504 |
 
 ---
 
@@ -146,11 +181,11 @@ ssh nas-ogmit "docker logs ogmit-backup-api --tail 100"
 | Stack | Container | Ports | Statut |
 |-------|-----------|-------|--------|
 | b0-hub | `b0-hub-api` | 8090 | Prototype |
-| b1-backup | `b1-backup-api` | 9001 | Production |
-| b1-backup | `b1-backup-dash` | 8501 | Production |
+| b1-backup | `ogmit-backup-api` | 9001 | Production |
+| b1-backup | `ogmit-backup-dash` | 8501 | Production |
 | b1-backup | `b1-backup-pwa` | 8010 | Production |
-| b2-prep | `b2-prep-api` | 9002 | Dev |
-| b2-prep | `b2-prep-dash` | 8502 | Dev |
+| b2-prep | `ogmit-prep-api` | 9002 | Dev |
+| b2-prep | `ogmit-prep-dash` | 8502 | Dev |
 | b2-prep | `b2-prep-worker-*` | - | Dev |
 | b3-notes | `b3-notes-api` | 9003 | Production |
 | b3-notes | `b3-notes-pwa` | 8030 | Production |
@@ -234,7 +269,7 @@ La version globale s'incrémente lors de :
 
 ```bash
 # ÉTAPE 1 : Logs Docker (via interface réseau locale)
-ssh nas-ogmit "docker logs b1-backup-api --tail 100"
+ssh unraid "docker logs ogmit-backup-api --tail 100"
 # Ou via Dockge: http://10.10.1.1:5001 (Thunderbolt) / http://192.168.0.1:5001 (WiFi)
 
 # ÉTAPE 2 : Vérifier les données backend
@@ -268,11 +303,12 @@ curl -s -H "X-API-Token: demo_admin_xxx" http://10.10.1.1:9001/api/jobs | python
 ls /Volumes/appdata/o-gmit/    # Code serveur
 ls /Volumes/DATA/               # Données (rushes)
 
-# SSH vers Unraid
-ssh nas-ogmit
+# SSH vers Unraid (2 alias disponibles)
+ssh unraid      # Via Ethernet (192.168.1.100)
+ssh unraidwifi  # Via WiFi plateau (192.168.0.1) - recommandé
+ssh unraid
 
-# Containers Docker (via Dockge ou CLI)
-ssh nas-ogmit "docker ps"
+ssh unraid "docker ps"
 # Interface Dockge: http://10.10.1.1:5001
 ```
 
@@ -280,11 +316,11 @@ ssh nas-ogmit "docker ps"
 
 ```bash
 # Logs d'une brique
-ssh nas-ogmit "docker logs b1-backup-api --tail 100"
-ssh nas-ogmit "docker logs b2-prep-api --tail 100"
+ssh unraid "docker logs ogmit-backup-api --tail 100"
+ssh unraid "docker logs ogmit-prep-api --tail 100"
 
 # Redémarrer une brique (via Dockge recommandé)
-ssh nas-ogmit "docker restart b1-backup-api"
+ssh unraid "docker restart ogmit-backup-api"
 
 # Rebuild via Dockge:
 # 1. Aller sur http://10.10.1.1:5001

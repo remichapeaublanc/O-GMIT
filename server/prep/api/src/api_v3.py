@@ -183,6 +183,85 @@ async def health():
     }
 
 
+@router.get("/system/stats")
+async def get_system_stats():
+    """
+    Statistiques système (CPU, GPU, espace disque, températures, réseau).
+
+    v4.3: Ajout températures et stats réseau.
+    Lit les stats depuis le fichier JSON généré par le daemon host.
+    Ce fichier est mis à jour toutes les 5 secondes par system_stats_daemon.sh.
+    """
+    import json
+    from pathlib import Path
+
+    stats_file = Path("/app/data/system_stats.json")
+
+    try:
+        if stats_file.exists():
+            with open(stats_file, "r") as f:
+                data = json.load(f)
+            return {
+                "status": "ok",
+                "cpu_percent": data.get("cpu_percent", 0),
+                "gpu_percent": data.get("gpu_percent", 0),
+                "disk_used_bytes": data.get("disk_used_bytes", 0),
+                "disk_total_bytes": data.get("disk_total_bytes", 0),
+                # v4.3: Températures
+                "temp_cpu": data.get("temp_cpu"),
+                "temp_mb": data.get("temp_mb"),
+                "temp_nvme": data.get("temp_nvme"),
+                # v4.3: Réseau (bytes cumulés depuis boot)
+                "net_rx_bytes": data.get("net_rx_bytes", 0),
+                "net_tx_bytes": data.get("net_tx_bytes", 0),
+                # v4.3: Débit réseau instantané (bytes/s)
+                "net_rx_speed": data.get("net_rx_speed", 0),
+                "net_tx_speed": data.get("net_tx_speed", 0),
+                "timestamp": data.get("timestamp"),
+            }
+        else:
+            # Fallback: stats de base depuis /proc/loadavg
+            loadavg = open("/proc/loadavg").read().split()
+            load1 = float(loadavg[0])
+            # Nombre de CPUs
+            num_cpus = os.cpu_count() or 1
+            cpu_percent = (load1 / num_cpus) * 100
+
+            return {
+                "status": "partial",
+                "cpu_percent": round(cpu_percent, 1),
+                "gpu_percent": None,
+                "disk_used_bytes": None,
+                "disk_total_bytes": None,
+                "temp_cpu": None,
+                "temp_mb": None,
+                "temp_nvme": None,
+                "net_rx_bytes": None,
+                "net_tx_bytes": None,
+                "net_rx_speed": None,
+                "net_tx_speed": None,
+                "timestamp": datetime.utcnow().isoformat(),
+                "message": "Stats file not found, using fallback"
+            }
+    except Exception as e:
+        logger.error(f"Error reading system stats: {e}")
+        return {
+            "status": "error",
+            "cpu_percent": None,
+            "gpu_percent": None,
+            "disk_used_bytes": None,
+            "disk_total_bytes": None,
+            "temp_cpu": None,
+            "temp_mb": None,
+            "temp_nvme": None,
+            "net_rx_bytes": None,
+            "net_tx_bytes": None,
+            "net_rx_speed": None,
+            "net_tx_speed": None,
+            "error": str(e)
+        }
+
+
 @router.get("/stats")
 async def get_stats():
     """Statistiques combinées."""
@@ -232,7 +311,7 @@ async def get_task(task_id: int, token_info: Dict = Depends(verify_token)):
 
 @router.post("/tasks")
 async def create_task(data: TaskCreate, token_info: Dict = Depends(verify_token)):
-    """Crée une nouvelle tâche. Nécessite authentification."""
+    """Crée une nouvelle tâche. Nécessite authentification. v4.1: Calcul priorité auto."""
     db = get_db()
 
     # Vérifier si la tâche existe déjà
@@ -243,6 +322,9 @@ async def create_task(data: TaskCreate, token_info: Dict = Depends(verify_token)
             "task_id": existing.id if existing else None,
             "message": "Task already exists"
         }
+
+    # v4.1: Récupérer config priorités pour calcul initial
+    priority_config = db.queues.get_priority_config()
 
     task_id = db.tasks.create_task(
         b1_job_id=data.b1_job_id,
@@ -255,6 +337,7 @@ async def create_task(data: TaskCreate, token_info: Dict = Depends(verify_token)
         card_label=data.card_label,
         b1_expected_files=data.b1_expected_files,
         b1_expected_size=data.b1_expected_size,
+        priority_config=priority_config,
     )
 
     return {
@@ -434,6 +517,112 @@ async def set_global_pause(pause: bool = True, token_info: Dict = Depends(verify
     db = get_db()
     db.queues.set_global_pause(pause)
     return {"global_pause": pause}
+
+
+# =============================================================================
+# PRIORITÉS (v4.1)
+# =============================================================================
+
+@router.get("/priority/config")
+async def get_priority_config(token_info: Dict = Depends(verify_token)):
+    """
+    Récupère la configuration des priorités.
+
+    Returns:
+        - disable_guest_proxies: bool
+        - priority_operators: List[str]
+        - priority_cameras: List[str]
+    """
+    db = get_db()
+    return db.queues.get_priority_config()
+
+
+@router.put("/priority/config")
+async def update_priority_config(
+    config: Dict[str, Any],
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    Met à jour la configuration des priorités et recalcule toutes les tâches.
+
+    Body:
+        - disable_guest_proxies: bool (optionnel)
+        - priority_operators: List[str] (optionnel)
+        - priority_cameras: List[str] (optionnel)
+
+    Returns:
+        - config: nouvelle configuration
+        - tasks_recalculated: nombre de tâches mises à jour
+    """
+    db = get_db()
+
+    # Mettre à jour la config
+    new_config = db.queues.update_priority_config(**config)
+
+    # Recalculer toutes les tâches en attente
+    count = db.tasks.recalculate_all_priorities(new_config)
+
+    return {
+        "config": new_config,
+        "tasks_recalculated": count
+    }
+
+
+@router.get("/priority/operators")
+async def get_available_operators(token_info: Dict = Depends(verify_token)):
+    """
+    Liste les opérateurs disponibles pour la configuration des priorités.
+
+    Returns:
+        Liste des noms d'opérateurs depuis operators.json
+    """
+    db = get_db()
+    return {"operators": db.queues.get_available_operators()}
+
+
+@router.get("/priority/cameras")
+async def get_available_cameras(token_info: Dict = Depends(verify_token)):
+    """
+    Liste les caméras disponibles pour la configuration des priorités.
+
+    Returns:
+        Liste des noms de caméras depuis cameras.json
+    """
+    db = get_db()
+    return {"cameras": db.queues.get_available_cameras()}
+
+
+@router.put("/tasks/{task_id}/priority-offset")
+async def update_task_priority_offset(
+    task_id: int,
+    delta: int,
+    token_info: Dict = Depends(verify_token)
+):
+    """
+    Modifie l'offset de priorité d'une tâche (+1 ou -1).
+
+    Args:
+        task_id: ID de la tâche
+        delta: +1 pour augmenter, -1 pour diminuer
+
+    Returns:
+        - task_id: ID de la tâche
+        - new_priority: nouvelle priorité calculée
+    """
+    if delta not in (-1, 1):
+        raise HTTPException(status_code=400, detail="delta must be +1 or -1")
+
+    db = get_db()
+    priority_config = db.queues.get_priority_config()
+    new_priority = db.tasks.update_task_priority_offset(task_id, delta, priority_config)
+
+    if new_priority is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    return {
+        "task_id": task_id,
+        "new_priority": new_priority
+    }
 
 
 # =============================================================================
@@ -687,29 +876,152 @@ async def worker_heartbeat(
         "worker_paused": worker.paused,
         "global_pause": config.global_pause if config else False,
         "task_command": pending_command,  # PAUSE, RESUME, KILL ou None
+        "default_pinning": worker.default_pinning,  # v4.0.2: CPU pinning depuis DB
     }
 
 
 @router.post("/workers/{worker_id}/pause")
 async def pause_worker(worker_id: int, token_info: Dict = Depends(verify_token)):
-    """Met un worker en pause. Nécessite authentification."""
+    """
+    Met un worker en pause. Nécessite authentification.
+
+    v4.1: Si le worker travaille sur une tâche, envoie SIGSTOP à FFmpeg
+    et met la tâche en PAUSED_MID_TRANSCODE (synchronisé avec pause-ffmpeg).
+    """
     db = get_db()
 
-    if db.queues.pause_worker(worker_id):
-        return {"status": "paused"}
+    worker = db.queues.get_worker(worker_id)
+    if not worker:
+        raise HTTPException(404, f"Worker {worker_id} not found")
+
+    # Si le worker travaille sur une tâche, envoyer PAUSE à FFmpeg
+    if worker.status == WorkerStatus.WORKING and worker.current_task_id:
+        # Envoyer la commande PAUSE au worker (sera traitée au prochain heartbeat)
+        if not db.queues.set_worker_command(worker_id, "PAUSE"):
+            raise HTTPException(500, "Failed to set PAUSE command")
+
+        # Mettre la tâche en PAUSED_MID_TRANSCODE
+        db.update_task_status(worker.current_task_id, TaskStatus.PAUSED_MID_TRANSCODE)
+
+        # v4.1: Marquer aussi le worker comme pausé pour l'UI
+        db.queues.pause_worker(worker_id)
+
+        logger.info(f"Worker {worker_id} paused with FFmpeg SIGSTOP for task {worker.current_task_id}")
+        return {
+            "status": "paused",
+            "worker_id": worker_id,
+            "task_id": worker.current_task_id,
+            "message": "FFmpeg paused (SIGSTOP)"
+        }
     else:
-        raise HTTPException(400, f"Cannot pause worker {worker_id}")
+        # Worker pas en train de travailler, juste marquer comme pausé
+        if db.queues.pause_worker(worker_id):
+            return {"status": "paused", "worker_id": worker_id}
+        else:
+            raise HTTPException(400, f"Cannot pause worker {worker_id}")
 
 
 @router.post("/workers/{worker_id}/resume")
 async def resume_worker(worker_id: int, token_info: Dict = Depends(verify_token)):
-    """Reprend un worker en pause. Nécessite authentification."""
+    """
+    Reprend un worker en pause. Nécessite authentification.
+
+    v4.1: Si le worker a une tâche en PAUSED_MID_TRANSCODE, envoie SIGCONT
+    et remet la tâche en PROXYING (synchronisé avec resume-ffmpeg).
+    """
     db = get_db()
 
+    worker = db.queues.get_worker(worker_id)
+    if not worker:
+        raise HTTPException(404, f"Worker {worker_id} not found")
+
+    # Si le worker a une tâche pausée, envoyer RESUME à FFmpeg
+    if worker.current_task_id:
+        task = db.tasks.get_task(worker.current_task_id)
+        if task and task.status == TaskStatus.PAUSED_MID_TRANSCODE:
+            # Envoyer la commande RESUME au worker
+            if not db.queues.set_worker_command(worker_id, "RESUME"):
+                raise HTTPException(500, "Failed to set RESUME command")
+
+            # Remettre la tâche en PROXYING
+            db.update_task_status(worker.current_task_id, TaskStatus.PROXYING)
+
+            # Démarquer le worker comme pausé
+            db.queues.resume_worker(worker_id)
+
+            logger.info(f"Worker {worker_id} resumed with FFmpeg SIGCONT for task {worker.current_task_id}")
+            return {
+                "status": "resumed",
+                "worker_id": worker_id,
+                "task_id": worker.current_task_id,
+                "message": "FFmpeg resumed (SIGCONT)"
+            }
+
+    # Worker sans tâche pausée, juste démarquer comme pausé
     if db.queues.resume_worker(worker_id):
-        return {"status": "resumed"}
+        return {"status": "resumed", "worker_id": worker_id}
     else:
         raise HTTPException(400, f"Cannot resume worker {worker_id}")
+
+
+@router.post("/workers/{worker_id}/stop")
+async def stop_worker(worker_id: int, token_info: Dict = Depends(verify_token)):
+    """
+    Arrête un worker: tue FFmpeg, met la tâche en ERROR, désactive le worker.
+    Nécessite authentification.
+
+    v4.1: Nouveau endpoint pour arrêt complet d'un worker.
+    """
+    db = get_db()
+
+    worker = db.queues.get_worker(worker_id)
+    if not worker:
+        raise HTTPException(404, f"Worker {worker_id} not found")
+
+    task_id = worker.current_task_id
+
+    # Si le worker travaille sur une tâche, envoyer KILL à FFmpeg
+    if worker.status == WorkerStatus.WORKING and task_id:
+        # Envoyer la commande KILL au worker
+        if not db.queues.set_worker_command(worker_id, "KILL"):
+            raise HTTPException(500, "Failed to set KILL command")
+
+        # Mettre la tâche en ERROR
+        db.update_task_status(task_id, TaskStatus.ERROR)
+
+        logger.info(f"Worker {worker_id} stopped: KILL sent for task {task_id}")
+
+    # Désactiver le worker (ne prendra plus de tâches)
+    db.queues.disable_worker(worker_id)
+
+    return {
+        "status": "stopped",
+        "worker_id": worker_id,
+        "task_id": task_id,
+        "message": "Worker stopped and disabled"
+    }
+
+
+@router.post("/workers/{worker_id}/disable")
+async def disable_worker(worker_id: int, token_info: Dict = Depends(verify_token)):
+    """Désactive complètement un worker (sans arrêter la tâche en cours). Nécessite authentification."""
+    db = get_db()
+
+    if db.queues.disable_worker(worker_id):
+        return {"status": "disabled", "worker_id": worker_id}
+    else:
+        raise HTTPException(400, f"Cannot disable worker {worker_id}")
+
+
+@router.post("/workers/{worker_id}/enable")
+async def enable_worker(worker_id: int, token_info: Dict = Depends(verify_token)):
+    """Réactive un worker désactivé. Nécessite authentification."""
+    db = get_db()
+
+    if db.queues.enable_worker(worker_id):
+        return {"status": "enabled", "worker_id": worker_id}
+    else:
+        raise HTTPException(400, f"Cannot enable worker {worker_id}")
 
 
 # =============================================================================
@@ -822,8 +1134,9 @@ async def get_scan_queue(limit: int = Query(1, ge=1, le=10)):
     config = db.queues.get_config()
 
     # En mode FULL_AUTO uniquement : auto-démarrer les tâches READY
+    # v4.1: Respecter les priorités pour que les tâches importantes soient scannées en premier
     if config.pipeline_mode == PipelineMode.FULL_AUTO and not config.global_pause:
-        ready_tasks = db.tasks.get_tasks_by_status(TaskStatus.READY, limit=limit)
+        ready_tasks = db.tasks.get_tasks_by_status(TaskStatus.READY, limit=limit, order_by_priority=True)
         for task in ready_tasks:
             db.tasks.update_status(
                 task.id,
@@ -835,7 +1148,8 @@ async def get_scan_queue(limit: int = Query(1, ge=1, le=10)):
 
     # Retourner uniquement les tâches avec statut SCANNING
     # (soit démarrées manuellement, soit auto-démarrées ci-dessus)
-    tasks = db.tasks.get_tasks_by_status(TaskStatus.SCANNING, limit=limit)
+    # v4.1: Tri par priorité pour que worker-meta traite les tâches importantes en premier
+    tasks = db.tasks.get_tasks_by_status(TaskStatus.SCANNING, limit=limit, order_by_priority=True)
 
     return {
         "tasks": [
@@ -991,7 +1305,8 @@ async def scan_worker_claim(worker_id: int):
 
     # Chercher une tâche SCANNING non assignée
     # (déjà démarrée par l'utilisateur ou auto-démarrée en FULL_AUTO)
-    tasks = db.tasks.get_tasks_by_status(TaskStatus.SCANNING, limit=10)
+    # v4.1: Tri par priorité pour que les tâches importantes soient scannées en premier
+    tasks = db.tasks.get_tasks_by_status(TaskStatus.SCANNING, limit=10, order_by_priority=True)
 
     # Filtrer les tâches déjà assignées à un autre worker
     available_task = None
@@ -1549,8 +1864,8 @@ async def process_task(task_id: int, token_info: Dict = Depends(verify_token)):
     if not task:
         raise HTTPException(404, f"Task not found: {task_id}")
 
-    # Si ERROR, déterminer la meilleure action de reprise
-    if task.status == TaskStatus.ERROR:
+    # Si ERROR ou DONE_WITH_ERRORS, déterminer la meilleure action de reprise
+    if task.status in (TaskStatus.ERROR, TaskStatus.DONE_WITH_ERRORS):
         # IMPORTANT: Nettoyer l'assignation worker pour permettre le re-claim
         db.tasks.clear_assignment(task_id)
 
@@ -1568,6 +1883,13 @@ async def process_task(task_id: int, token_info: Dict = Depends(verify_token)):
                 raise HTTPException(500, "Failed to restart scan")
         # Si déjà scannée, relancer les proxies
         else:
+            # v4.1: Nettoyer les entrées FAILED en double dans file_queue
+            # pour éviter les incohérences de comptage
+            db.queues.cleanup_failed_duplicates(task_id)
+
+            # Recalculer les compteurs de proxies
+            db.tasks.recalculate_proxy_counts(task_id)
+
             db.update_task_status(task_id, TaskStatus.SCANNED, message="Reset for re-proxy after error")
             if db.tasks.queue_for_proxy(task_id):
                 count = db.queue_task_files(task_id)
@@ -2562,6 +2884,10 @@ def _task_to_dict(task) -> dict:
         "proxies_failed": task.proxies_failed,
         "proxies_skipped": task.proxies_skipped,
         "assigned_worker_id": task.assigned_worker_id,
+        # Priorités (v4.1)
+        "priority_offset": task.priority_offset,
+        "calculated_priority": task.calculated_priority,
+        "is_guest": task.is_guest,
         # Erreurs
         "scan_error": task.scan_error,
         "proxy_error": task.proxy_error,

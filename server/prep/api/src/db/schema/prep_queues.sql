@@ -112,18 +112,19 @@ CREATE TABLE IF NOT EXISTS workers_state (
     -- v4.0: Worker Strategy - Préférences par worker
     preferred_pipeline TEXT DEFAULT 'GPU'
         CHECK(preferred_pipeline IN ('GPU', 'HYBRID', 'ANY')),
-    default_pinning TEXT DEFAULT '12-15'          -- CPU cores par défaut (taskset)
+    default_pinning TEXT DEFAULT '14-15'          -- CPU cores par défaut (taskset)
 );
 
--- Initialiser les 3 workers avec préférences v4.0
--- Worker 1: HYBRIDE (fallback prioritaire, CPU 0-11)
--- Worker 2-3: GPU (standard, CPU 12-15)
+-- Initialiser les 3 workers avec préférences v4.0 (optimisé 2026-01-11)
+-- Worker 1: MIXTE (ANY) - Prend TOUTES les tâches, fallback cascade GPU→HYBRID→CPU
+-- Worker 2: GPU_FULL - Production HEVC uniquement, fallback cascade en cas d'erreur
+-- Worker 3: DÉSACTIVÉ (GPU saturé au-delà de 2 sessions simultanées)
 INSERT OR IGNORE INTO workers_state (id, enabled, status, preferred_pipeline, default_pinning)
-    VALUES (1, 1, 'STANDBY', 'HYBRID', '0-11');
+    VALUES (1, 1, 'STANDBY', 'ANY', '0-13');
 INSERT OR IGNORE INTO workers_state (id, enabled, status, preferred_pipeline, default_pinning)
-    VALUES (2, 0, 'DISABLED', 'GPU', '12-15');
+    VALUES (2, 1, 'STANDBY', 'GPU', '14-15');
 INSERT OR IGNORE INTO workers_state (id, enabled, status, preferred_pipeline, default_pinning)
-    VALUES (3, 0, 'DISABLED', 'GPU', '12-15');
+    VALUES (3, 0, 'DISABLED', 'GPU', '14-15');
 
 -- -----------------------------------------------------------------------------
 -- Table: global_config
@@ -208,6 +209,32 @@ INSERT OR IGNORE INTO ffmpeg_profiles (id, name, description, resolution, codec,
 VALUES
     ('production_qsv', 'Production Orico (QSV)', '720p HEVC QSV - Requiert Intel GPU', '1280x720', 'hevc_qsv', 'veryfast', 25, 0),
     ('production_h264_qsv', 'Production H264 (QSV)', '720p H264 QSV - Alternative compatible', '1280x720', 'h264_qsv', 'veryfast', 23, 0);
+
+-- -----------------------------------------------------------------------------
+-- Table: priority_config (v4.1)
+-- -----------------------------------------------------------------------------
+-- Configuration du système de priorités dynamiques pour les tâches.
+-- Permet de définir les opérateurs/caméras prioritaires et les règles.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS priority_config (
+    key TEXT PRIMARY KEY,
+    value TEXT,                           -- JSON pour les listes
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Valeurs par défaut
+INSERT OR IGNORE INTO priority_config (key, value) VALUES
+    ('disable_guest_proxies', 'false'),   -- Si true: invités à priorité 0 (pause)
+    ('priority_operators', '[]'),         -- Liste JSON des opérateurs +1
+    ('priority_cameras', '[]');           -- Liste JSON des caméras +1
+
+-- Trigger: updated_at automatique pour priority_config
+CREATE TRIGGER IF NOT EXISTS priority_config_updated_at
+    AFTER UPDATE ON priority_config
+    FOR EACH ROW
+BEGIN
+    UPDATE priority_config SET updated_at = datetime('now') WHERE key = OLD.key;
+END;
 
 -- -----------------------------------------------------------------------------
 -- Trigger: updated_at automatique pour global_config

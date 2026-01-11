@@ -1172,6 +1172,7 @@ async def root():
         // v12.7: Clés de cookie partagées entre toutes les briques O-GMIT
         const COOKIE_TOKEN_KEY = 'ogmit_token';
         const COOKIE_USER_KEY = 'ogmit_user';
+        const COOKIE_ROLE_KEY = 'ogmit_role'; // v13.0: Stockage du rôle
         // Fallback localStorage (migration)
         const LEGACY_TOKEN_KEY = 'ogmit_hub_token';
         const LEGACY_USER_KEY = 'ogmit_hub_user';
@@ -1227,9 +1228,11 @@ async def root():
             return null;
         }
 
-        function setToken(token, userName) {
+        // v13.0: setToken prend maintenant aussi le rôle
+        function setToken(token, userName, userRole) {
             setCookie(COOKIE_TOKEN_KEY, token);
             setCookie(COOKIE_USER_KEY, userName);
+            if (userRole) setCookie(COOKIE_ROLE_KEY, userRole);
             // Nettoyer legacy
             localStorage.removeItem(LEGACY_TOKEN_KEY);
             localStorage.removeItem(LEGACY_USER_KEY);
@@ -1238,6 +1241,7 @@ async def root():
         function clearToken() {
             deleteCookie(COOKIE_TOKEN_KEY);
             deleteCookie(COOKIE_USER_KEY);
+            deleteCookie(COOKIE_ROLE_KEY); // v13.0: Effacer aussi le rôle
             // Nettoyer legacy aussi
             localStorage.removeItem(LEGACY_TOKEN_KEY);
             localStorage.removeItem(LEGACY_USER_KEY);
@@ -1252,12 +1256,38 @@ async def root():
             document.getElementById('dashboard-view').style.display = 'none';
         }
 
-        function showDashboard() {
+        // v13.0: showDashboard async - récupère nom ET rôle, revalide si cookies manquants
+        async function showDashboard() {
             document.getElementById('login-view').style.display = 'none';
             document.getElementById('dashboard-view').style.display = 'block';
-            // SSO: récupérer le nom depuis le cookie partagé
-            const userName = getCookie(COOKIE_USER_KEY) || 'Utilisateur';
-            document.getElementById('user-name').textContent = userName;
+
+            // SSO: récupérer nom et rôle depuis les cookies partagés
+            let userName = getCookie(COOKIE_USER_KEY);
+            let userRole = getCookie(COOKIE_ROLE_KEY);
+
+            // v13.0: Si cookies SSO manquants (accès par IP), revalider le token
+            if (!userName || !userRole) {
+                const token = getToken();
+                if (token) {
+                    try {
+                        const result = await validateToken(token);
+                        if (result.valid && result.name) {
+                            userName = result.name;
+                            userRole = result.role || '';
+                            // Stocker dans cookies pour les prochaines fois
+                            setCookie(COOKIE_USER_KEY, userName);
+                            if (userRole) setCookie(COOKIE_ROLE_KEY, userRole);
+                        }
+                    } catch (e) {
+                        console.error('[SSO] Erreur revalidation token:', e);
+                    }
+                }
+            }
+
+            // Afficher "Name (role)" comme B1 Backup
+            const displayName = userName || 'Utilisateur';
+            const displayText = userRole ? `${displayName} (${userRole})` : displayName;
+            document.getElementById('user-name').textContent = displayText;
             fetchOverview();
             startAutoRefresh();
         }
@@ -1295,7 +1325,8 @@ async def root():
 
             const result = await validateToken(token);
             if (result.valid) {
-                setToken(token, result.name || 'Utilisateur');
+                // v13.0: Stocker aussi le rôle
+                setToken(token, result.name || 'Utilisateur', result.role || '');
                 showDashboard();
             } else {
                 errorDiv.textContent = result.message || 'Token invalide';

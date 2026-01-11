@@ -124,6 +124,19 @@ export function useApi() {
     }
   }, [])
 
+  // v1.1.0: Stats système Unraid
+  const fetchSystemStats = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_BASE}/system/stats`, { headers: getHeaders() })
+      if (!response.ok) {
+        return null
+      }
+      return response.json()
+    } catch {
+      return null
+    }
+  }, [])
+
   return {
     fetchNotes,
     fetchStats,
@@ -132,6 +145,7 @@ export function useApi() {
     unlinkNote,
     autoMatch,
     updateNote,
-    deleteNote
+    deleteNote,
+    fetchSystemStats
   }
 }

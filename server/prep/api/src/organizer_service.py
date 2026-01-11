@@ -28,6 +28,31 @@ from db.models import FileClassification
 logger = logging.getLogger(__name__)
 
 
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """
+    Crée un dossier avec permissions ouvertes (0o777).
+    Permet la suppression via SMB par l'utilisateur 'remi'.
+    """
+    if os.path.exists(path):
+        return
+
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            pass
+
+
 @dataclass
 class OrganizationResult:
     """Resultat de l'organisation d'une tache."""
@@ -129,10 +154,10 @@ def organize_file(
             # Tailles differentes, remplacer
             logger.info(f"Fichier existant avec taille differente, remplacement: {dest_path}")
 
-    # Creer le dossier de destination
+    # Creer le dossier de destination (permissions ouvertes pour SMB)
     dest_dir = os.path.dirname(dest_path)
     try:
-        os.makedirs(dest_dir, exist_ok=True)
+        makedirs_open(dest_dir)
     except OSError as e:
         return False, None, f"Impossible de creer le dossier: {dest_dir} - {e}"
 

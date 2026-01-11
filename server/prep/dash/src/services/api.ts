@@ -1,95 +1,46 @@
 // Service API pour O-GMIT Prep (Brique 2) - API v3 Multi-Workers
-// v2.1.0: SSO via cookies (partagé entre toutes les briques)
+// v13.0: Utilise le module d'authentification partagé
 import type { PrepTask, PrepRush, PrepStats, SyncReport, WorkerStatus as TypesWorkerStatus, EncodingProgress } from '../types/api';
 
 // =============================================================================
-// CONFIGURATION
+// AUTH - Module partagé (SSO cookies cross-briques)
+// =============================================================================
+import {
+  getToken,
+  setToken,
+  clearToken,
+  isAuthenticated,
+  getUserName,
+  setUserName,
+  getUserRole,
+  setUserRole,
+  validateToken,
+  login,
+  logout,
+} from '../shared/auth';
+import type { AuthResponse } from '../shared/auth';
+
+// Re-exports pour compatibilité avec le code existant
+export {
+  getToken,
+  setToken,
+  clearToken,
+  isAuthenticated,
+  getUserName,
+  setUserName,
+  getUserRole,
+  setUserRole,
+  validateToken,
+  login,
+  logout,
+};
+export type { AuthResponse };
+
+// =============================================================================
+// CONFIGURATION B2
 // =============================================================================
 
 const API_BASE = '/api';
-
-// SSO: Clés de cookie partagées entre toutes les briques O-GMIT
-const COOKIE_TOKEN_KEY = 'ogmit_token';
-const COOKIE_USER_KEY = 'ogmit_user';
-
-// Fallback localStorage (migration)
-const LEGACY_TOKEN_KEY = 'ogmit_prep_token';
-
-// Authentification activée (production)
-const AUTH_ENABLED = true;
-
-// =============================================================================
-// COOKIE HELPERS (SSO avec domain partagé)
-// =============================================================================
-
-// SSO: Extraire le domaine racine pour partager les cookies entre sous-domaines
-function getRootDomain(): string {
-  const parts = window.location.hostname.split('.');
-  // Ex: dashboard-prep.example.com -> .example.com
-  if (parts.length >= 2) {
-    return '.' + parts.slice(-2).join('.');
-  }
-  return ''; // IP ou localhost
-}
-const SSO_DOMAIN = getRootDomain();
-
-function setCookie(name: string, value: string, days = 7): void {
-  const expires = new Date(Date.now() + days * 864e5).toUTCString();
-  const domain = SSO_DOMAIN ? `; domain=${SSO_DOMAIN}` : '';
-  document.cookie = `${name}=${encodeURIComponent(value)}; expires=${expires}; path=/${domain}; SameSite=Lax`;
-}
-
-function getCookie(name: string): string | null {
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? decodeURIComponent(match[2]) : null;
-}
-
-function deleteCookie(name: string): void {
-  const domain = SSO_DOMAIN ? `; domain=${SSO_DOMAIN}` : '';
-  document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/${domain}`;
-}
-
-// =============================================================================
-// TOKEN MANAGEMENT (SSO via cookies)
-// =============================================================================
-
-export const getToken = (): string | null => {
-  // Priorité: cookie SSO, puis fallback localStorage (migration)
-  const cookieToken = getCookie(COOKIE_TOKEN_KEY);
-  if (cookieToken) return cookieToken;
-
-  // Migration: si token dans localStorage, le migrer vers cookie
-  const legacyToken = localStorage.getItem(LEGACY_TOKEN_KEY);
-  if (legacyToken) {
-    setCookie(COOKIE_TOKEN_KEY, legacyToken);
-    localStorage.removeItem(LEGACY_TOKEN_KEY);
-    return legacyToken;
-  }
-
-  return null;
-};
-
-export const setToken = (token: string): void => {
-  setCookie(COOKIE_TOKEN_KEY, token);
-  // Nettoyer l'ancien localStorage si présent
-  localStorage.removeItem(LEGACY_TOKEN_KEY);
-};
-
-export const clearToken = (): void => {
-  deleteCookie(COOKIE_TOKEN_KEY);
-  deleteCookie(COOKIE_USER_KEY);
-  // Nettoyer aussi localStorage (migration)
-  localStorage.removeItem(LEGACY_TOKEN_KEY);
-};
-
-export const isAuthenticated = (): boolean => {
-  if (!AUTH_ENABLED) return true;
-  return !!getToken();
-};
-
-// SSO: Stocker/récupérer le nom utilisateur dans un cookie partagé
-export const setUserName = (name: string): void => setCookie(COOKIE_USER_KEY, name);
-export const getUserName = (): string | null => getCookie(COOKIE_USER_KEY);
 
 // =============================================================================
 // FETCH WRAPPER
@@ -117,7 +68,7 @@ async function apiFetch<T>(
     ...(options?.headers as Record<string, string>),
   };
 
-  if (token && AUTH_ENABLED) {
+  if (token) {
     headers['X-API-Token'] = token;
   }
 
@@ -143,7 +94,7 @@ async function apiFetch<T>(
     clearTimeout(timeoutId);
   }
 
-  if (response.status === 401 && AUTH_ENABLED) {
+  if (response.status === 401) {
     clearToken();
     throw new ApiError('Session expirée', 401);
   }
@@ -155,65 +106,6 @@ async function apiFetch<T>(
 
   return response.json();
 }
-
-// =============================================================================
-// AUTH
-// =============================================================================
-
-export interface AuthResponse {
-  valid: boolean;
-  token_name?: string;
-  role?: string;
-  message?: string;
-}
-
-export const validateToken = async (token: string): Promise<AuthResponse> => {
-  if (!AUTH_ENABLED) {
-    setToken(token);
-    return { valid: true, token_name: 'Utilisateur' };
-  }
-
-  try {
-    // Vérifier le token via /api/auth/validate
-    const response = await fetch(`${API_BASE}/auth/validate`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-API-Token': token,
-      },
-    });
-
-    if (response.ok) {
-      // Token valide - récupérer les infos utilisateur
-      const data = await response.json();
-      return {
-        valid: true,
-        token_name: data.name || 'Utilisateur',
-        role: data.role || 'team'
-      };
-    } else if (response.status === 401 || response.status === 403) {
-      return { valid: false, message: 'Token invalide ou expiré' };
-    } else if (response.status === 503) {
-      return { valid: false, message: 'Service non configuré (tokens.yaml manquant)' };
-    }
-
-    return { valid: false, message: `Erreur serveur (${response.status})` };
-  } catch {
-    return { valid: false, message: 'Erreur de connexion au serveur' };
-  }
-};
-
-export const login = async (token: string): Promise<AuthResponse> => {
-  const result = await validateToken(token);
-  if (result.valid) {
-    setToken(token);
-  }
-  return result;
-};
-
-export const logout = (): void => {
-  clearToken();
-};
 
 // =============================================================================
 // DATA TRANSFORMERS - API v3 vers format Dashboard
@@ -249,6 +141,10 @@ interface ApiV3Task {
   proxies_failed: number;
   proxies_skipped: number;
   assigned_worker_id: number | null;
+  // Priorités (v4.1)
+  priority_offset: number;
+  calculated_priority: number;
+  is_guest: boolean;
   // Erreurs
   scan_error: string | null;
   proxy_error: string | null;
@@ -267,7 +163,12 @@ function transformTask(apiTask: ApiV3Task): PrepTask {
     source_path: apiTask.source_path,
     source_type: 'backup',
     status: apiTask.status as PrepTask['status'],
-    priority: 2, // Default NORMAL
+
+    // v4.1: Priorités dynamiques
+    calculated_priority: (apiTask.calculated_priority ?? 2) as PrepTask['calculated_priority'],
+    priority_offset: apiTask.priority_offset ?? 0,
+    is_guest: apiTask.is_guest ?? false,
+    priority: (apiTask.calculated_priority ?? 2) as PrepTask['calculated_priority'], // Legacy
 
     // Infos projet
     operator_name: apiTask.operator_name || undefined,
@@ -640,6 +541,7 @@ export interface WorkerInfo {
   encoding_percent: number | null;
   encoding_speed: number | null;
   encoding_eta_seconds: number | null;  // ETA en secondes (API: encoding_eta_seconds)
+  task_global_eta_seconds: number | null;  // v4.0.1: ETA global de la tâche
   ffmpeg_pid?: number | null;
   last_heartbeat?: string | null;
 }
@@ -650,6 +552,9 @@ export interface WorkersSummary {
   global_pause: boolean;
   active_count: number;
   queue_length: number;
+  // v4.1: ETA global pour tous les fichiers en attente
+  global_speed: number;
+  global_eta_seconds: number;
 }
 
 // Interface brute de l'API v3 pour workers
@@ -663,20 +568,35 @@ interface ApiV3Worker {
   encoding_percent: number;
   encoding_speed: number;
   encoding_eta_seconds: number;
+  task_global_eta_seconds: number;  // v4.0.1: ETA global de la tâche
 }
 
 // Transforme les données workers de l'API v3
 function transformWorker(apiWorker: ApiV3Worker): WorkerInfo {
+  // v4.1: Déterminer le status d'affichage correct
+  // Priorité: disabled > paused > status API
+  let displayStatus = apiWorker.status as WorkerInfo['status'];
+
+  // Un worker disabled doit toujours afficher 'DISABLED'
+  if (!apiWorker.enabled) {
+    displayStatus = 'DISABLED';
+  }
+  // Un worker pausé en train de travailler doit afficher 'PAUSED'
+  else if (apiWorker.paused && apiWorker.status === 'WORKING') {
+    displayStatus = 'PAUSED';
+  }
+
   return {
     id: apiWorker.id,
     enabled: apiWorker.enabled,
-    status: apiWorker.status as WorkerInfo['status'],
+    status: displayStatus,
     paused: apiWorker.paused,
     current_task_id: apiWorker.current_task_id,
     current_file_name: apiWorker.current_file_name,
     encoding_percent: apiWorker.encoding_percent,
     encoding_speed: apiWorker.encoding_speed,
     encoding_eta_seconds: apiWorker.encoding_eta_seconds,
+    task_global_eta_seconds: apiWorker.task_global_eta_seconds,  // v4.0.1
   };
 }
 
@@ -700,6 +620,8 @@ export const fetchWorkersStatus = async (): Promise<WorkersSummary> => {
       global_pause: boolean;
       active_count: number;
       queue_pending: number;
+      global_speed: number;  // v4.1
+      global_eta_seconds: number;  // v4.1
     };
   }>('/stats');
 
@@ -708,6 +630,8 @@ export const fetchWorkersStatus = async (): Promise<WorkersSummary> => {
     global_pause: response.workers?.global_pause || false,
     active_count: response.workers?.active_count || 0,
     queue_length: response.workers?.queue_pending || 0,
+    global_speed: response.workers?.global_speed || 0,  // v4.1
+    global_eta_seconds: response.workers?.global_eta_seconds || 0,  // v4.1
   };
 };
 
@@ -734,6 +658,7 @@ export const fetchWorkerStatus = async (): Promise<TypesWorkerStatus | null> => 
           current_file: worker.current_file_name,
           progress_percent: worker.encoding_percent || 0,
           progress_eta_seconds: worker.encoding_eta_seconds || 0,
+          task_global_eta_seconds: worker.task_global_eta_seconds || 0,  // v4.0.1
           encoding_speed: worker.encoding_speed || 0,
           source_duration_ms: 0,
           timestamp: new Date().toISOString(),
@@ -784,6 +709,18 @@ export const pauseWorker = (workerId: number): Promise<{ status: string; worker_
 // Resume un worker spécifique
 export const resumeWorker = (workerId: number): Promise<{ status: string; worker_id: number }> =>
   apiFetch(`/workers/${workerId}/resume`, { method: 'POST' });
+
+// Désactive un worker (sans arrêter la tâche en cours)
+export const disableWorker = (workerId: number): Promise<{ status: string; worker_id: number }> =>
+  apiFetch(`/workers/${workerId}/disable`, { method: 'POST' });
+
+// v4.1: Arrête un worker (tue FFmpeg, met tâche en ERROR, désactive le worker)
+export const stopWorkerProcess = (workerId: number): Promise<{ status: string; worker_id: number; task_id?: number; message: string }> =>
+  apiFetch(`/workers/${workerId}/stop`, { method: 'POST' });
+
+// Réactive un worker désactivé
+export const enableWorker = (workerId: number): Promise<{ status: string; worker_id: number }> =>
+  apiFetch(`/workers/${workerId}/enable`, { method: 'POST' });
 
 // Pause tous les workers
 export const pauseAllWorkers = (): Promise<{ status: string; paused_count: number }> =>
@@ -850,6 +787,38 @@ export const checkBackupHealth = (): Promise<{ available: boolean; url: string; 
   apiFetch('/backup/health');
 
 // =============================================================================
+// SYSTEM STATS (CPU, GPU, Disk) - v4.2
+// =============================================================================
+
+export interface SystemStats {
+  status: 'ok' | 'partial' | 'error';
+  cpu_percent: number | null;
+  gpu_percent: number | null;
+  disk_used_bytes: number | null;
+  disk_total_bytes: number | null;
+  // v4.3: Températures (en °C)
+  temp_cpu: number | null;
+  temp_mb: number | null;
+  temp_nvme: number | null;
+  // v4.3: Réseau (bytes cumulés depuis boot)
+  net_rx_bytes: number | null;
+  net_tx_bytes: number | null;
+  // v4.3: Débit réseau instantané (bytes/s)
+  net_rx_speed: number | null;
+  net_tx_speed: number | null;
+  timestamp?: string;
+  message?: string;
+  error?: string;
+}
+
+/**
+ * Récupère les statistiques système (CPU, GPU, espace disque, températures, réseau).
+ * Les stats sont collectées par un daemon sur l'hôte Unraid et mises à jour toutes les 5s.
+ */
+export const fetchSystemStats = (): Promise<SystemStats> =>
+  apiFetch('/system/stats');
+
+// =============================================================================
 // DEBUG / DEVELOPMENT
 // TODO: REMOVE FOR PRODUCTION - Ces fonctions sont uniquement pour les tests
 // =============================================================================
@@ -901,3 +870,50 @@ export interface ResetTasksResult {
  */
 export const resetTasks = (): Promise<ResetTasksResult> =>
   apiFetch('/debug/reset-tasks', { method: 'POST' });
+
+// =============================================================================
+// PRIORITÉS (v4.1)
+// =============================================================================
+
+import type { PriorityConfig } from '../types/api';
+
+/**
+ * Récupère la configuration des priorités.
+ */
+export const getPriorityConfig = (): Promise<PriorityConfig> =>
+  apiFetch('/priority/config');
+
+/**
+ * Met à jour la configuration des priorités et recalcule toutes les tâches.
+ */
+export const updatePriorityConfig = (config: Partial<PriorityConfig>): Promise<{
+  config: PriorityConfig;
+  tasks_recalculated: number;
+}> =>
+  apiFetch('/priority/config', {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  });
+
+/**
+ * Récupère la liste des opérateurs disponibles.
+ */
+export const getAvailableOperators = (): Promise<{ operators: string[] }> =>
+  apiFetch('/priority/operators');
+
+/**
+ * Récupère la liste des caméras disponibles.
+ */
+export const getAvailableCameras = (): Promise<{ cameras: string[] }> =>
+  apiFetch('/priority/cameras');
+
+/**
+ * Modifie l'offset de priorité d'une tâche (+1 ou -1).
+ */
+export const updateTaskPriorityOffset = (taskId: string, delta: number): Promise<{
+  task_id: string;
+  new_priority: number;
+}> =>
+  apiFetch(`/tasks/${taskId}/priority-offset?delta=${delta}`, {
+    method: 'PUT',
+  });

@@ -1,14 +1,14 @@
 // Carte de tâche avec workflow manuel/semi-auto/full-auto
 import { useState, useEffect } from 'react';
-import { ChevronDown, ChevronUp, Play, Pause, RotateCcw, Archive, Trash2, User, Camera, Calendar, FileVideo, AlertCircle, Square, Zap, Check, Clock, XCircle, Loader2, FolderOpen } from 'lucide-react';
+import { ChevronDown, ChevronUp, Play, Pause, RotateCcw, Archive, User, Camera, Calendar, FileVideo, AlertCircle, Square, Zap, Check, Clock, XCircle, Loader2, FolderOpen, ArrowUp, ArrowDown } from 'lucide-react';
 import { StatusBadge } from './StatusBadge';
 import { StepProgress } from './StepProgress';
 import { ProgressBar } from './ProgressBar';
 import { GlobalProgress, EncodingProgressSection } from './EncodingProgress';
-import type { PrepTask, EncodingProgress, RushStatus } from '../types/api';
-import { formatBytes, formatDateShort, getNextStep, isRunningStatus, isCompletedStatus, getStepLabel, isPausedMidTranscode } from '../types/api';
+import type { PrepTask, EncodingProgress, RushStatus, Priority } from '../types/api';
+import { formatBytes, formatDateShort, getNextStep, isRunningStatus, isCompletedStatus, getStepLabel, isPausedMidTranscode, PRIORITY_COLORS, PRIORITY_LABELS } from '../types/api';
 import type { PipelineMode } from '../services/api';
-import { fetchTaskFiles, fetchTaskProxies } from '../services/api';
+import { fetchTaskFiles, fetchTaskProxies, updateTaskPriorityOffset } from '../services/api';
 
 interface TaskCardProps {
   task: PrepTask;
@@ -24,6 +24,7 @@ interface TaskCardProps {
   onPauseFFmpeg?: (taskId: string) => void;
   onResumeFFmpeg?: (taskId: string) => void;
   onKillTask?: (taskId: string) => void;
+  onPriorityChange?: () => void;  // v4.1: Callback quand priorité change
 }
 
 export function TaskCard({
@@ -36,12 +37,14 @@ export function TaskCard({
   onPause,
   onResume,
   onArchive,
-  onDelete,
+  // onDelete - removed (button was for testing only)
   onPauseFFmpeg,
   onResumeFFmpeg,
   onKillTask,
+  onPriorityChange,
 }: TaskCardProps) {
   const [expanded, setExpanded] = useState(false);
+  const [priorityLoading, setPriorityLoading] = useState(false);
 
   // Type local pour fichier avec statut proxy
   interface FileWithProxy {
@@ -110,7 +113,8 @@ export function TaskCard({
     return () => {
       isMounted = false;
     };
-  }, [expanded, task.id, files.length, filesLoading]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded, task.id]);  // Retirer files.length et filesLoading pour éviter les re-renders inutiles
 
   // Déterminer le prochain step (null si proxy mais pas de rushes)
   const rawNextStep = getNextStep(task.status);
@@ -122,7 +126,8 @@ export function TaskCard({
   const isPaused = task.status === 'PAUSED';
   const isFFmpegPaused = isPausedMidTranscode(task.status);
   const isProxying = task.status === 'PROXYING';
-  const hasError = task.status === 'ERROR' || task.status === 'COMPLETED_WITH_ERRORS';
+  // v4.1: Inclure DONE_WITH_ERRORS (nom backend) en plus de COMPLETED_WITH_ERRORS (ancien nom)
+  const hasError = task.status === 'ERROR' || task.status === 'COMPLETED_WITH_ERRORS' || task.status === 'DONE_WITH_ERRORS';
 
   // Avertissement si pas de rushes après scan
   const noRushesWarning = task.status === 'EXTRACTED' && !hasRushes;
@@ -140,6 +145,25 @@ export function TaskCard({
     }
   };
 
+  // v4.1: Ajuster priorité (+1 ou -1)
+  const handlePriorityChange = async (delta: number, e: React.MouseEvent) => {
+    e.stopPropagation(); // Empêcher l'expansion de la carte
+    if (priorityLoading) return;
+
+    setPriorityLoading(true);
+    try {
+      await updateTaskPriorityOffset(task.id, delta);
+      onPriorityChange?.();
+    } catch (error) {
+      console.error('Erreur changement priorité:', error);
+    } finally {
+      setPriorityLoading(false);
+    }
+  };
+
+  // v4.1: Priorité actuelle (avec fallback)
+  const currentPriority = (task.calculated_priority ?? 2) as Priority;
+
   return (
     <div className={`bg-ogmit-card border rounded-lg overflow-hidden transition-colors ${hasError ? 'border-red-500/30' : 'border-ogmit-border'}`}>
       {/* Header compact - 2 lignes */}
@@ -152,6 +176,32 @@ export function TaskCard({
           {/* Partie gauche : Infos */}
           <div className="flex items-center gap-3 flex-wrap min-w-0">
             <StatusBadge status={task.status} />
+
+            {/* v4.1: Pastille priorité avec boutons up/down */}
+            <div className="flex items-center gap-1">
+              <button
+                onClick={(e) => handlePriorityChange(-1, e)}
+                disabled={currentPriority <= 0 || priorityLoading}
+                className="p-0.5 rounded hover:bg-gray-200 disabled:opacity-30 disabled:cursor-not-allowed"
+                title="Diminuer priorité"
+              >
+                <ArrowDown className="w-3 h-3 text-gray-500" />
+              </button>
+              <span
+                className={`px-2 py-0.5 text-xs font-medium rounded ${PRIORITY_COLORS[currentPriority]}`}
+                title={`Priorité: ${PRIORITY_LABELS[currentPriority]}${task.is_guest ? ' (invité)' : ''}`}
+              >
+                {currentPriority}
+              </span>
+              <button
+                onClick={(e) => handlePriorityChange(1, e)}
+                disabled={currentPriority >= 5 || priorityLoading}
+                className="p-0.5 rounded hover:bg-gray-200 disabled:opacity-30 disabled:cursor-not-allowed"
+                title="Augmenter priorité"
+              >
+                <ArrowUp className="w-3 h-3 text-gray-500" />
+              </button>
+            </div>
 
             {/* Step Progress compact sans Sync ni connecteurs */}
             <StepProgress status={task.status} compact hideSync hideConnectors />
@@ -198,7 +248,7 @@ export function TaskCard({
               <button
                 onClick={(e) => { e.stopPropagation(); onProcess(task.id); }}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded text-sm transition-colors"
-                aria-label={`Traiter la tâche ${task.source_folder}`}
+                aria-label={`Traiter la tâche ${task.id}`}
               >
                 <Play className="w-3 h-3" aria-hidden="true" />
                 Traiter
@@ -210,7 +260,7 @@ export function TaskCard({
               <button
                 onClick={(e) => { e.stopPropagation(); handleNextStep(); }}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-ogmit-accent hover:bg-ogmit-accent-hover text-white rounded text-sm transition-colors"
-                aria-label={`${getStepLabel(nextStep)} pour ${task.source_folder}`}
+                aria-label={`${getStepLabel(nextStep)} pour ${task.id}`}
               >
                 <Play className="w-3 h-3" aria-hidden="true" />
                 {getStepLabel(nextStep)}
@@ -288,26 +338,16 @@ export function TaskCard({
               </button>
             )}
 
-            {/* Boutons pour tâches en erreur : Relancer + Supprimer */}
+            {/* Bouton relancer pour tâches en erreur */}
             {hasError && (
-              <>
-                <button
-                  onClick={(e) => { e.stopPropagation(); onProcess(task.id); }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-400 rounded text-sm transition-colors"
-                  title="Relancer la tâche (scan ou proxy selon l'état)"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Relancer
-                </button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); if (confirm('Supprimer définitivement cette tâche ?')) onDelete(task.id); }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-red-500/20 hover:bg-red-500/30 text-red-400 rounded text-sm transition-colors"
-                  title="Supprimer définitivement cette tâche"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Supprimer
-                </button>
-              </>
+              <button
+                onClick={(e) => { e.stopPropagation(); onProcess(task.id); }}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-400 rounded text-sm transition-colors"
+                title="Relancer la tâche (scan ou proxy selon l'état)"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Relancer
+              </button>
             )}
 
             {/* Chevron */}
@@ -357,7 +397,8 @@ export function TaskCard({
                 <GlobalProgress task={task} encodingProgress={encodingProgress ?? null} />
               </div>
               {encodingProgress && encodingProgress.encoding_speed > 0 && (
-                <span className="text-blue-400">
+                <span className="flex items-center gap-1 text-yellow-400">
+                  <Zap className="w-3 h-3" />
                   {encodingProgress.encoding_speed.toFixed(1)}x
                 </span>
               )}
@@ -509,10 +550,16 @@ export function TaskCard({
             </div>
           )}
 
-          {/* Infos source */}
+          {/* Infos source - affiche à partir de RUSHES/ */}
           <div className="text-xs text-ogmit-text-muted flex items-center gap-2">
             <FolderOpen className="w-3.5 h-3.5 flex-shrink-0" />
-            <span className="font-mono truncate">{task.source_path}</span>
+            <span className="font-mono truncate">
+              {task.source_path.includes('/RUSHES/')
+                ? task.source_path.split('/RUSHES/')[1]
+                  ? 'RUSHES/' + task.source_path.split('/RUSHES/')[1]
+                  : task.source_path
+                : task.source_path}
+            </span>
           </div>
 
         </div>

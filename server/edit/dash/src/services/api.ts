@@ -1,7 +1,6 @@
 /**
  * Service API pour B4 Edit
- * Gestion centralisée des appels API avec authentification SSO (cookies partagés).
- * Pattern identique à B2 Prep et B3 Notes pour cohérence inter-briques.
+ * v13.0: Utilise le module d'authentification partagé
  */
 
 import type {
@@ -17,16 +16,50 @@ import type {
   DownloadableFile
 } from '../types/api';
 
+// =============================================================================
+// AUTH - Module partagé (SSO cookies cross-briques)
+// =============================================================================
+import {
+  getToken,
+  setToken,
+  clearToken,
+  isAuthenticated,
+  getUserName,
+  setUserName,
+  getUserRole,
+  setUserRole,
+  validateToken,
+  login,
+  logout,
+} from '../shared/auth';
+import type { AuthResponse } from '../shared/auth';
+
+// Re-exports pour compatibilité avec le code existant
+export {
+  getToken,
+  setToken,
+  clearToken,
+  isAuthenticated,
+  getUserName,
+  setUserName,
+  getUserRole,
+  setUserRole,
+  validateToken,
+  login,
+  logout,
+};
+export type { AuthResponse };
+
+// Alias pour compatibilité
+export const getApiToken = getToken;
+export const setApiToken = setToken;
+export const clearApiToken = clearToken;
+
+// =============================================================================
+// CONFIGURATION B4
+// =============================================================================
+
 const API_BASE = '/api';
-
-// SSO: Clés de cookies partagées (cross-briques O-GMIT)
-const COOKIE_TOKEN_KEY = 'ogmit_token';
-const COOKIE_USER_KEY = 'ogmit_user';
-// Fallback localStorage (migration depuis ancienne version)
-const LEGACY_TOKEN_KEY = 'ogmit_b4_api_token';
-
-// Durée des cookies SSO (7 jours)
-const COOKIE_EXPIRY_DAYS = 7;
 
 class ApiError extends Error {
   status: number;
@@ -36,178 +69,6 @@ class ApiError extends Error {
     this.status = status;
     this.name = 'ApiError';
   }
-}
-
-// =============================================================================
-// HELPERS COOKIES SSO (identique à B2 Prep)
-// =============================================================================
-
-/**
- * Récupère le domaine racine pour partage de cookies entre sous-domaines.
- * Ex: dashboard-edit.example.com → .example.com
- * Pour IP (192.168.1.200), retourne '' → cookies partagés sur même hôte
- */
-function getRootDomain(): string {
-  const parts = window.location.hostname.split('.');
-  // Ignorer les adresses IP (ex: 192.168.1.200)
-  if (parts.length >= 2 && !parts.every(p => /^\d+$/.test(p))) {
-    return '.' + parts.slice(-2).join('.');
-  }
-  return ''; // IP ou localhost → cookies host-only (partagés entre ports)
-}
-
-// SSO: Domaine calculé une seule fois au chargement (comme B2)
-const SSO_DOMAIN = getRootDomain();
-
-function getCookie(name: string): string | null {
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? decodeURIComponent(match[2]) : null;
-}
-
-function setCookie(name: string, value: string, days: number = COOKIE_EXPIRY_DAYS): void {
-  const expires = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toUTCString();
-  const domain = SSO_DOMAIN ? `; domain=${SSO_DOMAIN}` : '';
-  document.cookie = `${name}=${encodeURIComponent(value)}; expires=${expires}; path=/${domain}; SameSite=Lax`;
-}
-
-function deleteCookie(name: string): void {
-  const domain = SSO_DOMAIN ? `; domain=${SSO_DOMAIN}` : '';
-  document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/${domain}`;
-}
-
-// =============================================================================
-// GESTION TOKEN SSO
-// =============================================================================
-
-/**
- * Récupère le token depuis cookie SSO (prioritaire) ou localStorage (fallback).
- */
-export function getToken(): string | null {
-  // 1. Cookie SSO (prioritaire)
-  const cookieToken = getCookie(COOKIE_TOKEN_KEY);
-  if (cookieToken) return cookieToken;
-
-  // 2. Fallback localStorage (migration)
-  const legacyToken = localStorage.getItem(LEGACY_TOKEN_KEY);
-  if (legacyToken) {
-    // Migrer vers cookie SSO
-    setCookie(COOKIE_TOKEN_KEY, legacyToken);
-    localStorage.removeItem(LEGACY_TOKEN_KEY);
-    return legacyToken;
-  }
-
-  return null;
-}
-
-/**
- * Stocke le token en cookie SSO.
- */
-export function setToken(token: string): void {
-  setCookie(COOKIE_TOKEN_KEY, token);
-  // Nettoyer l'ancien localStorage si présent
-  localStorage.removeItem(LEGACY_TOKEN_KEY);
-}
-
-/**
- * Supprime le token et le nom utilisateur.
- */
-export function clearToken(): void {
-  deleteCookie(COOKIE_TOKEN_KEY);
-  deleteCookie(COOKIE_USER_KEY);
-  localStorage.removeItem(LEGACY_TOKEN_KEY);
-}
-
-/**
- * Vérifie si un token est présent.
- */
-export function isAuthenticated(): boolean {
-  return !!getToken();
-}
-
-/**
- * Stocke le nom utilisateur en cookie SSO.
- */
-export function setUserName(name: string): void {
-  setCookie(COOKIE_USER_KEY, name);
-}
-
-/**
- * Récupère le nom utilisateur depuis cookie SSO.
- */
-export function getUserName(): string | null {
-  return getCookie(COOKIE_USER_KEY);
-}
-
-// Alias pour compatibilité
-export const getApiToken = getToken;
-export const setApiToken = setToken;
-export const clearApiToken = clearToken;
-
-// =============================================================================
-// AUTHENTIFICATION
-// =============================================================================
-
-export interface AuthResponse {
-  valid: boolean;
-  name?: string;
-  role?: string;
-  message?: string;
-}
-
-/**
- * Valide un token via l'API.
- */
-export async function validateToken(token: string): Promise<AuthResponse> {
-  try {
-    const response = await fetch(`${API_BASE}/auth/validate`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-API-Token': token,
-      },
-    });
-
-    if (response.ok) {
-      const data = await response.json();
-      return {
-        valid: true,
-        name: data.name || 'Utilisateur',
-        role: data.role || 'team',
-      };
-    }
-
-    if (response.status === 401) {
-      return { valid: false, message: 'Token invalide ou expiré' };
-    }
-    if (response.status === 503) {
-      return { valid: false, message: 'Service non configuré' };
-    }
-
-    return { valid: false, message: `Erreur ${response.status}` };
-  } catch (error) {
-    return { valid: false, message: 'Impossible de contacter le serveur' };
-  }
-}
-
-/**
- * Connecte l'utilisateur avec un token.
- */
-export async function login(token: string): Promise<AuthResponse> {
-  const result = await validateToken(token);
-  if (result.valid) {
-    setToken(token);
-    if (result.name) {
-      setUserName(result.name);
-    }
-  }
-  return result;
-}
-
-/**
- * Déconnecte l'utilisateur.
- */
-export function logout(): void {
-  clearToken();
 }
 
 async function fetchApi<T>(endpoint: string, options?: RequestInit): Promise<T> {
@@ -389,6 +250,30 @@ export function getDownloadUrl(filename: string, type: 'xml' | 'jsx'): string {
   const token = getApiToken();
   const baseUrl = `${API_BASE}/${type}/download/${encodeURIComponent(filename)}`;
   return token ? `${baseUrl}?token=${encodeURIComponent(token)}` : baseUrl;
+}
+
+// v1.1.0: Stats système Unraid
+export interface SystemStats {
+  status: string;
+  cpu_percent: number;
+  gpu_percent: number;
+  temp_cpu: number | null;
+  temp_mb: number | null;
+  temp_nvme: number | null;
+  net_rx_speed: number;
+  net_tx_speed: number;
+  disk_used_bytes: number;
+  disk_total_bytes: number;
+  timestamp?: string;
+  error?: string;
+}
+
+export async function getSystemStats(): Promise<SystemStats | null> {
+  try {
+    return await fetchApi<SystemStats>('/system/stats');
+  } catch {
+    return null;
+  }
 }
 
 export { ApiError };
