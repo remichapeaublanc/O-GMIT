@@ -31,6 +31,53 @@ O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les profess
 
 ---
 
+## ENVIRONNEMENTS DE DÉVELOPPEMENT
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│              DEUX ENVIRONNEMENTS CLAUDE - MÊME FICHIERS                 │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  Les fichiers O-GMIT sont accessibles depuis deux environnements :      │
+│                                                                         │
+│  ┌─────────────────────────┐      ┌─────────────────────────┐          │
+│  │   MAC (VS Code)         │      │   UNRAID (Container)    │          │
+│  │   Claude Code extension │      │   Claude CLI terminal   │          │
+│  │   /Volumes/appdata/...  │      │   /workspace/o-gmit/    │          │
+│  │   + Accès Git           │      │   + Accès direct rapide │          │
+│  └─────────────────────────┘      └─────────────────────────┘          │
+│              │                              │                           │
+│              └──────────────────────────────┘                           │
+│                    MÊMES FICHIERS (Unraid)                              │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### Détection de l'environnement
+
+Pour savoir dans quel environnement tu es, vérifie :
+- **Mac** : Le chemin commence par `/Volumes/appdata/` ou `/Users/`
+- **Unraid** : Le chemin commence par `/workspace/`
+
+### Règles selon l'environnement
+
+| Action | Mac (VS Code) | Unraid (CLI) |
+|--------|---------------|--------------|
+| Éditer fichiers | ✅ Via SMB | ✅ Direct |
+| Git commit/push | ✅ Direct | ❌ Demander à l'utilisateur de revenir sur Mac |
+| SSH vers Unraid | ✅ `ssh unraid "..."` | ❌ Inutile (déjà sur le serveur) |
+| Docker commands | Via SSH | Direct: `docker ...` |
+| Rebuild containers | Via SSH | Direct dans terminal |
+
+### Workflow Git (pour les deux environnements)
+
+1. **Édition** : Sur Mac OU Unraid (mêmes fichiers)
+2. **Commit** : UNIQUEMENT depuis Mac
+   - Si sur Unraid : informer l'utilisateur de revenir sur Mac pour `/commit`
+   - Si sur Mac : utiliser `/commit` ou `git` directement
+
+---
+
 ## RÈGLES OBLIGATOIRES
 
 ### RÈGLE #1 : SOURCE DE VÉRITÉ (CRITIQUE)
