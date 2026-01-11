@@ -66,11 +66,11 @@
 │  • Mode: low_power=1                                                    │
 │  • Profil: main10 (préserve S-Log3/S-Gamut3)                            │
 │                                                                         │
-│  VITESSES MESURÉES (benchmark 2026-01-11):                              │
-│  ─────────────────────────────────────────                              │
+│  VITESSES MESURÉES (benchmark v4.1 - 2026-01-11):                       │
+│  ─────────────────────────────────────────────────                      │
 │  • GPU seul: ~3.8x temps réel                                           │
-│  • HYBRID seul: ~2.0x temps réel                                        │
-│  • 2 workers parallèles: ~2.1x (contention GPU)                         │
+│  • HYBRID seul: ~2.25x temps réel                                       │
+│  • 2 workers parallèles: ~2.33x (avec priorités v4.1)                   │
 │                                                                         │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
@@ -417,7 +417,7 @@ curl -s http://192.168.0.1:9002/health | python3 -m json.tool
 
 | Document | Description |
 |----------|-------------|
-| `docs/BENCHMARK_GPU_2026-01-08.md` | **Benchmark GPU encoding v4.0** - Tests multi-codecs, parallélisation, production |
+| `docs/BENCHMARK_GPU_2026-01-08.md` | **Benchmark GPU encoding v4.0/v4.1** - Tests multi-codecs, parallélisation, priorités (2.33x validé) |
 | `docs/audits/AUDIT_B2_CORRECTIONS_2025-12-31.md` | **Audit v3.3.0 - 11 corrections** |
 | `docs/AUDIT_B2_FINAL_2025-12-15.md` | Audit de référence v3.0 |
 | `docs/SPEC_WORKERS_ARCHITECTURE_v1.md` | Architecture multi-workers |

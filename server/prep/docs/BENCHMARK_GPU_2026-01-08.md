@@ -2131,4 +2131,126 @@ Test en conditions réelles avec 8 tâches chargées depuis B1 (30 fichiers au t
 
 ---
 
+## Test v4.1 avec Système de Priorités - 2026-01-11
+
+### Objectif
+
+Valider l'impact du système de priorités v4.1 sur le throughput global, en comparaison avec le test de référence (2.10x).
+
+### Configuration
+
+| Paramètre | Valeur |
+|-----------|--------|
+| Version | v4.1 (priorités optimisées) |
+| Workers | 2 actifs (W1: HYBRID, W2: GPU_FULL) |
+| Profil FFmpeg | production_vaapi |
+| Tâches | 8 (importées depuis B1) |
+
+---
+
+### Timeline
+
+| Métrique | Valeur |
+|----------|--------|
+| Début | 12:40:53 |
+| Fin | 13:41:14 |
+| **Temps wall-clock** | **1h00m21s (3621s)** |
+| Pause globale | ~3m30s |
+| Temps effectif | **~56m51s (3411s)** |
+
+---
+
+### Résultats Worker 1 (HYBRID/ProRes)
+
+| Tâche | Fichier | Codec | Source | Encoding | Pipeline | Vitesse |
+|-------|---------|-------|--------|----------|----------|---------|
+| 290 | 1000010124-stabilized.mp4 | H264 | 9.0s | 2.0s | GPU_FULL | **4.50x** |
+| 290 | 1000010145-stabilized.mp4 | H264 | 16.4s | 3.0s | GPU_FULL | **5.45x** |
+| 293 | A0137.MP4 | HEVC | 112.8s | 46.1s | GPU_FULL | **2.45x** |
+| 301 | A0137.MP4 | HEVC | 112.8s | 45.1s | GPU_FULL | **2.50x** |
+| 295 | A0001.MP4 | H264 10-bit | 23m49s | 12m28s | HYBRID | **1.91x** |
+| 295 | A0002.MP4 | H264 10-bit | 35m58s | 16m33s | HYBRID | **2.17x** |
+| 299 | fichier_fx3.MP4 | H264 10-bit | 1m49s | 1m20s | HYBRID | **1.36x** |
+| 294 | A001C0001.MOV | ProRes | 23m47s | 12m11s | HYBRID | **1.95x** |
+| 294 | A001C0002.MOV | H264 10-bit | 35m56s | 12m03s | HYBRID | **2.98x** |
+
+**Totaux Worker 1:**
+- Durée source: **~2h03m37s**
+- Temps encodage: **~55min**
+- **Vitesse moyenne: 2.25x**
+
+---
+
+### Résultats Worker 2 (GPU_FULL)
+
+| Tâche | Fichier | Codec | Source | Encoding | Vitesse |
+|-------|---------|-------|--------|----------|---------|
+| 292 | fichier_fx6.MP4 | HEVC | 129.6s | 51.1s | **2.54x** |
+| 298 | 1000010124-stabilized.mp4 | H264 | 9.0s | 2.0s | **4.49x** |
+| 298 | 1000010145-stabilized.mp4 | H264 | 16.4s | 3.0s | **5.45x** |
+| 300 | fichier_fx6.MP4 | HEVC | 129.6s | 50.1s | **2.59x** |
+| 297 | 22x FX6 HEVC clips | HEVC | 289.4s | 406.0s | **0.71x** |
+
+**Totaux Worker 2:**
+- Durée source: **~9m04s**
+- Temps encodage: **~12m26s**
+- **Vitesse moyenne: 0.73x** (contention avec W1 HYBRID)
+
+---
+
+### Résumé Global v4.1
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    BENCHMARK v4.1 - RÉSULTATS                           │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  TEMPS                                                                  │
+│  ════════                                                               │
+│  Wall-clock effectif : 56m51s (3411s)                                   │
+│                                                                         │
+│  RUSHES TRAITÉS                                                         │
+│  ══════════════                                                         │
+│  W1 (HYBRID/ProRes) : ~2h03m37s                                         │
+│  W2 (GPU_FULL)      : ~9m04s                                            │
+│  TOTAL              : ~2h12m41s (7961s)                                 │
+│                                                                         │
+│  VITESSE GLOBALE (THROUGHPUT)                                           │
+│  ════════════════════════════                                           │
+│  7961s traités en 3411s = 2.33x temps réel                              │
+│                                                                         │
+│  FICHIERS                                                               │
+│  ════════                                                               │
+│  Total: 35 fichiers (GPU_FULL + HYBRID + DEDUP)                         │
+│  Échecs: 0 (tous fallbacks réussis)                                     │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+### Comparaison v4.0 vs v4.1
+
+| Métrique | v4.0 (Référence) | v4.1 (Priorités) | Delta |
+|----------|------------------|------------------|-------|
+| Temps wall-clock | 1h03m08s | **56m51s** | **-10%** |
+| Rushes traités | 2h12m19s | 2h12m41s | ~égal |
+| **Vitesse globale** | 2.10x | **2.33x** | **+11%** |
+| W1 (HYBRID) | 1.93x | 2.25x | +17% |
+| W2 contention | 0.64x | 0.71x | +11% |
+
+---
+
+### Conclusions v4.1
+
+1. **Amélioration confirmée : +11% de throughput** (2.33x vs 2.10x)
+2. **Temps réduit de 10%** pour un volume de rushes équivalent
+3. **Système de priorités efficace** : tâches petites/rapides traitées en premier
+4. **Contention GPU toujours présente** mais mieux gérée grâce à l'ordonnancement
+5. **Fallback cascade fiable** : tous les H264 10-bit redirigés automatiquement
+
+**Validation** : Le système de priorités v4.1 apporte une amélioration mesurable des performances.
+
+---
+
 *Document généré dans le cadre du projet O-GMIT - Brique B2 Prep*
