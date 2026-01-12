@@ -1,9 +1,9 @@
 # B4 EDIT - Contexte Claude Code
 
-**Version brique:** v0.5.0
-**Version globale:** v13.0.0
+**Version brique:** v0.5.1
+**Version globale:** v13.1.0
 **Statut:** DÉVELOPPEMENT
-**Date:** 2026-01-07
+**Date:** 2026-01-12
 
 ---
 
@@ -151,6 +151,53 @@ Intégrer les notes de B3 comme markers dans la timeline.
 
 B4 ne modifie **aucune** donnée des autres briques. Il les lit seulement pour générer les projets.
 
+### Sources de timecode pour synchronisation (v4.2.1 B2)
+
+B2 Prep extrait et stocke **trois niveaux d'information temporelle** pour chaque fichier vidéo,
+permettant une synchronisation optimale des rushes dans le XML généré.
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│              TIMECODES DISPONIBLES DEPUIS B2 prep_files.db              │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  PRIORITÉ 1 : timecode_ltc (Timecode LTC Audio)                         │
+│  ─────────────────────────────────────────────                          │
+│  • Signal LTC (Linear Time Code) extrait des pistes audio               │
+│  • Standard broadcast professionnel - le plus fiable                    │
+│  • Format: "HH:MM:SS:FF" (ex: "14:32:17:09")                             │
+│  • Présent si caméra équipée d'un générateur Tentacle/Timecode Systems  │
+│                                                                         │
+│  PRIORITÉ 2 : timecode_metadata (Timecode Métadonnées)                  │
+│  ─────────────────────────────────────────────────────                  │
+│  • Extrait des métadonnées FFprobe (rtmd Sony, format_tags)             │
+│  • Format: "HH:MM:SS:FF" (ex: "00:03:14:20")                             │
+│  • Peut être le timecode interne caméra (souvent reset à 00:00:00:00)   │
+│                                                                         │
+│  PRIORITÉ 3 : datetime_recorded / file_created_at (Fallback)            │
+│  ────────────────────────────────────────────────────────────           │
+│  • Date/heure d'enregistrement ou création fichier                      │
+│  • Format ISO: "2026-01-12T14:32:17Z"                                    │
+│  • Utilisé uniquement si aucun timecode disponible                      │
+│  • Moins précis (pas de synchronisation frame-accurate)                 │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+**Champs utilisables depuis `prep_files.db`** :
+
+| Champ | Usage XML | Description |
+|-------|-----------|-------------|
+| `timecode_start` | **Timecode principal** | Meilleur timecode disponible (LTC > metadata) |
+| `timecode_end` | Calcul durée | timecode_start + duration |
+| `timecode_source` | Debug/affichage | `ltc_audio`, `metadata`, ou `bwf` |
+| `timecode_metadata` | Fallback/comparaison | Timecode métadonnées seul |
+| `timecode_ltc` | Prioritaire | Timecode LTC seul |
+| `datetime_recorded` | Dernier recours | Date d'enregistrement ISO |
+
+**Recommandation pour XML** : Utiliser `timecode_start` qui contient déjà le meilleur
+timecode selon la hiérarchie de priorité configurée dans B2.
+
 ---
 
 ## CONFIGURATION DES CHEMINS
@@ -234,6 +281,7 @@ open http://192.168.0.1:8504
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-12 | **v0.5.1** | **Timecode multi-sources** - Documentation des 3 sources de timecode depuis B2 (LTC audio > métadonnées > date création) pour synchronisation XML |
 | 2026-01-03 | **v0.5.0** | **XML Corrections complètes** - Timecode source réel (depuis B2 ffprobe), fichiers WAV audio-only (sans section video), audio stéréo correct (channelcount=2), noms pistes "OPERATOR - CAMERA", markers visibles depuis notes B3 |
 | 2026-01-03 | v0.4.0 | **XML Premiere Pro** - Labels/couleurs clips, markers visibles, noms de pistes (MZ.TrackName), audio stéréo Premiere (premiereTrackType, premiereChannelType), support mono pour fichiers audio |
 | 2025-12-29 | v0.3.0 | XML Generation - B2 comme source primaire des chemins, config centralisée, chemins SMB configurables, endpoint `/api/xml/generate-from-days` |

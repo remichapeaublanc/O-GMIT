@@ -1,9 +1,9 @@
 # B2 PREP - Contexte Claude Code
 
-**Version brique:** v4.1.0
-**Version globale:** v13.0.0
+**Version brique:** v4.2.1
+**Version globale:** v13.1.0
 **Statut:** PRODUCTION
-**Date:** 2026-01-11
+**Date:** 2026-01-12
 **Audit:** [AUDIT_B2_CORRECTIONS_2025-12-31.md](docs/audits/AUDIT_B2_CORRECTIONS_2025-12-31.md)
 
 ---
@@ -369,6 +369,74 @@ Le worker-meta classe les fichiers en 7 catégories (config: `file_categories.ya
 
 ---
 
+## EXTRACTION TIMECODE (v4.2.1)
+
+Le worker-meta extrait les timecodes depuis **deux sources indépendantes** et les stocke
+séparément dans la base de données. Cette double extraction permet une synchronisation
+optimale des rushes pour B4 Edit.
+
+### Hiérarchie des timecodes (priorité décroissante)
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    SOURCES DE TIMECODE (v4.2.1)                         │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  1. TIMECODE LTC AUDIO (Priorité HAUTE)                                │
+│     ─────────────────────────────────                                   │
+│     • Signal LTC (Linear Time Code) encodé sur une piste audio          │
+│     • Standard broadcast universel, très fiable                         │
+│     • Survit aux transcodages                                           │
+│     • Champ DB: timecode_ltc                                            │
+│                                                                         │
+│  2. TIMECODE MÉTADONNÉES (Priorité MOYENNE)                             │
+│     ───────────────────────────────────                                 │
+│     • Extrait des métadonnées FFprobe (rtmd Sony, format_tags)          │
+│     • Dépend de la caméra et du format                                  │
+│     • Peut être corrompu ou absent                                      │
+│     • Champ DB: timecode_metadata                                       │
+│                                                                         │
+│  3. DATE DE CRÉATION (Fallback)                                         │
+│     ──────────────────────────────                                      │
+│     • Timestamp de création du fichier                                  │
+│     • Utilisé uniquement si aucun timecode disponible                   │
+│     • Moins précis (pas de frame)                                       │
+│     • Champ DB: datetime_recorded, file_created_at                      │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### Champs de la base de données (prep_files.db)
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| `timecode_start` | TEXT | **Timecode actif** (LTC si dispo, sinon metadata) |
+| `timecode_end` | TEXT | Calculé depuis start + duration |
+| `timecode_source` | TEXT | Source du timecode actif: `ltc_audio`, `metadata`, `bwf` |
+| `timecode_metadata` | TEXT | Timecode depuis métadonnées FFprobe |
+| `timecode_ltc` | TEXT | Timecode depuis audio LTC |
+| `datetime_recorded` | TEXT | Date/heure d'enregistrement ISO |
+
+### Configuration LTC (file_categories.yaml)
+
+```yaml
+ltc_extraction:
+  enabled: true                      # Activer extraction LTC
+  priority_over_metadata: true       # LTC prioritaire sur métadonnées
+  duration_seconds: 3.0              # Durée audio à analyser
+  channels_to_check: ["left", "right"]  # Canaux à tester
+  sample_rate: 48000                 # Sample rate décodage
+  min_confidence_frames: 2           # Frames LTC min pour valider
+```
+
+### Dépendances worker-meta
+
+- **libltc** : Bibliothèque C pour décodage signal LTC (installée dans Docker)
+- **PyAV** : Extraction audio rapide via bindings FFmpeg
+- **numpy** : Manipulation des buffers audio
+
+---
+
 ## COMMANDES DE DEBUG
 
 ```bash
@@ -397,6 +465,7 @@ curl -s http://192.168.0.1:9002/health | python3 -m json.tool
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-12 | **v4.2.1** | **Dual Timecode Storage** - Stockage séparé timecode métadonnées ET LTC audio. Extraction PyAV/libltc. Priorité LTC configurable. |
 | 2026-01-11 | **v4.1.0** | **Priorités worker-meta** - Tri par `calculated_priority` dans orchestrator + API scan/queue |
 | 2026-01-11 | **v4.0.0** | **Worker Strategy v4.0** - Architecture 2-workers (HYBRID + GPU_FULL), cascade fallback, heartbeat fix, benchmark GPU |
 | 2025-12-31 | **v3.3.0** | **AUDIT COMPLET** - 11 corrections (P0/P1/P2): robustesse workers, memory leaks React, accessibilité |
