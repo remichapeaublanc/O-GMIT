@@ -211,6 +211,8 @@ class PrepFilesDB:
         # v4.2.1: Stockage des deux sources de timecode
         timecode_metadata: Optional[str] = None,
         timecode_ltc: Optional[str] = None,
+        # v4.2.2: Canal contenant le signal LTC
+        ltc_channel: Optional[int] = None,
         # v3.3.0: Dates fichier système
         file_created_at: Optional[str] = None,
         file_modified_at: Optional[str] = None,
@@ -241,6 +243,7 @@ class PrepFilesDB:
                     timecode_source = COALESCE(?, timecode_source),
                     timecode_metadata = COALESCE(?, timecode_metadata),
                     timecode_ltc = COALESCE(?, timecode_ltc),
+                    ltc_channel = COALESCE(?, ltc_channel),
                     file_created_at = COALESCE(?, file_created_at),
                     file_modified_at = COALESCE(?, file_modified_at),
                     analyzed_at = ?
@@ -252,7 +255,7 @@ class PrepFilesDB:
                     color_transfer, bitrate, audio_codec, audio_channels,
                     audio_sample_rate, timecode_start, timecode_end,
                     datetime_recorded, timecode_source, timecode_metadata, timecode_ltc,
-                    file_created_at, file_modified_at,
+                    ltc_channel, file_created_at, file_modified_at,
                     now, file_id
                 )
             )

@@ -1,6 +1,6 @@
 # B2 PREP - Contexte Claude Code
 
-**Version brique:** v4.2.1
+**Version brique:** v4.2.2
 **Version globale:** v13.1.0
 **Statut:** PRODUCTION
 **Date:** 2026-01-12
@@ -465,6 +465,7 @@ curl -s http://192.168.0.1:9002/health | python3 -m json.tool
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-12 | **v4.2.2** | **LTC Channel Tracking** - Stockage du canal contenant le LTC (`ltc_channel`). Permet à B4 Edit de générer des pistes audio mono en excluant le canal LTC. |
 | 2026-01-12 | **v4.2.1** | **Dual Timecode Storage** - Stockage séparé timecode métadonnées ET LTC audio. Extraction PyAV/libltc. Priorité LTC configurable. |
 | 2026-01-11 | **v4.1.0** | **Priorités worker-meta** - Tri par `calculated_priority` dans orchestrator + API scan/queue |
 | 2026-01-11 | **v4.0.0** | **Worker Strategy v4.0** - Architecture 2-workers (HYBRID + GPU_FULL), cascade fallback, heartbeat fix, benchmark GPU |

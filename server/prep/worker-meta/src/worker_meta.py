@@ -162,6 +162,8 @@ class FileResult:
     # v4.2.1: Stockage des deux sources de timecode
     timecode_metadata: Optional[str] = None  # TC depuis métadonnées (rtmd/format_tags)
     timecode_ltc: Optional[str] = None  # TC depuis audio LTC
+    # v4.2.2: Canal contenant le signal LTC (pour séparation audio B4)
+    ltc_channel: Optional[int] = None  # 0=left, 1=right, None=pas de LTC
 
     # v3.3.0: Dates fichier système
     file_created_at: Optional[str] = None
@@ -615,35 +617,38 @@ def extract_video_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[s
         return None
 
 
-def extract_ltc_from_audio(file_path: str, config: Dict) -> Optional[str]:
+def extract_ltc_from_audio(file_path: str, config: Dict) -> Tuple[Optional[str], Optional[int]]:
     """
     v4.2.0: Extrait le timecode LTC depuis les pistes audio d'un fichier vidéo.
+    v4.2.2: Retourne aussi le canal contenant le LTC.
 
     Args:
         file_path: Chemin du fichier vidéo
         config: Configuration YAML avec section ltc_extraction
 
     Returns:
-        Timecode au format "HH:MM:SS:FF" ou None si pas de LTC détecté
+        Tuple (timecode, ltc_channel):
+        - timecode: "HH:MM:SS:FF" ou None si pas de LTC détecté
+        - ltc_channel: 0=left, 1=right, None si pas de LTC
     """
     if not LTC_AVAILABLE or extract_ltc_timecode is None:
-        return None
+        return (None, None)
 
     ltc_config = config.get('ltc_extraction', {})
 
     # Vérifier si LTC est activé
     if not ltc_config.get('enabled', True):
-        return None
+        return (None, None)
 
     # Vérifier si l'extension est dans la liste cible (si définie)
     target_extensions = ltc_config.get('target_extensions', [])
     if target_extensions:
         ext = Path(file_path).suffix.lower()
         if ext not in target_extensions:
-            return None
+            return (None, None)
 
     try:
-        timecode = extract_ltc_timecode(
+        timecode, ltc_channel = extract_ltc_timecode(
             file_path,
             duration_seconds=ltc_config.get('duration_seconds', 3.0),
             channels_to_check=ltc_config.get('channels_to_check', ['left', 'right']),
@@ -652,13 +657,14 @@ def extract_ltc_from_audio(file_path: str, config: Dict) -> Optional[str]:
         )
 
         if timecode:
-            logger.debug(f"[LTC] Timecode extrait: {timecode} depuis {Path(file_path).name}")
+            channel_name = {0: 'left', 1: 'right'}.get(ltc_channel, str(ltc_channel))
+            logger.debug(f"[LTC] Timecode extrait: {timecode} sur canal {channel_name} depuis {Path(file_path).name}")
 
-        return timecode
+        return (timecode, ltc_channel)
 
     except Exception as e:
         logger.warning(f"[LTC] Erreur extraction {file_path}: {e}")
-        return None
+        return (None, None)
 
 
 def extract_video_metadata_with_ltc(
@@ -704,12 +710,15 @@ def extract_video_metadata_with_ltc(
     priority_over_metadata = ltc_config.get('priority_over_metadata', True)
 
     # v4.2.1: Toujours essayer LTC si activé (pour stocker les deux)
+    # v4.2.2: Récupérer aussi le canal contenant le LTC
     ltc_timecode = None
+    ltc_channel = None
     if ltc_enabled and LTC_AVAILABLE:
-        ltc_timecode = extract_ltc_from_audio(file_path, config)
+        ltc_timecode, ltc_channel = extract_ltc_from_audio(file_path, config)
 
-    # Stocker le timecode LTC (même si None)
+    # Stocker le timecode LTC et le canal (même si None)
     metadata['timecode_ltc'] = ltc_timecode
+    metadata['ltc_channel'] = ltc_channel
 
     # 5. Choisir quel timecode utiliser pour timecode_start
     if ltc_timecode:
@@ -1183,6 +1192,8 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
             # v4.2.1: Stockage des deux sources de timecode
             timecode_metadata=metadata.get('timecode_metadata') if metadata else None,
             timecode_ltc=metadata.get('timecode_ltc') if metadata else None,
+            # v4.2.2: Canal contenant le signal LTC
+            ltc_channel=metadata.get('ltc_channel') if metadata else None,
             # v3.3.0: Dates fichier système
             file_created_at=file_created_at,
             file_modified_at=file_modified_at,

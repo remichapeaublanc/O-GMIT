@@ -587,6 +587,10 @@ class DatabaseManager:
                 framerate,
                 codec_name,
                 timecode_start,
+                timecode_source,
+                timecode_metadata,
+                timecode_ltc,
+                ltc_channel,
                 datetime_recorded,
                 audio_channels,
                 audio_sample_rate,
@@ -611,6 +615,12 @@ class DatabaseManager:
                 "shoot_date": task_data.get("shoot_date", shoot_date),
                 "source_path": task_data.get("source_path", ""),
                 "is_audio_only": is_audio_only,
+                # Champs timecode additionnels pour priorité (v4.2.1 B2)
+                "timecode_source": f.get("timecode_source", ""),
+                "timecode_metadata": f.get("timecode_metadata", ""),
+                "timecode_ltc": f.get("timecode_ltc", ""),
+                # v4.2.2: Canal contenant le signal LTC
+                "ltc_channel": f.get("ltc_channel"),
             })
 
         logger.debug(f"Found {len(result)} B2 files for day {shoot_date}")

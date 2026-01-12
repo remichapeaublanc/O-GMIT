@@ -74,6 +74,8 @@ CREATE TABLE IF NOT EXISTS files (
     -- v4.2.1: Stockage des deux sources de timecode
     timecode_metadata TEXT,                   -- Timecode depuis métadonnées (rtmd/format_tags)
     timecode_ltc TEXT,                        -- Timecode depuis audio LTC
+    -- v4.2.2: Canal contenant le signal LTC (pour séparation audio B4)
+    ltc_channel INTEGER,                      -- 0=left, 1=right, NULL=pas de LTC
 
     -- Métadonnées audio
     audio_codec TEXT,

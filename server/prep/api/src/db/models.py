@@ -214,6 +214,8 @@ class File:
     # v4.2.1: Stockage des deux sources de timecode
     timecode_metadata: Optional[str] = None    # TC depuis métadonnées (rtmd/format_tags)
     timecode_ltc: Optional[str] = None         # TC depuis audio LTC
+    # v4.2.2: Canal contenant le signal LTC (pour séparation audio B4)
+    ltc_channel: Optional[int] = None          # 0=left, 1=right, None=pas de LTC
 
     # Métadonnées audio
     audio_codec: Optional[str] = None
@@ -479,6 +481,7 @@ def file_from_row(row: dict) -> File:
         timecode_source=row.get("timecode_source"),
         timecode_metadata=row.get("timecode_metadata"),
         timecode_ltc=row.get("timecode_ltc"),
+        ltc_channel=row.get("ltc_channel"),
         audio_codec=row.get("audio_codec"),
         audio_channels=row.get("audio_channels"),
         audio_sample_rate=row.get("audio_sample_rate"),

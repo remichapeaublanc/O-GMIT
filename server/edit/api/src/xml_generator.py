@@ -276,6 +276,7 @@ class FCP7XMLGenerator:
         audio_channels: int = 2,
         audio_samplerate: int = 48000,
         audio_depth: int = 16,
+        clean_channel: Optional[int] = None,
         metadata: Optional[Dict] = None,
         label_color: Optional[str] = None,
         is_audio_only: bool = False,
@@ -297,6 +298,7 @@ class FCP7XMLGenerator:
             audio_channels: Nombre de canaux audio (1=mono, 2=stereo)
             audio_samplerate: Fréquence audio (48000)
             audio_depth: Profondeur bits audio (16, 24, 32)
+            clean_channel: v4.2.2 - Canal source pour mono (1=left, 2=right si LTC détecté)
             metadata: Dict avec scene, shot, note, good, etc.
             label_color: Couleur du label (Violet, Iris, etc.)
             is_audio_only: True pour fichier audio seul (WAV, etc.)
@@ -346,12 +348,14 @@ class FCP7XMLGenerator:
         self._add_video_track(
             media, clip_id, file_id, name, path,
             duration_frames, timebase, ntsc, timecode,
-            width, height, audio_channels, audio_samplerate, audio_depth
+            width, height, audio_channels, audio_samplerate, audio_depth,
+            clean_channel=clean_channel
         )
         self._add_audio_tracks(
             media, clip_id, file_id, name,
             duration_frames, timebase, ntsc,
-            audio_channels
+            audio_channels,
+            clean_channel=clean_channel
         )
 
         # Markers (visibles dans Premiere, contrairement à lognote)
@@ -393,7 +397,8 @@ class FCP7XMLGenerator:
         height: int,
         audio_channels: int,
         audio_samplerate: int,
-        audio_depth: int
+        audio_depth: int,
+        clean_channel: Optional[int] = None
     ):
         """Ajoute la piste vidéo avec clipitem et file complet."""
         video = etree.SubElement(media_elem, "video")
@@ -431,7 +436,15 @@ class FCP7XMLGenerator:
         # Audio samplecharacteristics (pour chaque canal)
         # Note: Premiere attend des sections audio séparées pour chaque canal
         # même pour les fichiers stéréo (format xmeml bins/clips)
-        for channel in range(1, audio_channels + 1):
+        # v4.2.2: Si clean_channel spécifié, n'inclure que ce canal (mono depuis LTC détecté)
+        if clean_channel is not None:
+            # LTC détecté: une seule piste mono depuis le canal "clean"
+            channels_to_add = [clean_channel]
+        else:
+            # Stéréo normal: tous les canaux
+            channels_to_add = list(range(1, audio_channels + 1))
+
+        for channel in channels_to_add:
             file_audio = etree.SubElement(file_media, "audio")
             audio_sample = etree.SubElement(file_audio, "samplecharacteristics")
             etree.SubElement(audio_sample, "samplerate").text = str(audio_samplerate)
@@ -451,14 +464,26 @@ class FCP7XMLGenerator:
         duration_frames: int,
         timebase: int,
         ntsc: bool,
-        audio_channels: int
+        audio_channels: int,
+        clean_channel: Optional[int] = None
     ):
-        """Ajoute les pistes audio séparées avec références au fichier."""
+        """Ajoute les pistes audio séparées avec références au fichier.
+
+        v4.2.2: Si clean_channel est spécifié (LTC détecté), n'ajoute qu'une seule
+        piste mono pointant vers ce canal source. Sinon, ajoute toutes les pistes stéréo.
+        """
         audio = etree.SubElement(media_elem, "audio")
 
-        for channel in range(1, audio_channels + 1):
+        # v4.2.2: Si clean_channel spécifié, une seule piste mono
+        if clean_channel is not None:
+            channels_to_add = [(1, clean_channel)]  # (track_index, source_channel)
+        else:
+            # Stéréo normal: track_index == source_channel
+            channels_to_add = [(ch, ch) for ch in range(1, audio_channels + 1)]
+
+        for track_idx, source_ch in channels_to_add:
             track = etree.SubElement(audio, "track")
-            clipitem_id = f"{self._sanitize_id(name)}_A{channel}_1"
+            clipitem_id = f"{self._sanitize_id(name)}_A{track_idx}_1"
             clipitem = etree.SubElement(track, "clipitem", id=clipitem_id)
 
             etree.SubElement(clipitem, "masterclipid").text = clip_id
@@ -469,10 +494,10 @@ class FCP7XMLGenerator:
             # File reference (vide, réutilise l'ID)
             etree.SubElement(clipitem, "file", id=file_id)
 
-            # Sourcetrack
+            # Sourcetrack - pointe vers le canal source
             sourcetrack = etree.SubElement(clipitem, "sourcetrack")
             etree.SubElement(sourcetrack, "mediatype").text = "audio"
-            etree.SubElement(sourcetrack, "trackindex").text = str(channel)
+            etree.SubElement(sourcetrack, "trackindex").text = str(source_ch)
 
     def _add_audio_only_tracks(
         self,

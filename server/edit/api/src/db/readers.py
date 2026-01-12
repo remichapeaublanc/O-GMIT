@@ -71,6 +71,51 @@ def convert_docker_to_macos_path(docker_path: str) -> str:
     return docker_path
 
 
+def _select_best_timecode(
+    timecode_ltc: Optional[str],
+    timecode_metadata: Optional[str],
+    timecode_start: Optional[str] = None
+) -> str:
+    """
+    Sélectionne le meilleur timecode selon la hiérarchie de priorité B2 v4.2.1.
+
+    Priorité :
+    1. Timecode LTC (extrait de l'audio - le plus fiable)
+    2. Timecode métadonnées (si présent et pas en freerun 00:00:xx:xx)
+    3. Fallback à 00:00:00:00
+
+    Args:
+        timecode_ltc: Timecode LTC audio (ex: "14:32:17:09")
+        timecode_metadata: Timecode depuis FFprobe metadata (ex: "00:03:14:20")
+        timecode_start: Ancien champ (pour compatibilité)
+
+    Returns:
+        Le meilleur timecode disponible au format "HH:MM:SS:FF"
+    """
+    # Priorité 1: LTC (signal audio professionnel)
+    if timecode_ltc and timecode_ltc.strip():
+        logger.debug(f"Using LTC timecode: {timecode_ltc}")
+        return timecode_ltc
+
+    # Priorité 2: Métadonnées (si pas en freerun)
+    if timecode_metadata and timecode_metadata.strip():
+        # Freerun = timecode commençant par 00:00 (caméra sans sync externe)
+        if not timecode_metadata.startswith("00:00"):
+            logger.debug(f"Using metadata timecode: {timecode_metadata}")
+            return timecode_metadata
+        else:
+            logger.debug(f"Ignoring freerun metadata timecode: {timecode_metadata}")
+
+    # Fallback: timecode_start (ancien champ pour compatibilité)
+    if timecode_start and timecode_start.strip() and not timecode_start.startswith("00:00"):
+        logger.debug(f"Using legacy timecode_start: {timecode_start}")
+        return timecode_start
+
+    # Dernier recours: 00:00:00:00
+    logger.debug("No valid timecode found, using 00:00:00:00")
+    return "00:00:00:00"
+
+
 # =============================================================================
 # DATACLASSES POUR LES DONNÉES COMBINÉES
 # =============================================================================
@@ -101,7 +146,12 @@ class ClipInfo:
     audio_sample_rate: int = 48000
     is_audio_only: bool = False
 
-    # Métadonnées temporelles (B2 - pour sync timeline)
+    # Métadonnées temporelles (B2 v4.2.1 - pour sync timeline)
+    # Hiérarchie de priorité : LTC > metadata > datetime_recorded/file_created_at
+    timecode_source: Optional[str] = None    # 'ltc_audio', 'metadata', ou 'bwf'
+    timecode_metadata: Optional[str] = None  # Timecode depuis métadonnées FFprobe
+    timecode_ltc: Optional[str] = None       # Timecode LTC extrait de l'audio
+    ltc_channel: Optional[int] = None        # v4.2.2: Canal LTC (0=left, 1=right, None=pas de LTC)
     datetime_recorded: Optional[str] = None  # ISO format: "2024-12-25T14:32:17Z"
     file_created_at: Optional[str] = None    # Fallback si pas de datetime_recorded
 
@@ -324,13 +374,22 @@ def get_clips_for_day(day: str) -> List[ClipInfo]:
             audio_sample_rate = file_data.get("audio_sample_rate", 48000) or 48000
             is_audio_only = file_data.get("is_audio_only", False)
 
-            # Timecode source depuis B2 ffprobe
+            # Timecodes depuis B2 v4.2.1 - Priorité: LTC > metadata > fallback
+            timecode_ltc = file_data.get("timecode_ltc", "") or ""
+            timecode_metadata = file_data.get("timecode_metadata", "") or ""
             timecode_start = file_data.get("timecode_start", "") or ""
-            if not timecode_start or timecode_start == "00:00:00:00":
-                # Fallback: construire TC approximatif depuis datetime_recorded
-                timecode_start = "00:00:00:00"
+            timecode_source = file_data.get("timecode_source", "") or ""
+            # v4.2.2: Canal contenant le signal LTC (pour séparation audio)
+            ltc_channel = file_data.get("ltc_channel")  # None si pas de LTC
 
-            # Métadonnées temporelles pour sync
+            # Sélectionner le meilleur timecode selon la hiérarchie
+            best_timecode = _select_best_timecode(
+                timecode_ltc=timecode_ltc,
+                timecode_metadata=timecode_metadata,
+                timecode_start=timecode_start
+            )
+
+            # Métadonnées temporelles pour sync (fallback si pas de timecode)
             datetime_recorded = file_data.get("datetime_recorded", "")
             file_created_at = file_data.get("file_created_at", "")
 
@@ -362,12 +421,17 @@ def get_clips_for_day(day: str) -> List[ClipInfo]:
                 duration_frames=duration_frames,
                 timebase=timebase,
                 ntsc=False,
-                timecode=timecode_start,
+                timecode=best_timecode,  # Meilleur timecode selon priorité v4.2.1
                 width=width,
                 height=height,
                 audio_channels=audio_channels,
                 audio_sample_rate=audio_sample_rate,
                 is_audio_only=is_audio_only,
+                # Champs timecode détaillés pour debug/sync avancé
+                timecode_source=timecode_source,
+                timecode_metadata=timecode_metadata,
+                timecode_ltc=timecode_ltc,
+                ltc_channel=ltc_channel,
                 datetime_recorded=datetime_recorded,
                 file_created_at=file_created_at,
                 camera=camera,

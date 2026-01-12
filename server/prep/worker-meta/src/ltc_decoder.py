@@ -362,7 +362,7 @@ def extract_ltc_timecode(
     channels_to_check: List[str] = None,
     sample_rate: int = 48000,
     min_confidence_frames: int = 2
-) -> Optional[str]:
+) -> Tuple[Optional[str], Optional[int]]:
     """
     Extrait le timecode LTC depuis les pistes audio d'un fichier vidéo.
 
@@ -374,7 +374,9 @@ def extract_ltc_timecode(
         min_confidence_frames: Nombre min de frames LTC consécutives pour valider
 
     Returns:
-        Timecode au format "HH:MM:SS:FF" ou None si pas de LTC détecté
+        Tuple (timecode, ltc_channel):
+        - timecode: "HH:MM:SS:FF" ou None si pas de LTC détecté
+        - ltc_channel: Index du canal contenant le LTC (0=left, 1=right) ou None
     """
     if channels_to_check is None:
         channels_to_check = ["left", "right"]
@@ -423,9 +425,9 @@ def extract_ltc_timecode(
 
             if timecode:
                 logger.info(f"[LTC] Timecode trouvé sur canal {channel_idx}: {timecode}")
-                return timecode
+                return (timecode, channel_idx)
 
-    return None
+    return (None, None)
 
 
 def is_ltc_available() -> bool:

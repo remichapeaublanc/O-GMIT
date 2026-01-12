@@ -177,23 +177,60 @@ ssh unraid "docker logs ogmit-backup-api --tail 100"
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-### RÈGLE #7 : Rebuild Docker automatique AUTORISÉ
+### RÈGLE #7 : Rebuild Docker OBLIGATOIRE après modification de code
 
-**Permission accordée** : Claude peut rebuilder les containers Docker automatiquement après modification du code frontend (dashboards React).
-
-```bash
-# Commande autorisée sans demander confirmation :
-ssh unraid "cd /mnt/user/appdata/o-gmit/<brique> && docker-compose up -d --build <service>"
-
-# Exemples :
-ssh unraid "cd /mnt/user/appdata/o-gmit/backup && docker-compose up -d --build ogmit-backup-dash"
-ssh unraid "cd /mnt/user/appdata/o-gmit/prep && docker-compose up -d --build ogmit-prep-dash"
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│            ⚠️  REBUILD OBLIGATOIRE - CODE NON MONTÉ EN VOLUME  ⚠️        │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  Les containers suivants utilisent COPY (pas de volume) :               │
+│  ═══════════════════════════════════════════════════════                │
+│  • ogmit-prep-worker-meta-1/2  → Code Python copié à /app/              │
+│  • ogmit-prep-worker-1/2       → Code Python copié à /app/              │
+│  • ogmit-*-dash                → Build React copié                      │
+│                                                                         │
+│  ⇒ Un simple restart NE SUFFIT PAS après modification du code !         │
+│  ⇒ Il faut REBUILDER l'image Docker puis recréer le container.          │
+│                                                                         │
+│  Les containers avec volumes (restart suffit) :                         │
+│  ══════════════════════════════════════════════                         │
+│  • ogmit-*-api                 → Code monté via volume                  │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Conditions :**
-- Uniquement pour les dashboards (services `-dash`)
-- Après modification du code source ET build local `npm run build` réussi
-- Ne PAS toucher aux services API (`-api`) ou workers sans validation
+**Commandes de rebuild (Unraid sans docker-compose) :**
+
+```bash
+# 1. Rebuilder l'image
+ssh unraid "docker build -t ogmit-prep-worker-meta:latest /mnt/user/appdata/o-gmit/prep/worker-meta"
+
+# 2. Arrêter et supprimer l'ancien container
+ssh unraid "docker stop ogmit-prep-worker-meta-1 && docker rm ogmit-prep-worker-meta-1"
+
+# 3. Relancer avec la nouvelle image (copier la commande depuis Dockge)
+ssh unraid "docker run -d --name ogmit-prep-worker-meta-1 --restart unless-stopped \
+  -v /mnt/user/appdata/o-gmit/shared/config:/app/config \
+  -v /mnt/user/DATA:/app/mnt_data:ro \
+  -e WORKER_META_ID=1 -e LOG_LEVEL=INFO \
+  -e PREP_API_URL=http://ogmit-prep-api:9002 \
+  --network ogmit-network \
+  ogmit-prep-worker-meta:latest"
+```
+
+**Pour les dashboards React :**
+```bash
+# Build local (node_modules fonctionnent mieux via SMB)
+cd /Volumes/appdata/o-gmit/<brique>/dash && npm run build
+
+# Rebuild Docker SANS CACHE
+ssh unraid "docker build --no-cache -t ogmit-<brique>-dash:latest /mnt/user/appdata/o-gmit/<brique>/dash"
+
+# Recréer le container
+ssh unraid "docker stop ogmit-<brique>-dash && docker rm ogmit-<brique>-dash"
+# puis docker run... (voir Dockge pour les paramètres)
+```
 
 ### RÈGLE #8 : User Shares UNIQUEMENT - JAMAIS les pools (CRITIQUE)
 

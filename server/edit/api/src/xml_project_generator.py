@@ -487,6 +487,15 @@ def _add_clip_to_xml(
         audio_channels = getattr(clip, 'audio_channels', 2) or 2
         audio_samplerate = getattr(clip, 'audio_sample_rate', 48000) or 48000
         is_audio_only = getattr(clip, 'is_audio_only', False)
+        # v4.2.2: Si LTC détecté sur un canal, n'importer que le canal "clean"
+        ltc_channel = getattr(clip, 'ltc_channel', None)
+        if ltc_channel is not None:
+            # LTC présent → passer en mono, utiliser le canal opposé
+            audio_channels = 1
+            # clean_channel sera passé au générateur pour indiquer quel canal source utiliser
+            clean_channel = 2 if ltc_channel == 0 else 1  # Si LTC sur left(0), utiliser right(2)
+        else:
+            clean_channel = None  # Stéréo normal
 
         # Ajouter le clip et récupérer l'ID
         clip_id = gen.add_clip(
@@ -502,6 +511,7 @@ def _add_clip_to_xml(
             height=clip.height or options.sequence_height,
             audio_channels=audio_channels,
             audio_samplerate=audio_samplerate,
+            clean_channel=clean_channel,  # v4.2.2: canal source pour mono (si LTC détecté)
             metadata=metadata if metadata else None,
             label_color=label_color,
             is_audio_only=is_audio_only,
@@ -520,6 +530,7 @@ def _add_clip_to_xml(
             "ntsc": clip.ntsc if clip.ntsc is not None else options.default_ntsc,
             "timecode": clip.timecode or "00:00:00:00",
             "audio_channels": audio_channels,
+            "clean_channel": clean_channel,  # v4.2.2: canal source pour mono (si LTC)
             "camera": clip.camera or "Unknown",
             "operator": clip.operator or "",
             "width": clip.width or options.sequence_width,

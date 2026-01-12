@@ -1,6 +1,6 @@
 # B4 EDIT - Contexte Claude Code
 
-**Version brique:** v0.5.1
+**Version brique:** v0.5.3
 **Version globale:** v13.1.0
 **Statut:** DÉVELOPPEMENT
 **Date:** 2026-01-12
@@ -281,7 +281,9 @@ open http://192.168.0.1:8504
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2026-01-12 | **v0.5.1** | **Timecode multi-sources** - Documentation des 3 sources de timecode depuis B2 (LTC audio > métadonnées > date création) pour synchronisation XML |
+| 2026-01-12 | **v0.5.3** | **Smart Audio Track Handling** - Si LTC détecté sur un canal, génère une piste mono depuis le canal "clean" (sans LTC). Sinon, stéréo normal. Utilise `ltc_channel` depuis B2 v4.2.2. |
+| 2026-01-12 | **v0.5.2** | **Intégration timecode B2 v4.2.1** - Implémentation logique priorité timecode (LTC > metadata > freerun fallback), nouveaux champs ClipInfo (timecode_source, timecode_metadata, timecode_ltc), détection freerun (00:00:xx:xx) |
+| 2026-01-12 | v0.5.1 | Timecode multi-sources - Documentation des 3 sources de timecode depuis B2 (LTC audio > métadonnées > date création) pour synchronisation XML |
 | 2026-01-03 | **v0.5.0** | **XML Corrections complètes** - Timecode source réel (depuis B2 ffprobe), fichiers WAV audio-only (sans section video), audio stéréo correct (channelcount=2), noms pistes "OPERATOR - CAMERA", markers visibles depuis notes B3 |
 | 2026-01-03 | v0.4.0 | **XML Premiere Pro** - Labels/couleurs clips, markers visibles, noms de pistes (MZ.TrackName), audio stéréo Premiere (premiereTrackType, premiereChannelType), support mono pour fichiers audio |
 | 2025-12-29 | v0.3.0 | XML Generation - B2 comme source primaire des chemins, config centralisée, chemins SMB configurables, endpoint `/api/xml/generate-from-days` |
