@@ -486,19 +486,24 @@ def _add_clip_to_xml(
             metadata["good"] = True
 
         # === LABELS (couleurs de clips) ===
-        # v3.0.2: Test labels - assigner une couleur selon la caméra
-        # Index 0-15: Violet, Iris, Caribbean, Lavender, Cerulean, Forest, Rose, Mango...
-        camera_label_map = {
-            "FX3": "cerulean",      # 4 - bleu clair
-            "FX6": "forest",        # 5 - vert
-            "A7M4": "rose",         # 6 - rose
-            "Ronin4D": "mango",     # 7 - orange
-        }
-        # Utiliser la couleur de la caméra, sinon celle des bons clips, sinon défaut
-        camera_name = clip.camera or ""
-        label_color = camera_label_map.get(camera_name)
-        if not label_color:
-            label_color = options.good_clip_color if clip.good else clip.label_color
+        # v3.0.7: Couleur selon le statut du timecode (qualité de sync)
+        # Hiérarchie: LTC > Metadata > Date création > Aucun
+        timecode_ltc = getattr(clip, 'timecode_ltc', None) or ""
+        timecode_metadata = getattr(clip, 'timecode_metadata', None) or ""
+        creation_date = getattr(clip, 'creation_date', None) or ""
+
+        if timecode_ltc.strip():
+            # LTC = meilleure qualité de sync
+            label_color = "green"  # Vert = parfait
+        elif timecode_metadata.strip() and not timecode_metadata.startswith("00:00"):
+            # Metadata valide (pas freerun)
+            label_color = "cerulean"  # Bleu clair = bon
+        elif creation_date.strip():
+            # Fallback date de création
+            label_color = "mango"  # Orange = acceptable
+        else:
+            # Pas de timecode ni date
+            label_color = "rose"  # Rose = problématique
 
         # Déterminer le chemin à utiliser (proxy si disponible et demandé)
         file_path = clip.master_path
@@ -619,6 +624,7 @@ def _add_clip_to_xml(
             "width": clip.width or options.sequence_width,
             "height": clip.height or options.sequence_height,
             "is_audio_only": is_audio_only,  # v3.0.6: pour placement sur pistes audio dans séquence
+            "label_color": label_color,  # v3.0.7: couleur clip selon statut timecode
         }
 
     except Exception as e:

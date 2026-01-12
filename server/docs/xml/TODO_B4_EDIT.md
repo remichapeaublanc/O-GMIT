@@ -1,6 +1,6 @@
 # B4 Edit - TODO Liste des Corrections XML
 
-**Version actuelle:** v3.0.6
+**Version actuelle:** v3.0.7
 **Date:** 2026-01-12
 **Statut:** En cours
 
@@ -35,20 +35,26 @@
 - **Fichiers modifies:** `xml_generator.py`, `xml_project_generator.py`
 - **Documentation:** Voir `docs/xml/DEBUG_SESSION_20260112.md`
 
-### 3. [MOYEN] Couleurs labels clips ne fonctionnent pas
-- **Statut:** A faire
-- **Probleme:** Tous les clips sont de meme couleur malgre les labels
-- **Test actuel:** Label index 7 (mango) pour Ronin4D, 5 (forest) pour FX6, etc.
-- **Cause probable:** Mapping d'index incorrect pour Premiere Pro
-- **Investigation:** Verifier doc XMEML et valeurs reelles Premiere
-- **Fichiers:** `xml_generator.py` - constante `PREMIERE_LABEL_COLORS`
+### 3. [CORRIGE] Couleurs labels clips
+- **Statut:** CORRIGE v3.0.7 (2026-01-12)
+- **Probleme:** Tous les clips etaient de meme couleur malgre les labels
+- **Causes identifiees:**
+  1. Format incorrect: `<label>INDEX</label>` au lieu de `<label2>NomCouleur</label2>`
+  2. Emplacement incorrect: labels sur `<clip>` du bin au lieu de `<clipitem>` de sequence
+- **Solution implementee v3.0.7:**
+  - Format: `<labels><label2>Green</label2></labels>`
+  - Emplacement: sur chaque `<clipitem>` (video ET audio) dans la sequence
+  - Ajout `label_color` au dataclass `SequenceClip`
+- **Fichiers modifies:** `xml_generator.py`, `xml_project_generator.py`
 
-### 4. [MOYEN] Couleurs markers ne fonctionnent pas
-- **Statut:** A faire
-- **Probleme:** Tous les markers sont de meme couleur
-- **Test actuel:** markercolor 0-7 selon camera
-- **Cause probable:** Meme probleme que labels - mapping incorrect
-- **Fichiers:** `xml_generator.py` - constante `PREMIERE_MARKER_COLORS`
+### 4. [CORRIGE] Couleurs markers
+- **Statut:** CORRIGE v3.0.7 (2026-01-12)
+- **Probleme:** Tous les markers etaient de meme couleur
+- **Cause identifiee:** Format incorrect `<markercolor>INDEX</markercolor>`
+- **Solution implementee v3.0.7:**
+  - Format: `<pproColor>ARGB_DECIMAL</pproColor>`
+  - Exemple: `<pproColor>4280578025</pproColor>` = vert (0xFF4CDE69)
+- **Fichiers modifies:** `xml_generator.py`
 
 ---
 
@@ -63,14 +69,17 @@
 
 ---
 
-## Ce qui fonctionne (v3.0.2)
+## Ce qui fonctionne (v3.0.7)
 
 - [x] Markers visibles sur clips (1 seconde)
 - [x] Markers visibles sur sequence
+- [x] **Couleurs markers** (pproColor ARGB)
+- [x] **Couleurs clips** (label2 sur clipitems)
 - [x] Noms des pistes (MZ.TrackName)
 - [x] Profils colorimetriques ignores (Rec709 par defaut)
 - [x] Structure bins par jour
-- [x] Timecode des clips (semble OK)
+- [x] Timecode des clips
+- [x] Fichiers audio-only (.wav) sur pistes audio
 
 ---
 
@@ -78,6 +87,7 @@
 
 | Date | Version | Correction |
 |------|---------|------------|
+| 2026-01-12 | v3.0.7 | **FIX COULEURS** - Labels `<label2>` sur clipitems + Markers `<pproColor>` ARGB |
 | 2026-01-12 | v3.0.6 | **FIX AUDIO-ONLY** - Masterclip audio + placement pistes AUDIO (pas VIDEO) |
 | 2026-01-12 | v3.0.5 | Fix audio-only basé sur XML reference Premiere (suppression layout/channellabel) |
 | 2026-01-12 | v3.0.4 | REVERTED - Structure audio/image causait erreur import Premiere |
@@ -90,33 +100,31 @@
 
 ## Notes techniques
 
-### Mapping Labels Premiere (a verifier)
+### Labels Premiere (v3.0.7 - VERIFIE)
 ```
-Index 0-15 dans <labels><label>INDEX</label></labels>
-Mapping actuel (peut-etre incorrect):
-- 0: Violet
-- 1: Iris
-- 2: Caribbean
-- 3: Lavender
-- 4: Cerulean
-- 5: Forest
-- 6: Rose
-- 7: Mango
-- 8-15: autres couleurs
+FORMAT CORRECT: <labels><label2>NomCouleur</label2></labels>
+EMPLACEMENT: Sur chaque <clipitem> dans la sequence (pas sur <clip> du bin)
+
+Couleurs disponibles (noms exacts):
+- Violet, Iris, Caribbean, Lavender, Cerulean
+- Forest, Rose, Mango, Purple, Blue
+- Teal, Magenta, Tan, Green, Brown, Yellow
 ```
 
-### Mapping Markers Premiere (a verifier)
+### Markers Premiere (v3.0.7 - VERIFIE)
 ```
-Index 0-7 dans <markercolor>INDEX</markercolor>
-Mapping actuel:
-- 0: Green
-- 1: Red
-- 2: Purple
-- 3: Orange
-- 4: Yellow
-- 5: White
-- 6: Blue
-- 7: Cyan
+FORMAT CORRECT: <pproColor>ARGB_DECIMAL</pproColor>
+(pas <markercolor>INDEX</markercolor> qui est ignore)
+
+Valeurs pproColor extraites d'export Premiere:
+- Green:  4280578025 (0xFF4CDE69)
+- Red:    4294741314 (0xFFF54D42)
+- Orange: 4292277273 (0xFFD28919)
+- Cyan:   4281049552 (0xFF52B4D0)
+- Blue:   4281740498 (0xFF5DB2D2)
+- White:  4294967295 (0xFFFFFFFF)
+- Purple: 4286578816 (0xFF800080) - estime
+- Yellow: 4294967040 (0xFFFFFF00) - estime
 ```
 
 ### Conversion framerate

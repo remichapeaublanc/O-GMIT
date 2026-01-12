@@ -62,6 +62,7 @@ class SequenceClip:
     audio_channels: int = 2
     clean_channel: Optional[int] = None  # v0.5.4: Canal audio à utiliser (si LTC détecté)
     is_audio_only: bool = False  # v3.0.6: Fichier audio seul (WAV, etc.)
+    label_color: Optional[str] = None  # v3.0.7: Couleur du label (Green, Cerulean, etc.)
 
 
 @dataclass
@@ -101,15 +102,17 @@ class MarkerInfo:
 
 
 # Couleurs Premiere Pro pour markers (pproColor ARGB) - index 0-7
+# v3.0.7: Couleurs markers Premiere - valeurs pproColor (ARGB décimal)
+# Extraites d'un export XML Premiere Pro réel
 PREMIERE_MARKER_COLORS = {
-    "green": 0,      # Vert (défaut)
-    "red": 1,        # Rouge
-    "purple": 2,     # Violet
-    "orange": 3,     # Orange
-    "yellow": 4,     # Jaune
-    "white": 5,      # Blanc
-    "blue": 6,       # Bleu
-    "cyan": 7,       # Cyan
+    "green": 4280578025,    # 0xFF4CDE69 - Vert
+    "red": 4294741314,      # 0xFFF54D42 - Rouge
+    "purple": 4286578816,   # 0xFF800080 - Violet (estimé)
+    "orange": 4292277273,   # 0xFFD28919 - Orange
+    "yellow": 4294967040,   # 0xFFFFFF00 - Jaune (estimé)
+    "white": 4294967295,    # 0xFFFFFFFF - Blanc
+    "blue": 4281740498,     # 0xFF5DB2D2 - Bleu clair
+    "cyan": 4281049552,     # 0xFF52B4D0 - Cyan
 }
 
 # Couleurs Premiere Pro pour labels de clips - index 0-15
@@ -394,16 +397,24 @@ class FCP7XMLGenerator:
                 self._add_marker(clip, marker)
 
         # Labels (couleur du clip dans Premiere)
-        # v3.0: Format correct: <labels><label>INDEX</label></labels> avec index 0-15
-        # Ref: Guide XMEML Premiere Pro Avancé - Table 4.1
+        # v3.0.7: Format correct: <labels><label2>ColorName</label2></labels>
+        # IMPORTANT: Premiere utilise <label2> avec le NOM de la couleur (pas l'index)
+        # Découvert par comparaison avec XML exporté par Premiere
         if label_color:
-            # Convertir le nom de couleur en index si nécessaire
+            # Valider que la couleur existe dans le mapping
             if isinstance(label_color, str):
-                label_index = PREMIERE_LABEL_COLORS.get(label_color.lower(), 1)  # Défaut: Iris (1)
+                color_lower = label_color.lower()
+                if color_lower in PREMIERE_LABEL_COLORS:
+                    # Capitaliser correctement: "forest" → "Forest"
+                    color_name = color_lower.capitalize()
+                else:
+                    color_name = "Iris"  # Défaut si couleur invalide
             else:
-                label_index = int(label_color)
+                # Si c'est un index, convertir en nom de couleur
+                index_to_color = {v: k.capitalize() for k, v in PREMIERE_LABEL_COLORS.items()}
+                color_name = index_to_color.get(int(label_color), "Iris")
             labels = etree.SubElement(clip, "labels")
-            etree.SubElement(labels, "label").text = str(label_index)
+            etree.SubElement(labels, "label2").text = color_name
 
         # Enregistrer pour référence
         self._clips.append({
@@ -699,16 +710,16 @@ class FCP7XMLGenerator:
         """
         Ajoute un marker Premiere Pro au clip.
 
-        Format Premiere (v3.0 - Guide XMEML):
+        Format Premiere (v3.0.7 - découvert par analyse XML export Premiere):
         <marker>
             <comment>Description</comment>
             <name>Titre du marker</name>
             <in>150</in>
             <out>150</out>
-            <markercolor>1</markercolor>
+            <pproColor>4280578025</pproColor>
         </marker>
 
-        Index markercolor: 0=Vert, 1=Rouge, 2=Violet, 3=Orange, 4=Jaune, 5=Blanc, 6=Bleu, 7=Cyan
+        pproColor: Valeur ARGB 32-bit en décimal (ex: 4280578025 = 0xFF4CDE69 = vert)
 
         Args:
             parent: Élément parent (clipitem)
@@ -720,12 +731,12 @@ class FCP7XMLGenerator:
         etree.SubElement(marker_elem, "in").text = str(marker.in_frame)
         etree.SubElement(marker_elem, "out").text = str(marker.out_frame)
         if marker.color is not None:
-            # Convertir le nom de couleur en index si nécessaire
+            # Convertir le nom de couleur en pproColor ARGB si nécessaire
             if isinstance(marker.color, str):
-                color_index = PREMIERE_MARKER_COLORS.get(marker.color.lower(), 0)  # Défaut: Vert (0)
+                ppro_color = PREMIERE_MARKER_COLORS.get(marker.color.lower(), PREMIERE_MARKER_COLORS["green"])
             else:
-                color_index = int(marker.color)
-            etree.SubElement(marker_elem, "markercolor").text = str(color_index)
+                ppro_color = int(marker.color)
+            etree.SubElement(marker_elem, "pproColor").text = str(ppro_color)
 
     def _get_or_create_file_id(self, path: str, name: str) -> str:
         """Retourne l'ID du fichier, le crée si nécessaire."""
@@ -1029,6 +1040,11 @@ class FCP7XMLGenerator:
                     etree.SubElement(link, "trackindex").text = str(audio_track_idx)
                     etree.SubElement(link, "clipindex").text = str(clip_idx)
 
+                # v3.0.7: Labels sur clipitem (couleur visible dans Premiere)
+                if clip.label_color:
+                    labels = etree.SubElement(clipitem, "labels")
+                    etree.SubElement(labels, "label2").text = clip.label_color.capitalize()
+
             # Enabled/locked
             etree.SubElement(track_elem, "enabled").text = "TRUE"
             etree.SubElement(track_elem, "locked").text = "FALSE"
@@ -1135,6 +1151,11 @@ class FCP7XMLGenerator:
                         etree.SubElement(link, "trackindex").text = str(a_track_idx)
                         etree.SubElement(link, "clipindex").text = str(clip_idx)
 
+                    # v3.0.7: Labels sur clipitem audio (même couleur que vidéo)
+                    if clip.label_color:
+                        labels = etree.SubElement(clipitem, "labels")
+                        etree.SubElement(labels, "label2").text = clip.label_color.capitalize()
+
                 # Éléments de fin de track (après tous les clipitems)
                 etree.SubElement(track_elem, "enabled").text = "TRUE"
                 etree.SubElement(track_elem, "locked").text = "FALSE"
@@ -1236,6 +1257,7 @@ class FCP7XMLGenerator:
                     audio_channels=clip_data.get("audio_channels", 2),
                     clean_channel=clip_data.get("clean_channel"),  # v0.5.4: LTC audio handling
                     is_audio_only=clip_data.get("is_audio_only", False),  # v3.0.6: audio seul
+                    label_color=clip_data.get("label_color"),  # v3.0.7: couleur selon timecode
                 )
                 sequence_clips.append(seq_clip)
 
