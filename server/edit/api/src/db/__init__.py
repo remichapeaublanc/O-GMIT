@@ -606,8 +606,9 @@ class DatabaseManager:
         result = []
         for f in files:
             task_data = task_info.get(f["task_id"], {})
-            # Déterminer si audio-only depuis classification
-            is_audio_only = (f.get("classification", "") == "AUDIO")
+            # v3.0.4: Déterminer le type de média depuis classification
+            classification = f.get("classification", "")
+            is_audio_only = (classification == "AUDIO")
             result.append({
                 **f,
                 "camera": task_data.get("camera_name", ""),

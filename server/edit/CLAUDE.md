@@ -1,6 +1,6 @@
 # B4 EDIT - Contexte Claude Code
 
-**Version brique:** v0.5.3
+**Version brique:** v3.0.1
 **Version globale:** v13.1.0
 **Statut:** DÉVELOPPEMENT
 **Date:** 2026-01-12
@@ -281,6 +281,11 @@ open http://192.168.0.1:8504
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-12 | **v3.0.1** | **Audio stéréo lié** - Ajout `<link>` entre clipitems audio pour stéréo (fichiers sans LTC) = 1 piste stéréo. Fichiers LTC restent dual mono (pas de link). Ref: Guide XMEML section 3.2 |
+| 2026-01-12 | v3.0.0 | Format XMEML v5 - xmeml version 5, labels index 0-15, markers index 0-7. Référence: `docs/xml/XMEML_Reference_Premiere_Pro.md` |
+| 2026-01-12 | v0.5.6 | Audio Premiere Pro Format Final - Format SIMPLE confirmé : UNE section `<audio>` avec channelcount=2. Le mapping LTC via `sourcetrack/trackindex`. |
+| 2026-01-12 | v0.5.5 | (Revert) Tentative format complexe qui ne fonctionnait pas |
+| 2026-01-12 | v0.5.4 | Séquence audio avec outputchannelindex pour mapping gauche/droite |
 | 2026-01-12 | **v0.5.3** | **Smart Audio Track Handling** - Si LTC détecté sur un canal, génère une piste mono depuis le canal "clean" (sans LTC). Sinon, stéréo normal. Utilise `ltc_channel` depuis B2 v4.2.2. |
 | 2026-01-12 | **v0.5.2** | **Intégration timecode B2 v4.2.1** - Implémentation logique priorité timecode (LTC > metadata > freerun fallback), nouveaux champs ClipInfo (timecode_source, timecode_metadata, timecode_ltc), détection freerun (00:00:xx:xx) |
 | 2026-01-12 | v0.5.1 | Timecode multi-sources - Documentation des 3 sources de timecode depuis B2 (LTC audio > métadonnées > date création) pour synchronisation XML |
@@ -307,12 +312,12 @@ silencieuse dans Premiere Pro. Voir le document de suivi détaillé :
 - [x] Lecture B2 prep_files.db (chemins absolus)
 - [x] Structure WAV identique aux vidéos (correction 2026-01-03)
 
-### Fonctionnalités avancées (TEMPORAIREMENT DÉSACTIVÉES)
-- [~] Labels/couleurs clips Premiere Pro (désactivé - cause potentielle erreur)
-- [~] Markers visibles Premiere Pro (désactivé - cause potentielle erreur)
-- [~] Timecode source réel (désactivé - cause potentielle erreur)
+### Fonctionnalités avancées (v3.0.0)
+- [x] Labels clips Premiere Pro (v3.0 - index 0-15)
+- [x] Markers Premiere Pro (v3.0 - markercolor index 0-7)
+- [~] Timecode source réel (désactivé - à tester)
 - [x] Noms de pistes "OPERATOR - CAMERA" (implémenté)
-- [x] Audio stéréo Premiere (implémenté)
+- [x] Audio stéréo Premiere + LTC routing (implémenté)
 
 ### À reprendre après migration serveur
 - [ ] Résoudre erreur import silencieuse Premiere Pro
@@ -329,7 +334,8 @@ silencieuse dans Premiere Pro. Voir le document de suivi détaillé :
 
 | Document | Description |
 |----------|-------------|
-| `docs/XML_IMPLEMENTATION_STATUS.md` | **État implémentation XML** - À lire pour reprendre |
+| `docs/xml/XMEML_Reference_Premiere_Pro.md` | **Guide XMEML v3.0** - Référence principale pour labels, markers, audio |
+| `docs/XML_IMPLEMENTATION_STATUS.md` | État implémentation XML |
 | `docs/xml_samples/PREMIERE_Sequence_Reference.xml` | Export Premiere Pro de référence |
 | `docs/xml_samples/TENTACLE_SyncMap.xml` | Export Tentacle Sync |
 

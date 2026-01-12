@@ -1,22 +1,21 @@
 """
-O-GMIT Brique 4 - Générateur XML FCP7
-======================================
+O-GMIT Brique 4 - Générateur XML XMEML
+=======================================
 Génère des fichiers XML compatibles Adobe Premiere Pro.
 
-Format: xmeml version 4 (FCP7 XML)
-Référence: REFERENCE_TENTACLE_SYNC_FCP7.xml
+Format: xmeml version 5 (pour fonctionnalités modernes)
+Référence: docs/xml/XMEML_Reference_Premiere_Pro.md
 
-Version: 2.0.0
-Date: 2025-12-29
+Version: 3.0.0
+Date: 2026-01-12
 
-Changements v2.0.0:
-- Structure basée sur Tentacle Sync Studio (référence)
-- Version xmeml 4 (au lieu de 5)
-- Structure bin directe (au lieu de project)
-- Clips avec masterclipid, ismasterclip, in/out
-- Structure media/video/track/clipitem complète
-- Pistes audio séparées avec sourcetrack
-- File avec media/samplecharacteristics imbriqué
+Changements v3.0.0 (basé sur Guide XMEML Premiere Pro Avancé):
+- Version xmeml 5 (fonctionnalités modernes)
+- Labels avec index entier 0-15 (au lieu de noms textuels)
+- Markers avec markercolor index 0-7
+- Audio: sourcetrack/trackindex pour canal source
+- Audio: link pour liaison stéréo (optionnel)
+- Namespace MZ pour noms de pistes
 """
 
 from lxml import etree
@@ -61,6 +60,8 @@ class SequenceClip:
     in_point: int = 0  # Point d'entrée dans le clip source
     out_point: int = 0  # Point de sortie (= duration si clip entier)
     audio_channels: int = 2
+    clean_channel: Optional[int] = None  # v0.5.4: Canal audio à utiliser (si LTC détecté)
+    is_audio_only: bool = False  # v3.0.6: Fichier audio seul (WAV, etc.)
 
 
 @dataclass
@@ -99,18 +100,37 @@ class MarkerInfo:
     color: Optional[int] = None  # pproColor (ARGB integer)
 
 
-# Couleurs Premiere Pro pour markers/labels (pproColor ARGB)
+# Couleurs Premiere Pro pour markers (pproColor ARGB) - index 0-7
 PREMIERE_MARKER_COLORS = {
-    "green": 4278255360,      # Vert
-    "blue": 4278190335,       # Bleu
-    "cyan": 4278255615,       # Cyan
-    "magenta": 4294902015,    # Magenta
-    "yellow": 4294967040,     # Jaune
-    "orange": 4294944768,     # Orange
-    "red": 4294901760,        # Rouge
-    "purple": 4286578816,     # Violet
-    "iris": 4281740498,       # Iris (vert-bleu)
-    "caribbean": 4289825711,  # Caribbean (rose-violet)
+    "green": 0,      # Vert (défaut)
+    "red": 1,        # Rouge
+    "purple": 2,     # Violet
+    "orange": 3,     # Orange
+    "yellow": 4,     # Jaune
+    "white": 5,      # Blanc
+    "blue": 6,       # Bleu
+    "cyan": 7,       # Cyan
+}
+
+# Couleurs Premiere Pro pour labels de clips - index 0-15
+# Ref: Guide XMEML Premiere Pro Avancé - Table 4.1
+PREMIERE_LABEL_COLORS = {
+    "violet": 0,
+    "iris": 1,
+    "caribbean": 2,
+    "lavender": 3,
+    "cerulean": 4,
+    "forest": 5,
+    "rose": 6,
+    "mango": 7,
+    "purple": 8,
+    "blue": 9,
+    "teal": 10,
+    "magenta": 11,
+    "tan": 12,
+    "green": 13,
+    "brown": 14,
+    "yellow": 15,
 }
 
 
@@ -223,8 +243,8 @@ class FCP7XMLGenerator:
         Args:
             project_name: Nom du projet (utilisé pour le bin racine)
         """
-        # Racine xmeml version 4 (compatible Premiere)
-        self.root = etree.Element("xmeml", version="4")
+        # Racine xmeml version 5 (fonctionnalités modernes Premiere Pro)
+        self.root = etree.Element("xmeml", version="5")
 
         # Bin racine (structure Tentacle)
         self.root_bin = etree.SubElement(self.root, "bin")
@@ -340,23 +360,33 @@ class FCP7XMLGenerator:
             etree.SubElement(logging, "lognote")
 
         # Media structure
-        # IMPORTANT: Premiere Pro attend TOUJOURS la structure <video><track> suivi de <audio><track>
-        # même pour les fichiers audio-only (WAV). Ne pas utiliser de structure différente !
+        # v3.0.6: Structure différente selon le type de fichier
+        # - Audio-only: <media><audio> seulement (cohérent avec placement sur pistes AUDIO dans séquence)
+        # - Vidéo: <media><video><audio>
         media = etree.SubElement(clip, "media")
 
-        # Même structure pour tous les fichiers (vidéo ET audio)
-        self._add_video_track(
-            media, clip_id, file_id, name, path,
-            duration_frames, timebase, ntsc, timecode,
-            width, height, audio_channels, audio_samplerate, audio_depth,
-            clean_channel=clean_channel
-        )
-        self._add_audio_tracks(
-            media, clip_id, file_id, name,
-            duration_frames, timebase, ntsc,
-            audio_channels,
-            clean_channel=clean_channel
-        )
+        if is_audio_only:
+            # v3.0.6: Fichier audio seul - structure sans <video>
+            # IMPORTANT: Les clips audio-only doivent être placés sur pistes AUDIO dans la séquence
+            # (voir add_sequence() - skip sur pistes vidéo, traitement spécial sur pistes audio)
+            self._add_audio_only_tracks(
+                media, clip_id, file_id, name, path,
+                duration_frames, timebase, ntsc, timecode,
+                audio_channels, audio_samplerate, audio_depth
+            )
+        else:
+            self._add_video_track(
+                media, clip_id, file_id, name, path,
+                duration_frames, timebase, ntsc, timecode,
+                width, height, audio_channels, audio_samplerate, audio_depth,
+                clean_channel=clean_channel
+            )
+            self._add_audio_tracks(
+                media, clip_id, file_id, name,
+                duration_frames, timebase, ntsc,
+                audio_channels,
+                clean_channel=clean_channel
+            )
 
         # Markers (visibles dans Premiere, contrairement à lognote)
         if markers:
@@ -364,10 +394,16 @@ class FCP7XMLGenerator:
                 self._add_marker(clip, marker)
 
         # Labels (couleur du clip dans Premiere)
-        # TEMP DISABLED: Pas présent dans le fichier qui fonctionnait, peut causer des erreurs d'import
-        # if label_color:
-        #     labels = etree.SubElement(clip, "labels")
-        #     etree.SubElement(labels, "label2").text = label_color
+        # v3.0: Format correct: <labels><label>INDEX</label></labels> avec index 0-15
+        # Ref: Guide XMEML Premiere Pro Avancé - Table 4.1
+        if label_color:
+            # Convertir le nom de couleur en index si nécessaire
+            if isinstance(label_color, str):
+                label_index = PREMIERE_LABEL_COLORS.get(label_color.lower(), 1)  # Défaut: Iris (1)
+            else:
+                label_index = int(label_color)
+            labels = etree.SubElement(clip, "labels")
+            etree.SubElement(labels, "label").text = str(label_index)
 
         # Enregistrer pour référence
         self._clips.append({
@@ -433,27 +469,14 @@ class FCP7XMLGenerator:
         etree.SubElement(video_sample, "width").text = str(width)
         etree.SubElement(video_sample, "height").text = str(height)
 
-        # Audio samplecharacteristics (pour chaque canal)
-        # Note: Premiere attend des sections audio séparées pour chaque canal
-        # même pour les fichiers stéréo (format xmeml bins/clips)
-        # v4.2.2: Si clean_channel spécifié, n'inclure que ce canal (mono depuis LTC détecté)
-        if clean_channel is not None:
-            # LTC détecté: une seule piste mono depuis le canal "clean"
-            channels_to_add = [clean_channel]
-        else:
-            # Stéréo normal: tous les canaux
-            channels_to_add = list(range(1, audio_channels + 1))
-
-        for channel in channels_to_add:
-            file_audio = etree.SubElement(file_media, "audio")
-            audio_sample = etree.SubElement(file_audio, "samplecharacteristics")
-            etree.SubElement(audio_sample, "samplerate").text = str(audio_samplerate)
-            etree.SubElement(audio_sample, "depth").text = str(audio_depth)
-            etree.SubElement(file_audio, "channelcount").text = "1"
-            etree.SubElement(file_audio, "layout").text = "mono"
-            audiochannel = etree.SubElement(file_audio, "audiochannel")
-            etree.SubElement(audiochannel, "sourcechannel").text = str(channel)
-            etree.SubElement(audiochannel, "channellabel").text = "discrete"
+        # v0.5.6: Audio format Premiere Pro - format SIMPLE
+        # Une seule section <audio> avec channelcount=2 (pas de layout ni audiochannel)
+        # Le mapping des canaux se fait dans les pistes de séquence via sourcetrack/trackindex
+        file_audio = etree.SubElement(file_media, "audio")
+        audio_sample = etree.SubElement(file_audio, "samplecharacteristics")
+        etree.SubElement(audio_sample, "depth").text = str(audio_depth)
+        etree.SubElement(audio_sample, "samplerate").text = str(audio_samplerate)
+        etree.SubElement(file_audio, "channelcount").text = "2"
 
     def _add_audio_tracks(
         self,
@@ -467,23 +490,34 @@ class FCP7XMLGenerator:
         audio_channels: int,
         clean_channel: Optional[int] = None
     ):
-        """Ajoute les pistes audio séparées avec références au fichier.
+        """Ajoute les pistes audio avec références au fichier.
 
-        v4.2.2: Si clean_channel est spécifié (LTC détecté), n'ajoute qu'une seule
-        piste mono pointant vers ce canal source. Sinon, ajoute toutes les pistes stéréo.
+        v3.0.1: Format stéréo correct pour Premiere Pro.
+        - Stéréo normal: 2 clipitems LIÉS (via <link>) = piste stéréo
+        - LTC détecté: 2 clipitems vers même canal, NON liés = dual mono
+
+        Ref: Guide XMEML section 3.2 - Sans <link>, Premiere interprète comme Dual Mono.
         """
         audio = etree.SubElement(media_elem, "audio")
 
-        # v4.2.2: Si clean_channel spécifié, une seule piste mono
-        if clean_channel is not None:
-            channels_to_add = [(1, clean_channel)]  # (track_index, source_channel)
-        else:
-            # Stéréo normal: track_index == source_channel
-            channels_to_add = [(ch, ch) for ch in range(1, audio_channels + 1)]
+        # Générer les IDs des clipitems
+        sanitized = self._sanitize_id(name)
+        clipitem_id_1 = f"{sanitized}_A1_1"
+        clipitem_id_2 = f"{sanitized}_A2_1"
 
-        for track_idx, source_ch in channels_to_add:
+        if clean_channel is not None:
+            # LTC détecté: les 2 pistes pointent vers le canal clean (sans LTC)
+            # PAS de link = Dual Mono (même signal à gauche et droite)
+            channels_to_add = [(1, clean_channel, clipitem_id_1), (2, clean_channel, clipitem_id_2)]
+            use_stereo_link = False
+        else:
+            # Stéréo normal: piste 1 → canal 1, piste 2 → canal 2
+            # AVEC link = piste stéréo liée
+            channels_to_add = [(1, 1, clipitem_id_1), (2, 2, clipitem_id_2)]
+            use_stereo_link = True
+
+        for track_idx, source_ch, clipitem_id in channels_to_add:
             track = etree.SubElement(audio, "track")
-            clipitem_id = f"{self._sanitize_id(name)}_A{track_idx}_1"
             clipitem = etree.SubElement(track, "clipitem", id=clipitem_id)
 
             etree.SubElement(clipitem, "masterclipid").text = clip_id
@@ -494,10 +528,26 @@ class FCP7XMLGenerator:
             # File reference (vide, réutilise l'ID)
             etree.SubElement(clipitem, "file", id=file_id)
 
-            # Sourcetrack - pointe vers le canal source
+            # Sourcetrack - pointe vers le CANAL SOURCE dans le fichier (1=L, 2=R)
             sourcetrack = etree.SubElement(clipitem, "sourcetrack")
             etree.SubElement(sourcetrack, "mediatype").text = "audio"
             etree.SubElement(sourcetrack, "trackindex").text = str(source_ch)
+
+            # v3.0.1: Ajouter <link> pour stéréo lié (fichiers sans LTC)
+            # Ref: Guide XMEML section 3.2 - "les deux canaux doivent être liés explicitement"
+            if use_stereo_link:
+                # Link vers le clip audio 1
+                link1 = etree.SubElement(clipitem, "link")
+                etree.SubElement(link1, "linkclipref").text = clipitem_id_1
+                etree.SubElement(link1, "mediatype").text = "audio"
+                etree.SubElement(link1, "trackindex").text = "1"
+                etree.SubElement(link1, "clipindex").text = "1"
+                # Link vers le clip audio 2
+                link2 = etree.SubElement(clipitem, "link")
+                etree.SubElement(link2, "linkclipref").text = clipitem_id_2
+                etree.SubElement(link2, "mediatype").text = "audio"
+                etree.SubElement(link2, "trackindex").text = "2"
+                etree.SubElement(link2, "clipindex").text = "1"
 
     def _add_audio_only_tracks(
         self,
@@ -537,22 +587,75 @@ class FCP7XMLGenerator:
         # Timecode
         self._add_timecode(file_elem, timecode, timebase, ntsc)
 
-        # Media dans file
+        # Media dans file - v3.0.5: Structure exacte Premiere Pro
+        # Ref: XML exporté depuis Premiere avec fichier .wav importé manuellement
         file_media = etree.SubElement(file_elem, "media")
         file_audio = etree.SubElement(file_media, "audio")
         audio_sample = etree.SubElement(file_audio, "samplecharacteristics")
+        etree.SubElement(audio_sample, "depth").text = str(audio_depth)  # depth avant samplerate
         etree.SubElement(audio_sample, "samplerate").text = str(audio_samplerate)
-        etree.SubElement(audio_sample, "depth").text = str(audio_depth)
         etree.SubElement(file_audio, "channelcount").text = str(audio_channels)
-        etree.SubElement(file_audio, "layout").text = "mono" if audio_channels == 1 else "stereo"
+        # v3.0.5: Pas de <layout> ni <channellabel> - Premiere ne les utilise pas
         audiochannel = etree.SubElement(file_audio, "audiochannel")
         etree.SubElement(audiochannel, "sourcechannel").text = "1"
-        etree.SubElement(audiochannel, "channellabel").text = "discrete"
 
         # Sourcetrack
         sourcetrack = etree.SubElement(clipitem, "sourcetrack")
         etree.SubElement(sourcetrack, "mediatype").text = "audio"
         etree.SubElement(sourcetrack, "trackindex").text = "1"
+
+    def _add_image_only_track(
+        self,
+        media_elem,
+        clip_id: str,
+        file_id: str,
+        name: str,
+        path: str,
+        duration_frames: int,
+        timebase: int,
+        ntsc: bool,
+        timecode: str,
+        width: int,
+        height: int
+    ):
+        """
+        v3.0.4: Ajoute les pistes pour un fichier image seul (JPG, DNG, TIFF, etc.).
+
+        Structure: seulement <video> dans <media>, pas de <audio>.
+        """
+        video = etree.SubElement(media_elem, "video")
+        track = etree.SubElement(video, "track")
+
+        clipitem_id = f"{self._sanitize_id(name)}_V1_1"
+        clipitem = etree.SubElement(track, "clipitem", id=clipitem_id)
+
+        etree.SubElement(clipitem, "masterclipid").text = clip_id
+        etree.SubElement(clipitem, "name").text = name
+        self._add_rate(clipitem, timebase, ntsc)
+        etree.SubElement(clipitem, "duration").text = str(duration_frames)
+
+        # File complet pour image
+        file_elem = etree.SubElement(clipitem, "file", id=file_id)
+        filename = Path(path).name
+        etree.SubElement(file_elem, "name").text = filename
+        etree.SubElement(file_elem, "pathurl").text = self._path_to_uri(path)
+        etree.SubElement(file_elem, "duration").text = str(duration_frames)
+        self._add_rate(file_elem, timebase, ntsc)
+
+        # Timecode
+        self._add_timecode(file_elem, timecode, timebase, ntsc)
+
+        # Media dans file - seulement video, pas audio
+        file_media = etree.SubElement(file_elem, "media")
+        file_video = etree.SubElement(file_media, "video")
+        etree.SubElement(file_video, "duration").text = str(duration_frames)
+        video_sample = etree.SubElement(file_video, "samplecharacteristics")
+        etree.SubElement(video_sample, "width").text = str(width)
+        etree.SubElement(video_sample, "height").text = str(height)
+
+        # Sourcetrack
+        sourcetrack = etree.SubElement(clipitem, "sourcetrack")
+        etree.SubElement(sourcetrack, "mediatype").text = "video"
 
     def _add_rate(self, parent, timebase: int, ntsc: bool):
         """Ajoute un élément rate."""
@@ -596,14 +699,16 @@ class FCP7XMLGenerator:
         """
         Ajoute un marker Premiere Pro au clip.
 
-        Format Premiere:
+        Format Premiere (v3.0 - Guide XMEML):
         <marker>
             <comment>Description</comment>
             <name>Titre du marker</name>
-            <in>4130</in>
-            <out>7130</out>
-            <pproColor>4281740498</pproColor>
+            <in>150</in>
+            <out>150</out>
+            <markercolor>1</markercolor>
         </marker>
+
+        Index markercolor: 0=Vert, 1=Rouge, 2=Violet, 3=Orange, 4=Jaune, 5=Blanc, 6=Bleu, 7=Cyan
 
         Args:
             parent: Élément parent (clipitem)
@@ -614,8 +719,13 @@ class FCP7XMLGenerator:
         etree.SubElement(marker_elem, "name").text = marker.name
         etree.SubElement(marker_elem, "in").text = str(marker.in_frame)
         etree.SubElement(marker_elem, "out").text = str(marker.out_frame)
-        if marker.color:
-            etree.SubElement(marker_elem, "pproColor").text = str(marker.color)
+        if marker.color is not None:
+            # Convertir le nom de couleur en index si nécessaire
+            if isinstance(marker.color, str):
+                color_index = PREMIERE_MARKER_COLORS.get(marker.color.lower(), 0)  # Défaut: Vert (0)
+            else:
+                color_index = int(marker.color)
+            etree.SubElement(marker_elem, "markercolor").text = str(color_index)
 
     def _get_or_create_file_id(self, path: str, name: str) -> str:
         """Retourne l'ID du fichier, le crée si nécessaire."""
@@ -689,6 +799,32 @@ class FCP7XMLGenerator:
         except:
             return 0
 
+    def _timecode_to_seconds(self, timecode: str, timebase: int, ntsc: bool) -> float:
+        """
+        v3.0.3: Convertit un timecode HH:MM:SS:FF en secondes absolues.
+
+        Le champ frames (FF) est interprété selon le timebase fourni.
+        Ex: 00:00:10:25 à 50fps = 10 + 25/50 = 10.5 secondes
+        """
+        try:
+            parts = timecode.split(":")
+            if len(parts) != 4:
+                return 0.0
+
+            h, m, s, f = map(int, parts)
+
+            # FPS effectif
+            if ntsc:
+                fps = timebase * 1000 / 1001
+            else:
+                fps = float(timebase)
+
+            total_seconds = h * 3600 + m * 60 + s + (f / fps)
+            return total_seconds
+
+        except:
+            return 0.0
+
     def add_clip_from_file(
         self,
         parent,
@@ -745,6 +881,7 @@ class FCP7XMLGenerator:
         height: int = 1080,
         audio_samplerate: int = 48000,
         audio_depth: int = 16,
+        markers: Optional[List['MarkerInfo']] = None,
     ) -> str:
         """
         Ajoute une séquence (timeline) avec pistes vidéo et audio.
@@ -759,6 +896,7 @@ class FCP7XMLGenerator:
             height: Hauteur de la séquence
             audio_samplerate: Fréquence audio
             audio_depth: Profondeur audio
+            markers: Liste de MarkerInfo pour markers de séquence
 
         Returns:
             ID de la séquence
@@ -786,6 +924,11 @@ class FCP7XMLGenerator:
         # In/out non définis
         etree.SubElement(sequence, "in").text = "-1"
         etree.SubElement(sequence, "out").text = "-1"
+
+        # v3.0.2: Markers de séquence
+        if markers:
+            for marker in markers:
+                self._add_marker(sequence, marker)
 
         # Media
         media = etree.SubElement(sequence, "media")
@@ -825,12 +968,22 @@ class FCP7XMLGenerator:
         # Pistes vidéo
         clip_index_counter = {}  # Pour numéroter les clips par piste
         for vtrack in video_tracks:
+            # v3.0.6: Ne pas créer de piste vidéo si TOUS les clips sont audio-only
+            has_video_clips = any(not clip.is_audio_only for clip in vtrack.clips)
+            if not has_video_clips:
+                continue  # Passer à la piste suivante (pas de track vidéo vide)
+
             track_elem = etree.SubElement(video, "track")
             # Nom de piste Premiere Pro (visible dans le panel Timeline)
             if vtrack.name:
                 track_elem.set("MZ.TrackName", vtrack.name)
 
             for clip in vtrack.clips:
+                # v3.0.6: Sauter les clips audio-only sur les pistes vidéo
+                # (ils seront traités uniquement sur les pistes audio)
+                if clip.is_audio_only:
+                    continue
+
                 # Générer un ID unique pour ce clipitem dans la séquence
                 track_prefix = f"V{vtrack.track_index}"
                 clip_idx = clip_index_counter.get(vtrack.track_index, 0) + 1
@@ -955,18 +1108,22 @@ class FCP7XMLGenerator:
                     # Référence au fichier
                     etree.SubElement(clipitem, "file", id=clip.file_id)
 
-                    # Sourcetrack
+                    # Sourcetrack - pointe vers le canal source dans le fichier
+                    # v0.5.4: Si clean_channel défini (LTC), les 2 pistes pointent vers ce canal
+                    source_channel = clip.clean_channel if clip.clean_channel is not None else audio_ch
                     sourcetrack = etree.SubElement(clipitem, "sourcetrack")
                     etree.SubElement(sourcetrack, "mediatype").text = "audio"
-                    etree.SubElement(sourcetrack, "trackindex").text = str(audio_ch)
+                    etree.SubElement(sourcetrack, "trackindex").text = str(source_channel)
 
                     # Links
-                    # Link vers la vidéo
-                    link = etree.SubElement(clipitem, "link")
-                    etree.SubElement(link, "linkclipref").text = video_clipitem_id
-                    etree.SubElement(link, "mediatype").text = "video"
-                    etree.SubElement(link, "trackindex").text = str(vtrack.track_index)
-                    etree.SubElement(link, "clipindex").text = str(clip_idx)
+                    # v3.0.6: Link vers la vidéo SEULEMENT si ce n'est pas un clip audio-only
+                    # (sinon conflit: masterclip audio-only ne peut pas être placé sur piste vidéo)
+                    if not clip.is_audio_only:
+                        link = etree.SubElement(clipitem, "link")
+                        etree.SubElement(link, "linkclipref").text = video_clipitem_id
+                        etree.SubElement(link, "mediatype").text = "video"
+                        etree.SubElement(link, "trackindex").text = str(vtrack.track_index)
+                        etree.SubElement(link, "clipindex").text = str(clip_idx)
 
                     # Link vers les audio
                     for ch in range(1, clip.audio_channels + 1):
@@ -977,6 +1134,12 @@ class FCP7XMLGenerator:
                         etree.SubElement(link, "mediatype").text = "audio"
                         etree.SubElement(link, "trackindex").text = str(a_track_idx)
                         etree.SubElement(link, "clipindex").text = str(clip_idx)
+
+                # Éléments de fin de track (après tous les clipitems)
+                etree.SubElement(track_elem, "enabled").text = "TRUE"
+                etree.SubElement(track_elem, "locked").text = "FALSE"
+                # v0.5.4: outputchannelindex détermine la sortie (1=gauche, 2=droite)
+                etree.SubElement(track_elem, "outputchannelindex").text = str(audio_ch)
 
         return seq_id
 
@@ -989,6 +1152,7 @@ class FCP7XMLGenerator:
         ntsc: bool = False,
         width: int = 1920,
         height: int = 1080,
+        markers: Optional[List['MarkerInfo']] = None,
     ) -> str:
         """
         Crée une séquence avec une piste par caméra+cadreur.
@@ -1014,6 +1178,7 @@ class FCP7XMLGenerator:
             ntsc: Mode NTSC
             width: Largeur
             height: Hauteur
+            markers: Liste de MarkerInfo pour markers de séquence
 
         Returns:
             ID de la séquence
@@ -1024,39 +1189,53 @@ class FCP7XMLGenerator:
         for camera_operator, clips in clips_by_camera.items():
             track_index += 1
             sequence_clips = []
-            current_position = 0  # Position courante si pas de timecode
+            current_position = 0  # Position courante si pas de timecode (en frames séquence)
 
             for clip_data in clips:
                 timecode = clip_data.get("timecode")
-                duration = clip_data.get("duration_frames", 0)
+                clip_timebase = clip_data.get("timebase", timebase)
+                clip_ntsc = clip_data.get("ntsc", ntsc)
+                duration_source = clip_data.get("duration_frames", 0)  # Durée en frames du CLIP
 
-                # Calculer la position de départ
-                if timecode and timecode != "00:00:00:00":
-                    # Utiliser le timecode pour positionner
-                    start_frame = self._timecode_to_frames(
-                        timecode,
-                        clip_data.get("timebase", timebase),
-                        clip_data.get("ntsc", ntsc)
-                    )
+                # v3.0.3: Calculer la durée sur la timeline (timebase séquence)
+                # Ex: clip 50fps de 1000 frames (20s) → sur timeline 25fps = 500 frames
+                if clip_timebase != timebase and clip_timebase > 0:
+                    duration_on_timeline = int(duration_source * timebase / clip_timebase)
                 else:
-                    # Placer bout à bout
+                    duration_on_timeline = duration_source
+
+                # Calculer la position de départ SUR LA TIMELINE (en frames séquence)
+                if timecode and timecode != "00:00:00:00":
+                    # v3.0.3: Convertir timecode en temps absolu, puis en frames séquence
+                    # Le timecode est interprété avec le timebase du CLIP
+                    seconds = self._timecode_to_seconds(timecode, clip_timebase, clip_ntsc)
+                    # Position sur timeline en frames de la SÉQUENCE
+                    if ntsc:
+                        seq_fps = timebase * 1000 / 1001
+                    else:
+                        seq_fps = float(timebase)
+                    start_frame = int(seconds * seq_fps)
+                else:
+                    # Placer bout à bout (déjà en timebase séquence)
                     start_frame = current_position
 
-                end_frame = start_frame + duration
+                end_frame = start_frame + duration_on_timeline
                 current_position = end_frame  # Pour le prochain clip sans TC
 
                 seq_clip = SequenceClip(
                     clip_id=clip_data.get("clip_id", ""),
                     file_id=clip_data.get("file_id", ""),
                     name=clip_data.get("name", ""),
-                    duration_frames=duration,
-                    timebase=clip_data.get("timebase", timebase),
-                    ntsc=clip_data.get("ntsc", ntsc),
-                    start_frame=start_frame,
-                    end_frame=end_frame,
+                    duration_frames=duration_source,  # Durée source pour <duration>
+                    timebase=clip_timebase,
+                    ntsc=clip_ntsc,
+                    start_frame=start_frame,   # Position timeline (timebase séquence)
+                    end_frame=end_frame,       # Position timeline (timebase séquence)
                     in_point=0,
-                    out_point=duration,
+                    out_point=duration_source,  # Point sortie source pour <out>
                     audio_channels=clip_data.get("audio_channels", 2),
+                    clean_channel=clip_data.get("clean_channel"),  # v0.5.4: LTC audio handling
+                    is_audio_only=clip_data.get("is_audio_only", False),  # v3.0.6: audio seul
                 )
                 sequence_clips.append(seq_clip)
 
@@ -1079,6 +1258,7 @@ class FCP7XMLGenerator:
             ntsc=ntsc,
             width=width,
             height=height,
+            markers=markers,
         )
 
     def write(self, output_path: str):

@@ -55,6 +55,11 @@ class ProjectGenerationOptions:
     default_timebase: int = 25
     default_ntsc: bool = False
 
+    # v3.0.3: Forcer le timebase de la séquence (ignore le timebase des clips)
+    # Si True: séquence toujours en default_timebase (25fps)
+    # Si False: séquence prend le timebase du premier clip trouvé
+    force_sequence_timebase: bool = True
+
     # === SÉQUENCES ===
     # Générer une séquence (timeline) par jour
     generate_sequences: bool = True
@@ -250,10 +255,55 @@ def generate_project_from_days(
                     first_clip = camera_clips[0]
                     break
 
-            seq_timebase = first_clip.get("timebase", options.default_timebase) if first_clip else options.default_timebase
-            seq_ntsc = first_clip.get("ntsc", options.default_ntsc) if first_clip else options.default_ntsc
+            # v3.0.3: Forcer le timebase de la séquence à 25fps (ou default_timebase)
+            if options.force_sequence_timebase:
+                seq_timebase = options.default_timebase
+                seq_ntsc = options.default_ntsc
+            else:
+                seq_timebase = first_clip.get("timebase", options.default_timebase) if first_clip else options.default_timebase
+                seq_ntsc = first_clip.get("ntsc", options.default_ntsc) if first_clip else options.default_ntsc
+
             seq_width = first_clip.get("width", options.sequence_width) if first_clip else options.sequence_width
             seq_height = first_clip.get("height", options.sequence_height) if first_clip else options.sequence_height
+
+            # === MARKERS DE SÉQUENCE ===
+            # v3.0.2: Test markers sur la séquence
+            sequence_markers = []
+            one_sec = seq_timebase  # 1 seconde en frames
+
+            # Marker de début de séquence
+            sequence_markers.append(MarkerInfo(
+                name=f"DEBUT - {day}",
+                comment=f"Marker séquence test v3.0.2 - Début {sequence_name}",
+                in_frame=0,
+                out_frame=one_sec,
+                color="purple"  # 2
+            ))
+
+            # Marker à 10 secondes
+            sequence_markers.append(MarkerInfo(
+                name="TEST 10s",
+                comment="Marker séquence à 10 secondes",
+                in_frame=10 * seq_timebase,
+                out_frame=10 * seq_timebase + one_sec,
+                color="cyan"  # 7
+            ))
+
+            # Marker pour chaque caméra (au début de leurs clips respectifs)
+            camera_colors = ["green", "red", "blue", "orange", "yellow"]
+            current_position = 0
+            for idx, (camera_name, camera_clips) in enumerate(clips_by_camera.items()):
+                if camera_clips:
+                    # Calculer la durée totale des clips précédents pour cette caméra
+                    # (simplifié: on met juste des markers aux positions fixes pour test)
+                    marker_pos = (idx + 1) * 5 * seq_timebase  # Toutes les 5 secondes
+                    sequence_markers.append(MarkerInfo(
+                        name=f"CAM: {camera_name}",
+                        comment=f"Piste caméra {camera_name} - {len(camera_clips)} clips",
+                        in_frame=marker_pos,
+                        out_frame=marker_pos + one_sec,
+                        color=camera_colors[idx % len(camera_colors)]
+                    ))
 
             gen.create_sequence_from_clips_by_camera(
                 parent=gen.root_children,
@@ -263,6 +313,7 @@ def generate_project_from_days(
                 ntsc=seq_ntsc,
                 width=seq_width,
                 height=seq_height,
+                markers=sequence_markers,
             )
 
             report.sequences_created += 1
@@ -434,8 +485,20 @@ def _add_clip_to_xml(
         if options.mark_good_clips and clip.good:
             metadata["good"] = True
 
-        # Couleur pour les bons clips
-        label_color = options.good_clip_color if clip.good else clip.label_color
+        # === LABELS (couleurs de clips) ===
+        # v3.0.2: Test labels - assigner une couleur selon la caméra
+        # Index 0-15: Violet, Iris, Caribbean, Lavender, Cerulean, Forest, Rose, Mango...
+        camera_label_map = {
+            "FX3": "cerulean",      # 4 - bleu clair
+            "FX6": "forest",        # 5 - vert
+            "A7M4": "rose",         # 6 - rose
+            "Ronin4D": "mango",     # 7 - orange
+        }
+        # Utiliser la couleur de la caméra, sinon celle des bons clips, sinon défaut
+        camera_name = clip.camera or ""
+        label_color = camera_label_map.get(camera_name)
+        if not label_color:
+            label_color = options.good_clip_color if clip.good else clip.label_color
 
         # Déterminer le chemin à utiliser (proxy si disponible et demandé)
         file_path = clip.master_path
@@ -444,17 +507,41 @@ def _add_clip_to_xml(
         if clip.proxy_path:
             report.proxies_found += 1
 
-        # === MARKERS VISIBLES (depuis notes B3) ===
-        # TEMPORAIREMENT DÉSACTIVÉ pour debug - les markers causent peut-être l'erreur d'import
+        # === MARKERS VISIBLES (sur les clips) ===
+        # v3.0.2: Réactivé - markers de 1 seconde au début de chaque clip
         markers = []
-        if False and options.include_notes and clip.notes:  # Désactivé temporairement
-            # Construire le nom du marker: "★★★★ / OPERATOR / CAMERA / Note..."
+        timebase = clip.timebase or options.default_timebase or 25
+        one_second_frames = timebase  # 1 seconde = timebase frames
+
+        # Toujours ajouter un marker de test sur chaque clip
+        marker_name = f"TEST - {clip.camera or 'Unknown'}"
+        marker_comment = f"Marker test v3.0.2 - {clip.master_filename}"
+
+        # Couleur selon la caméra (pour tester les différentes couleurs)
+        camera_marker_colors = {
+            "FX3": "blue",      # 6
+            "FX6": "green",     # 0
+            "A7M4": "red",      # 1
+            "Ronin4D": "orange", # 3
+        }
+        marker_color = camera_marker_colors.get(clip.camera, "green")
+
+        marker = MarkerInfo(
+            name=marker_name,
+            comment=marker_comment,
+            in_frame=0,
+            out_frame=one_second_frames,  # 1 seconde
+            color=marker_color
+        )
+        markers.append(marker)
+
+        # Si notes B3 disponibles, ajouter des markers supplémentaires
+        if options.include_notes and clip.notes:
             operator = clip.operator or ""
             camera = clip.camera or ""
             rating_stars = "★" * clip.rating if clip.rating > 0 else ""
 
             for i, note_content in enumerate(clip.notes):
-                # Construire le titre du marker
                 marker_parts = []
                 if rating_stars:
                     marker_parts.append(rating_stars)
@@ -463,39 +550,35 @@ def _add_clip_to_xml(
                 if camera:
                     marker_parts.append(camera)
 
-                # Tronquer la note pour le titre (50 chars max)
                 note_preview = note_content[:50] + "..." if len(note_content) > 50 else note_content
                 marker_parts.append(note_preview)
 
-                marker_name = " / ".join(marker_parts)
+                note_marker_name = " / ".join(marker_parts)
+                note_marker_color = "cyan" if clip.good else "yellow"  # 7 ou 4
 
-                # Couleur: iris (vert-bleu) pour les bons clips
-                marker_color = PREMIERE_MARKER_COLORS.get("iris") if clip.good else None
-
-                # Position: début du clip (frame 0)
-                # Durée: ~2 minutes (3000 frames à 25fps)
-                marker = MarkerInfo(
-                    name=marker_name,
+                note_marker = MarkerInfo(
+                    name=note_marker_name,
                     comment=note_content,
-                    in_frame=0,
-                    out_frame=3000,  # ~2 minutes
-                    color=marker_color
+                    in_frame=one_second_frames * (i + 1),  # Décalé de 1s par note
+                    out_frame=one_second_frames * (i + 2),
+                    color=note_marker_color
                 )
-                markers.append(marker)
+                markers.append(note_marker)
 
         # === Audio metadata ===
+        # v0.5.4: Toujours garder audio_channels=2 (les 2 canaux du fichier source)
+        # Le choix du canal à utiliser se fait via clean_channel
         audio_channels = getattr(clip, 'audio_channels', 2) or 2
         audio_samplerate = getattr(clip, 'audio_sample_rate', 48000) or 48000
         is_audio_only = getattr(clip, 'is_audio_only', False)
-        # v4.2.2: Si LTC détecté sur un canal, n'importer que le canal "clean"
+        # v0.5.4: Si LTC détecté, calculer le canal "clean" (celui sans LTC)
         ltc_channel = getattr(clip, 'ltc_channel', None)
         if ltc_channel is not None:
-            # LTC présent → passer en mono, utiliser le canal opposé
-            audio_channels = 1
-            # clean_channel sera passé au générateur pour indiquer quel canal source utiliser
-            clean_channel = 2 if ltc_channel == 0 else 1  # Si LTC sur left(0), utiliser right(2)
+            # LTC présent → les 2 pistes audio pointeront vers le canal clean
+            # clean_channel = 2 si LTC sur gauche (0), sinon 1
+            clean_channel = 2 if ltc_channel == 0 else 1
         else:
-            clean_channel = None  # Stéréo normal
+            clean_channel = None  # Stéréo normal: piste 1 → canal 1, piste 2 → canal 2
 
         # Ajouter le clip et récupérer l'ID
         clip_id = gen.add_clip(
@@ -535,6 +618,7 @@ def _add_clip_to_xml(
             "operator": clip.operator or "",
             "width": clip.width or options.sequence_width,
             "height": clip.height or options.sequence_height,
+            "is_audio_only": is_audio_only,  # v3.0.6: pour placement sur pistes audio dans séquence
         }
 
     except Exception as e:
