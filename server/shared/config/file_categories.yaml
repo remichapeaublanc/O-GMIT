@@ -250,6 +250,54 @@ video_classification:
   ffprobe_timeout: 120
 
 # -----------------------------------------------------------------------------
+# EXTRACTION TIMECODE LTC AUDIO (v4.2.0)
+# -----------------------------------------------------------------------------
+# Configuration pour l'extraction de timecode LTC (Linear Time Code) depuis
+# les pistes audio des fichiers vidéo. Le LTC est un signal audio encodé en
+# Manchester-Biphase, généralement enregistré sur un canal audio dédié.
+#
+# Avantages du LTC:
+# - Plus fiable que les métadonnées (pas de corruption)
+# - Standard broadcast universel
+# - Survit aux transcodages
+#
+# ATTENTION: Nécessite libltc et PyAV installés dans le worker-meta.
+
+ltc_extraction:
+  # Activer/désactiver globalement l'extraction LTC
+  enabled: true
+
+  # Durée audio à analyser depuis le début du fichier (secondes)
+  # 3 secondes suffisent pour détecter le LTC avec confiance
+  duration_seconds: 3.0
+
+  # Canaux audio à vérifier pour le signal LTC
+  # "left" = canal 0, "right" = canal 1, ou numéro direct (2, 3, etc.)
+  # Le système teste dans l'ordre jusqu'à trouver un signal LTC valide
+  channels_to_check:
+    - "left"      # Canal gauche (index 0) - plus courant
+    - "right"     # Canal droit (index 1)
+
+  # Sample rate pour le décodage LTC (Hz)
+  # 48000 est le standard broadcast professionnel
+  sample_rate: 48000
+
+  # Priorité LTC sur métadonnées
+  # Si true: utilise le LTC même si un timecode existe dans les métadonnées
+  # Si false: utilise LTC uniquement si pas de timecode dans les métadonnées
+  priority_over_metadata: true
+
+  # Nombre minimum de frames LTC consécutives pour valider la détection
+  # Plus élevé = plus fiable mais nécessite plus de données audio
+  min_confidence_frames: 2
+
+  # Extensions vidéo pour lesquelles tenter l'extraction LTC
+  # (vide = toutes les extensions video définies ci-dessus)
+  # Permet de limiter aux formats broadcast professionnels
+  target_extensions: []
+  # Exemple: [".mov", ".mxf", ".mp4"]
+
+# -----------------------------------------------------------------------------
 # RÈGLES PAR FABRICANT (optionnel, pour affinement futur)
 # -----------------------------------------------------------------------------
 # Ces règles permettent d'affiner la détection pour des cas spécifiques.

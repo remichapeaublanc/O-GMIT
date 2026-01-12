@@ -66,9 +66,14 @@ CREATE TABLE IF NOT EXISTS files (
     bitrate INTEGER,                          -- bps
 
     -- v12.9.0: Métadonnées temporelles (pour B4 Edit)
-    timecode_start TEXT,                      -- ex: "14:32:17:09" (depuis FFprobe)
+    timecode_start TEXT,                      -- ex: "14:32:17:09" (choisi selon priorité)
     timecode_end TEXT,                        -- Calculé: start + duration
     datetime_recorded TEXT,                   -- ISO: "2024-12-25T14:32:17Z" (fallback si pas de TC)
+    -- v4.2.0: Source du timecode (pour traçabilité)
+    timecode_source TEXT,                     -- 'metadata', 'ltc_audio', 'bwf', 'xml_sidecar'
+    -- v4.2.1: Stockage des deux sources de timecode
+    timecode_metadata TEXT,                   -- Timecode depuis métadonnées (rtmd/format_tags)
+    timecode_ltc TEXT,                        -- Timecode depuis audio LTC
 
     -- Métadonnées audio
     audio_codec TEXT,

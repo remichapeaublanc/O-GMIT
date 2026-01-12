@@ -29,6 +29,15 @@ from enum import Enum
 import requests
 import yaml
 
+# v4.2.0: Import LTC decoder pour extraction timecode audio
+try:
+    from ltc_decoder import extract_ltc_timecode, is_ltc_available
+    LTC_AVAILABLE = is_ltc_available()
+except ImportError:
+    LTC_AVAILABLE = False
+    extract_ltc_timecode = None
+    logging.getLogger("worker-meta").warning("[LTC] Module ltc_decoder non disponible")
+
 # =============================================================================
 # Configuration
 # =============================================================================
@@ -148,6 +157,11 @@ class FileResult:
     # v12.9.0: Métadonnées temporelles pour B4 Edit
     timecode_end: Optional[str] = None
     datetime_recorded: Optional[str] = None
+    # v4.2.0: Source du timecode (traçabilité)
+    timecode_source: Optional[str] = None  # 'metadata', 'ltc_audio', 'bwf', 'xml_sidecar'
+    # v4.2.1: Stockage des deux sources de timecode
+    timecode_metadata: Optional[str] = None  # TC depuis métadonnées (rtmd/format_tags)
+    timecode_ltc: Optional[str] = None  # TC depuis audio LTC
 
     # v3.3.0: Dates fichier système
     file_created_at: Optional[str] = None
@@ -601,6 +615,134 @@ def extract_video_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[s
         return None
 
 
+def extract_ltc_from_audio(file_path: str, config: Dict) -> Optional[str]:
+    """
+    v4.2.0: Extrait le timecode LTC depuis les pistes audio d'un fichier vidéo.
+
+    Args:
+        file_path: Chemin du fichier vidéo
+        config: Configuration YAML avec section ltc_extraction
+
+    Returns:
+        Timecode au format "HH:MM:SS:FF" ou None si pas de LTC détecté
+    """
+    if not LTC_AVAILABLE or extract_ltc_timecode is None:
+        return None
+
+    ltc_config = config.get('ltc_extraction', {})
+
+    # Vérifier si LTC est activé
+    if not ltc_config.get('enabled', True):
+        return None
+
+    # Vérifier si l'extension est dans la liste cible (si définie)
+    target_extensions = ltc_config.get('target_extensions', [])
+    if target_extensions:
+        ext = Path(file_path).suffix.lower()
+        if ext not in target_extensions:
+            return None
+
+    try:
+        timecode = extract_ltc_timecode(
+            file_path,
+            duration_seconds=ltc_config.get('duration_seconds', 3.0),
+            channels_to_check=ltc_config.get('channels_to_check', ['left', 'right']),
+            sample_rate=ltc_config.get('sample_rate', 48000),
+            min_confidence_frames=ltc_config.get('min_confidence_frames', 2)
+        )
+
+        if timecode:
+            logger.debug(f"[LTC] Timecode extrait: {timecode} depuis {Path(file_path).name}")
+
+        return timecode
+
+    except Exception as e:
+        logger.warning(f"[LTC] Erreur extraction {file_path}: {e}")
+        return None
+
+
+def extract_video_metadata_with_ltc(
+    file_path: str,
+    config: Dict,
+    timeout: int = 30
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """
+    v4.2.0: Extrait les métadonnées vidéo avec tentative d'extraction LTC.
+    v4.2.1: Stockage des deux sources de timecode (metadata ET LTC).
+
+    Combine FFprobe (métadonnées standard) avec extraction LTC audio.
+    Le LTC peut remplacer le timecode metadata selon la config priority_over_metadata.
+
+    Args:
+        file_path: Chemin du fichier vidéo
+        config: Configuration YAML complète
+        timeout: Timeout FFprobe
+
+    Returns:
+        Tuple[metadata_dict, timecode_source]
+        - metadata_dict: Dict avec toutes les métadonnées (incluant timecode_metadata et timecode_ltc)
+        - timecode_source: 'metadata', 'ltc_audio', ou None
+    """
+    # 1. Extraction FFprobe standard
+    metadata = extract_video_metadata(file_path, timeout)
+
+    if metadata is None:
+        return None, None
+
+    # 2. v4.2.1: Sauvegarder le timecode metadata original
+    timecode_metadata = metadata.get('timecode_start')
+    metadata['timecode_metadata'] = timecode_metadata
+
+    # 3. Déterminer la source initiale du timecode
+    timecode_source = None
+    if timecode_metadata:
+        timecode_source = 'metadata'
+
+    # 4. Tenter extraction LTC audio
+    ltc_config = config.get('ltc_extraction', {})
+    ltc_enabled = ltc_config.get('enabled', True)
+    priority_over_metadata = ltc_config.get('priority_over_metadata', True)
+
+    # v4.2.1: Toujours essayer LTC si activé (pour stocker les deux)
+    ltc_timecode = None
+    if ltc_enabled and LTC_AVAILABLE:
+        ltc_timecode = extract_ltc_from_audio(file_path, config)
+
+    # Stocker le timecode LTC (même si None)
+    metadata['timecode_ltc'] = ltc_timecode
+
+    # 5. Choisir quel timecode utiliser pour timecode_start
+    if ltc_timecode:
+        # LTC trouvé - décider si on l'utilise
+        use_ltc = (
+            # Pas de timecode metadata → utiliser LTC
+            not timecode_metadata or
+            # LTC prioritaire → remplacer metadata
+            priority_over_metadata
+        )
+
+        if use_ltc:
+            metadata['timecode_start'] = ltc_timecode
+            timecode_source = 'ltc_audio'
+
+            # Recalculer timecode_end avec le nouveau timecode_start
+            if metadata.get('duration_ms'):
+                metadata['timecode_end'] = _calculate_timecode_end(
+                    ltc_timecode,
+                    metadata['duration_ms'],
+                    metadata.get('framerate')
+                )
+
+            logger.info(
+                f"[LTC] Timecode LTC utilisé: {ltc_timecode} "
+                f"(metadata: {timecode_metadata or 'N/A'}, priorité LTC: {priority_over_metadata})"
+            )
+    elif timecode_metadata:
+        logger.debug(f"[TC] Timecode metadata utilisé: {timecode_metadata}")
+
+    return metadata, timecode_source
+
+
 def extract_audio_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[str, Any]]:
     """
     Extrait les métadonnées d'un fichier audio avec FFprobe.
@@ -928,6 +1070,12 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
         timeout = config.get('video_classification', {}).get('ffprobe_timeout', 30)
         metadata = extract_audio_metadata(file_path, timeout)
 
+        # v4.2.0: Déterminer la source du timecode audio (BWF/iXML)
+        audio_tc_source = None
+        if metadata and metadata.get('timecode_start'):
+            # Les fichiers audio avec timecode sont généralement BWF ou iXML
+            audio_tc_source = 'bwf'
+
         # Dates fichier système
         file_created_at, file_modified_at = get_file_dates(file_path)
 
@@ -949,6 +1097,8 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
             timecode_start=metadata.get('timecode_start') if metadata else None,
             timecode_end=metadata.get('timecode_end') if metadata else None,
             datetime_recorded=metadata.get('datetime_recorded') if metadata else None,
+            # v4.2.0: Source du timecode
+            timecode_source=audio_tc_source,
             # Dates fichier système
             file_created_at=file_created_at,
             file_modified_at=file_modified_at,
@@ -975,9 +1125,9 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
                 confidence="high", reason="Dans dossier proxy (SUB/)"
             )
 
-        # FFprobe UNIQUE: classification + métadonnées
+        # v4.2.0: FFprobe + extraction LTC audio (classification + métadonnées)
         timeout = config.get('video_classification', {}).get('ffprobe_timeout', 30)
-        metadata = extract_video_metadata(file_path, timeout)
+        metadata, timecode_source = extract_video_metadata_with_ltc(file_path, config, timeout)
 
         height = metadata.get('height') if metadata else None
         category, confidence, reason = classify_video_by_resolution(height, file_size, config)
@@ -1028,6 +1178,11 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
             # v12.9.0: Métadonnées temporelles pour B4 Edit
             timecode_end=metadata.get('timecode_end') if metadata else None,
             datetime_recorded=metadata.get('datetime_recorded') if metadata else None,
+            # v4.2.0: Source du timecode
+            timecode_source=timecode_source,
+            # v4.2.1: Stockage des deux sources de timecode
+            timecode_metadata=metadata.get('timecode_metadata') if metadata else None,
+            timecode_ltc=metadata.get('timecode_ltc') if metadata else None,
             # v3.3.0: Dates fichier système
             file_created_at=file_created_at,
             file_modified_at=file_modified_at,

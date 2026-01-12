@@ -206,9 +206,14 @@ class File:
     bitrate: Optional[int] = None
 
     # v12.9.0: Métadonnées temporelles (pour B4 Edit)
-    timecode_start: Optional[str] = None       # ex: "14:32:17:09"
+    timecode_start: Optional[str] = None       # ex: "14:32:17:09" (choisi selon priorité)
     timecode_end: Optional[str] = None         # Calculé: start + duration
     datetime_recorded: Optional[str] = None    # ISO datetime fallback
+    # v4.2.0: Source du timecode
+    timecode_source: Optional[str] = None      # 'metadata', 'ltc_audio', 'bwf', 'xml_sidecar'
+    # v4.2.1: Stockage des deux sources de timecode
+    timecode_metadata: Optional[str] = None    # TC depuis métadonnées (rtmd/format_tags)
+    timecode_ltc: Optional[str] = None         # TC depuis audio LTC
 
     # Métadonnées audio
     audio_codec: Optional[str] = None
@@ -470,6 +475,10 @@ def file_from_row(row: dict) -> File:
         timecode_start=row.get("timecode_start"),
         timecode_end=row.get("timecode_end"),
         datetime_recorded=row.get("datetime_recorded"),
+        # v4.2.0/v4.2.1: Timecode source et stockage dual
+        timecode_source=row.get("timecode_source"),
+        timecode_metadata=row.get("timecode_metadata"),
+        timecode_ltc=row.get("timecode_ltc"),
         audio_codec=row.get("audio_codec"),
         audio_channels=row.get("audio_channels"),
         audio_sample_rate=row.get("audio_sample_rate"),

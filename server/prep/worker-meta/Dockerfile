@@ -1,12 +1,13 @@
 # O-GMIT Prep Worker Metadata - Dockerfile
 # Worker dédié à l'extraction des métadonnées FFprobe (Brique 2)
-# Léger et rapide - utilise uniquement ffprobe (pas d'encodage)
+# v4.2.0: Ajout libltc pour extraction timecode LTC audio
 
 FROM python:3.11-slim
 
-# Installer FFmpeg (inclut ffprobe)
+# Installer FFmpeg (inclut ffprobe) et libltc pour décodage LTC
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    libltc-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

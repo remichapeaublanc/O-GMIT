@@ -1473,6 +1473,11 @@ def _convert_worker_meta_file(f: Dict, classification: str, source_path: str) ->
             "timecode_start": f.get("timecode_start"),
             "timecode_end": f.get("timecode_end"),
             "datetime_recorded": f.get("datetime_recorded"),
+            # v4.2.0: Source du timecode (traçabilité LTC)
+            "timecode_source": f.get("timecode_source"),
+            # v4.2.1: Stockage des deux sources de timecode
+            "timecode_metadata": f.get("timecode_metadata"),
+            "timecode_ltc": f.get("timecode_ltc"),
             # v3.3.0: Dates fichier système (os.stat)
             "file_created_at": f.get("file_created_at"),
             "file_modified_at": f.get("file_modified_at"),
@@ -1567,6 +1572,11 @@ async def submit_scan_result(data: ScanResult):
                 timecode_start=meta.get("timecode_start"),
                 timecode_end=meta.get("timecode_end"),
                 datetime_recorded=meta.get("datetime_recorded"),
+                # v4.2.0: Source du timecode (traçabilité LTC)
+                timecode_source=meta.get("timecode_source"),
+                # v4.2.1: Stockage des deux sources de timecode
+                timecode_metadata=meta.get("timecode_metadata"),
+                timecode_ltc=meta.get("timecode_ltc"),
                 # v3.3.0: Dates fichier système
                 file_created_at=meta.get("file_created_at"),
                 file_modified_at=meta.get("file_modified_at"),

@@ -70,6 +70,8 @@ class PrepFilesDB:
     def _migrate_schema(self):
         """
         v12.9.0: Ajoute les colonnes manquantes pour les mises à jour de schéma.
+        v4.2.0: Ajout timecode_source pour traçabilité LTC.
+        v4.2.1: Ajout timecode_metadata et timecode_ltc pour stockage des deux sources.
         Permet la migration sans perte de données des bases existantes.
         """
         # Colonnes à ajouter avec leur définition SQL
@@ -77,6 +79,9 @@ class PrepFilesDB:
             "timecode_start": "TEXT",
             "timecode_end": "TEXT",
             "datetime_recorded": "TEXT",
+            "timecode_source": "TEXT",  # v4.2.0: 'metadata', 'ltc_audio', 'bwf', 'xml_sidecar'
+            "timecode_metadata": "TEXT",  # v4.2.1: TC depuis métadonnées (rtmd/format_tags)
+            "timecode_ltc": "TEXT",  # v4.2.1: TC depuis audio LTC
         }
 
         with self._get_conn() as conn:
@@ -90,7 +95,7 @@ class PrepFilesDB:
                     try:
                         conn.execute(f"ALTER TABLE files ADD COLUMN {col_name} {col_def}")
                         conn.commit()
-                        logger.info(f"[Migration v12.9.0] Colonne '{col_name}' ajoutée à la table files")
+                        logger.info(f"[Migration] Colonne '{col_name}' ajoutée à la table files")
                     except Exception as e:
                         logger.warning(f"[Migration] Erreur ajout colonne '{col_name}': {e}")
 
@@ -201,6 +206,11 @@ class PrepFilesDB:
         timecode_start: Optional[str] = None,
         timecode_end: Optional[str] = None,
         datetime_recorded: Optional[str] = None,
+        # v4.2.0: Source du timecode (traçabilité LTC)
+        timecode_source: Optional[str] = None,
+        # v4.2.1: Stockage des deux sources de timecode
+        timecode_metadata: Optional[str] = None,
+        timecode_ltc: Optional[str] = None,
         # v3.3.0: Dates fichier système
         file_created_at: Optional[str] = None,
         file_modified_at: Optional[str] = None,
@@ -228,6 +238,9 @@ class PrepFilesDB:
                     timecode_start = COALESCE(?, timecode_start),
                     timecode_end = COALESCE(?, timecode_end),
                     datetime_recorded = COALESCE(?, datetime_recorded),
+                    timecode_source = COALESCE(?, timecode_source),
+                    timecode_metadata = COALESCE(?, timecode_metadata),
+                    timecode_ltc = COALESCE(?, timecode_ltc),
                     file_created_at = COALESCE(?, file_created_at),
                     file_modified_at = COALESCE(?, file_modified_at),
                     analyzed_at = ?
@@ -238,7 +251,8 @@ class PrepFilesDB:
                     codec_profile, pix_fmt, bit_depth, color_space,
                     color_transfer, bitrate, audio_codec, audio_channels,
                     audio_sample_rate, timecode_start, timecode_end,
-                    datetime_recorded, file_created_at, file_modified_at,
+                    datetime_recorded, timecode_source, timecode_metadata, timecode_ltc,
+                    file_created_at, file_modified_at,
                     now, file_id
                 )
             )
