@@ -460,6 +460,50 @@ ssh unraid "docker ps"
 # Interface Dockge: http://192.168.0.1:5001
 ```
 
+### Appels API - AUTHENTIFICATION OBLIGATOIRE
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│            ⚠️  TOUTES LES API NÉCESSITENT UN TOKEN  ⚠️                   │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  ERREUR FRÉQUENTE : Oublier le header X-API-Token dans les appels API. │
+│                                                                         │
+│  RÈGLE : TOUJOURS inclure -H "X-API-Token: <token>" dans les curl.     │
+│                                                                         │
+│  Endpoints publics (sans auth) :                                        │
+│  • /health ou / (health check basique)                                  │
+│                                                                         │
+│  Endpoints protégés (auth obligatoire) :                                │
+│  • /api/* (tous les autres endpoints)                                   │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+**Token admin pour tests :** Lire depuis `/Volumes/appdata/o-gmit/shared/config/tokens.yaml`
+
+```bash
+# ❌ MAUVAIS - Erreur "Token API manquant"
+curl -s "http://192.168.0.1:9004/api/databases/status"
+
+# ✅ BON - Avec token d'authentification
+curl -s "http://192.168.0.1:9004/api/databases/status" \
+  -H "X-API-Token: demo_admin_xxx"
+
+# Exemples par brique :
+# B1 Backup (9001)
+curl -s "http://192.168.0.1:9001/api/health" -H "X-API-Token: demo_admin_xxx"
+
+# B2 Prep (9002)
+curl -s "http://192.168.0.1:9002/api/tasks" -H "X-API-Token: demo_admin_xxx"
+
+# B3 Notes (9003)
+curl -s "http://192.168.0.1:9003/api/notes" -H "X-API-Token: demo_admin_xxx"
+
+# B4 Edit (9004)
+curl -s "http://192.168.0.1:9004/api/databases/status" -H "X-API-Token: demo_admin_xxx"
+```
+
 ### Gestion des services
 
 ```bash

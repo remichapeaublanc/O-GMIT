@@ -373,10 +373,17 @@ ssh nas-ogmit "sqlite3 /mnt/system/appdata/o-gmit/shared/data/files_index.db 'SE
 ### Test API
 
 ```bash
-# Token admin
-API_TOKEN="demo_admin_xxxxxxxxxxxxxxxx"
+# ⚠️ IMPORTANT: Tous les endpoints /api/* nécessitent un token !
+# Seul / (root) est public pour health check basique
+# Lire le token depuis: /Volumes/appdata/o-gmit/shared/config/tokens.yaml
 
-# Health check
+# Token admin (exemple - utiliser le vrai token de tokens.yaml)
+API_TOKEN="demo_admin_xxx"
+
+# Health check basique (public)
+curl -s http://192.168.0.1:9001/ | python3 -m json.tool
+
+# Health check complet (avec auth)
 curl -s -H "X-API-Token: $API_TOKEN" http://192.168.0.1:9001/api/health | python3 -m json.tool
 
 # Liste jobs

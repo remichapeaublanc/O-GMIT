@@ -324,11 +324,14 @@ ssh unraid "docker logs ogmit-notes-pwa --tail 100"
 # Redémarrer B3
 ssh unraid "docker restart ogmit-notes-api ogmit-notes-pwa"
 
-# Test API avec token
-curl -s -H "X-API-Token: YOUR_TOKEN" http://192.168.0.1:9003/api/notes | python3 -m json.tool
+# ⚠️ IMPORTANT: Tous les endpoints /api/* nécessitent un token !
+# Lire le token depuis: /Volumes/appdata/o-gmit/shared/config/tokens.yaml
 
-# Health check (public)
+# Health check (public, sans auth)
 curl -s http://192.168.0.1:9003/health | python3 -m json.tool
+
+# Test API avec token (OBLIGATOIRE pour /api/*)
+curl -s -H "X-API-Token: demo_admin_xxx" http://192.168.0.1:9003/api/notes | python3 -m json.tool
 
 # Accès PWA
 open http://192.168.0.1:8030

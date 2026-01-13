@@ -452,11 +452,14 @@ ssh unraid "docker logs ogmit-prep-worker-meta --tail 100"
 # Redémarrer tous les containers B2
 ssh unraid "docker restart ogmit-prep-api ogmit-prep-dash ogmit-prep-worker-meta ogmit-prep-worker-1"
 
-# Test API avec token
-curl -s -H "X-API-Token: YOUR_TOKEN" http://192.168.0.1:9002/api/tasks | python3 -m json.tool
+# ⚠️ IMPORTANT: Tous les endpoints /api/* nécessitent un token !
+# Lire le token depuis: /Volumes/appdata/o-gmit/shared/config/tokens.yaml
 
-# Health check (public)
+# Health check (public, sans auth)
 curl -s http://192.168.0.1:9002/health | python3 -m json.tool
+
+# Test API avec token (OBLIGATOIRE pour /api/*)
+curl -s -H "X-API-Token: demo_admin_xxx" http://192.168.0.1:9002/api/tasks | python3 -m json.tool
 ```
 
 ---
