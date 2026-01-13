@@ -161,6 +161,10 @@ class GenerateFromDaysRequest(BaseModel):
     color_clips_by_timecode: bool = True  # Colorer clips selon type timecode
     color_markers_gradient: bool = True  # Gradient blanc→rouge selon rating
     filter_operators: Optional[List[str]] = None  # Filtrer par opérateurs (None = tous)
+    # v3.2.0: Résolution et FPS séquence (None = utiliser config 4K UHD @ 25fps)
+    sequence_width: Optional[int] = None
+    sequence_height: Optional[int] = None
+    sequence_timebase: Optional[int] = None
 
 
 # ============================================================
@@ -798,15 +802,25 @@ async def generate_xml_from_days(
     output_path = os.path.join(XML_OUTPUT_DIR, filename)
 
     # v3.1.0: Options étendues avec paramètres dashboard
-    options = ProjectGenerationOptions(
-        bin_structure=request.bin_structure,
-        include_notes=request.include_notes,
-        mark_good_clips=request.mark_good_clips,
-        marker_duration_minutes=request.marker_duration_minutes,
-        color_clips_by_timecode=request.color_clips_by_timecode,
-        color_markers_gradient=request.color_markers_gradient,
-        filter_operators=request.filter_operators,
-    )
+    # v3.2.0: Ajout résolution et FPS séquence
+    options_kwargs = {
+        "bin_structure": request.bin_structure,
+        "include_notes": request.include_notes,
+        "mark_good_clips": request.mark_good_clips,
+        "marker_duration_minutes": request.marker_duration_minutes,
+        "color_clips_by_timecode": request.color_clips_by_timecode,
+        "color_markers_gradient": request.color_markers_gradient,
+        "filter_operators": request.filter_operators,
+    }
+    # v3.2.0: Ajouter résolution/fps seulement si spécifiés (sinon utiliser config)
+    if request.sequence_width is not None:
+        options_kwargs["sequence_width"] = request.sequence_width
+    if request.sequence_height is not None:
+        options_kwargs["sequence_height"] = request.sequence_height
+    if request.sequence_timebase is not None:
+        options_kwargs["default_timebase"] = request.sequence_timebase
+
+    options = ProjectGenerationOptions(**options_kwargs)
 
     logger.info(f"[XML] Generating project for days={request.days}, project={request.project_name}, options={options}")
 

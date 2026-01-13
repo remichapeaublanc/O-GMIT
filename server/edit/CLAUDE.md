@@ -1,6 +1,6 @@
 # B4 EDIT - Contexte Claude Code
 
-**Version brique:** v3.1.0
+**Version brique:** v3.2.0
 **Version globale:** v13.1.0
 **Statut:** DÉVELOPPEMENT
 **Date:** 2026-01-13
@@ -387,6 +387,7 @@ Avec anti-chevauchement :
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-13 | **v3.2.0** | **CONFIG SÉQUENCE + UI** - Résolution et FPS séquence configurables. Config depuis `shared/config/constants.yaml` (défaut 4K UHD @ 25fps). **Dashboard**: Sélecteurs résolution (4K DCI, 4K UHD, 1080p, 720p) et FPS (24-60). Priorité: choix UI > config > premier clip. |
 | 2026-01-13 | **v3.1.0** | **DASHBOARD AMÉLIORÉ** - Single day selection, sélecteur opérateurs multi-select, préfixe projet persistant, options coloration (clips/markers) désactivables, durée notes configurable depuis le dashboard. Suppression option proxies, mode dossier désactivé. |
 | 2026-01-13 | **v3.0.19** | **MARKERS ANTI-CHEVAUCHEMENT** - Durée configurable via `shared/config/constants.yaml`. Algorithme anti-chevauchement : calcul du point milieu entre centres pour éviter les recouvrements. Appliqué aux markers sequence et clip. |
 | 2026-01-13 | **v3.0.18** | **FIX BUG EXTENSION CLIPS** - Les clipitems de séquence utilisent maintenant le timebase SÉQUENCE (25fps) au lieu du timebase SOURCE (50fps). Ajout `<enabled>TRUE</enabled>`. Corrige le bug où les clips pouvaient être étendus au-delà de leur durée réelle. |

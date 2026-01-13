@@ -1,5 +1,5 @@
 """
-O-GMIT B4 Edit - Note Matching System v3.0.19
+O-GMIT B4 Edit - Note Matching System v3.0.20
 ==============================================
 Algorithme de matching notes B3 vers clips avec hierarchie stricte:
 1. CADREUR (obligatoire) - note.operator doit matcher un operator des taches
@@ -20,8 +20,12 @@ Anti-chevauchement (v3.0.19):
 - Le marker gauche finit au milieu, le marker droit commence au milieu
 - Applique separement aux markers sequence et aux markers clip (par clip)
 
-Version: 3.0.19
+Version: 3.0.20
 Date: 2026-01-13
+
+Changelog v3.0.20:
+- AJOUT: load_sequence_config() pour resolution/fps sequence depuis config
+- AJOUT: Logique de priorite: choix UI > config > premier fichier
 
 Changelog v3.0.19:
 - AJOUT: Chargement duree markers depuis shared/config/constants.yaml
@@ -98,6 +102,44 @@ def load_marker_config() -> Dict[str, Any]:
             return {"marker_duration_minutes": duration}
     except Exception as e:
         logger.warning(f"Could not load marker config from {config_path}: {e}, using defaults")
+        return defaults
+
+
+def load_sequence_config() -> Dict[str, Any]:
+    """
+    Charge la configuration de sequence depuis shared/config/constants.yaml (v3.0.20).
+
+    Returns:
+        Dict avec sequence_width, sequence_height, sequence_timebase
+        Defauts: 3840x2160 @ 25 fps (4K UHD PAL)
+    """
+    config_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))),
+        "shared", "config", "constants.yaml"
+    )
+
+    defaults = {
+        "sequence_width": 3840,
+        "sequence_height": 2160,
+        "sequence_timebase": 25
+    }
+
+    try:
+        with open(config_path, 'r') as f:
+            config = yaml.safe_load(f)
+            b4_config = config.get("b4_edit", {})
+            result = {
+                "sequence_width": b4_config.get("sequence_width", defaults["sequence_width"]),
+                "sequence_height": b4_config.get("sequence_height", defaults["sequence_height"]),
+                "sequence_timebase": b4_config.get("sequence_timebase", defaults["sequence_timebase"])
+            }
+            logger.info(
+                f"Loaded sequence config: {result['sequence_width']}x{result['sequence_height']} "
+                f"@ {result['sequence_timebase']} fps from {config_path}"
+            )
+            return result
+    except Exception as e:
+        logger.warning(f"Could not load sequence config from {config_path}: {e}, using defaults")
         return defaults
 
 
@@ -698,6 +740,7 @@ __all__ = [
     "match_notes_to_clips",
     "format_matching_report",
     "load_marker_config",
+    "load_sequence_config",
     "resolve_marker_overlaps",
     "timecode_to_seconds",
     "seconds_to_frames",

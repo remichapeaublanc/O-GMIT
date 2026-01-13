@@ -1,7 +1,11 @@
 /**
- * XMLGenerator v3.1.0
+ * XMLGenerator v3.2.0
  * ===================
  * Générateur de projet XML FCP7 pour Adobe Premiere Pro.
+ *
+ * Changelog v3.2.0:
+ * - Sélecteurs résolution (4K DCI, 4K UHD, 1080p, 720p) et FPS (24-60)
+ * - Valeurs par défaut chargées depuis config (4K UHD @ 25fps)
  *
  * Changelog v3.1.0:
  * - Single day selection (plus de multi-select)
@@ -13,13 +17,14 @@
  */
 
 import { useState, useEffect, useMemo } from 'react';
-import { Calendar, Folder, Play, Download, AlertCircle, Loader2, Users } from 'lucide-react';
+import { Calendar, Folder, Play, Download, AlertCircle, Loader2, Users, Monitor, Timer } from 'lucide-react';
 import {
   getAvailableDays,
   generateXMLFromDays,
   getDownloadUrl
 } from '../services/api';
 import type { AvailableDay, XMLGenerationResult, GenerationStatus } from '../types/api';
+import { RESOLUTION_OPTIONS, FPS_OPTIONS } from '../types/api';
 
 export default function XMLGenerator() {
   // Données
@@ -41,6 +46,10 @@ export default function XMLGenerator() {
   const [noteDuration, setNoteDuration] = useState<string>(''); // vide = utiliser config
   const [colorClipsByTimecode, setColorClipsByTimecode] = useState(true);
   const [colorMarkersGradient, setColorMarkersGradient] = useState(true);
+
+  // v3.2.0: Résolution et FPS séquence (défauts: 4K UHD @ 25fps depuis config)
+  const [selectedResolution, setSelectedResolution] = useState('4K UHD');
+  const [selectedFps, setSelectedFps] = useState(25);
 
   // État génération
   const [status, setStatus] = useState<GenerationStatus>('idle');
@@ -138,6 +147,9 @@ export default function XMLGenerator() {
       // Parser la durée des notes (vide = undefined = utiliser config)
       const durationValue = noteDuration.trim() ? parseFloat(noteDuration) : undefined;
 
+      // v3.2.0: Récupérer les dimensions de la résolution sélectionnée
+      const resOption = RESOLUTION_OPTIONS.find(r => r.label === selectedResolution);
+
       const generationResult = await generateXMLFromDays(
         [selectedDay],
         projectName,
@@ -150,6 +162,10 @@ export default function XMLGenerator() {
           filter_operators: selectedOperators.length < availableOperators.length
             ? selectedOperators
             : undefined,
+          // v3.2.0: Résolution et FPS séquence
+          sequence_width: resOption?.width,
+          sequence_height: resOption?.height,
+          sequence_timebase: selectedFps,
         }
       );
 
@@ -193,8 +209,8 @@ export default function XMLGenerator() {
 
   return (
     <div className="space-y-4">
-      {/* Mode Selection - Dossier désactivé */}
-      <div className="flex gap-2">
+      {/* Mode Selection + Résolution + FPS */}
+      <div className="flex flex-wrap items-center gap-2">
         <button
           className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors bg-ogmit-accent text-white"
         >
@@ -209,6 +225,41 @@ export default function XMLGenerator() {
           <Folder className="w-4 h-4" />
           Dossier
         </button>
+
+        {/* Séparateur */}
+        <div className="w-px h-8 bg-white/20 mx-2 hidden md:block" />
+
+        {/* v3.2.0: Sélecteur Résolution */}
+        <div className="flex items-center gap-2">
+          <Monitor className="w-4 h-4 text-gray-400" />
+          <select
+            value={selectedResolution}
+            onChange={(e) => setSelectedResolution(e.target.value)}
+            className="px-3 py-2 bg-white/5 border border-white/10 rounded-lg text-white text-sm focus:outline-none focus:border-ogmit-accent cursor-pointer"
+          >
+            {RESOLUTION_OPTIONS.map((res) => (
+              <option key={res.label} value={res.label} className="bg-gray-800">
+                {res.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* v3.2.0: Sélecteur FPS */}
+        <div className="flex items-center gap-2">
+          <Timer className="w-4 h-4 text-gray-400" />
+          <select
+            value={selectedFps}
+            onChange={(e) => setSelectedFps(Number(e.target.value))}
+            className="px-3 py-2 bg-white/5 border border-white/10 rounded-lg text-white text-sm focus:outline-none focus:border-ogmit-accent cursor-pointer"
+          >
+            {FPS_OPTIONS.map((fps) => (
+              <option key={fps} value={fps} className="bg-gray-800">
+                {fps} fps
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* Sélection du jour (single select) */}

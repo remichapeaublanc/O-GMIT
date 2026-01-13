@@ -235,3 +235,24 @@ workers:
   # /dev/dri/renderD128 sur la plupart des systèmes Linux
   # Peut varier selon le hardware (renderD129, etc.)
   qsv_device: "/dev/dri/renderD128"
+
+# -----------------------------------------------------------------------------
+# B4 EDIT - Configuration génération XML Premiere (v3.0.20)
+# -----------------------------------------------------------------------------
+b4_edit:
+  # Durée par défaut des markers (minutes)
+  # Les markers sont centrés sur l'heure de la note
+  # Ex: note à 10:20, marker_duration=10 → marker de 10:15 à 10:25
+  # Cette valeur sera configurable via le dashboard B4 plus tard
+  marker_duration_minutes: 5
+
+  # Résolution par défaut de la séquence (v3.0.20)
+  # Logique de priorité: choix UI > config > premier fichier
+  # 4K UHD standard pour production professionnelle
+  sequence_width: 3840
+  sequence_height: 2160
+
+  # Timebase par défaut de la séquence (fps)
+  # 25 fps = standard PAL/européen
+  # Sera configurable via le dashboard B4
+  sequence_timebase: 25

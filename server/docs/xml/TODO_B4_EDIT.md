@@ -1,6 +1,6 @@
 # B4 Edit - TODO Liste des Corrections XML
 
-**Version actuelle:** v3.0.7
+**Version actuelle:** v3.0.8
 **Date:** 2026-01-12
 **Statut:** En cours
 
@@ -56,11 +56,25 @@
   - Exemple: `<pproColor>4280578025</pproColor>` = vert (0xFF4CDE69)
 - **Fichiers modifies:** `xml_generator.py`
 
+### 5. [CORRIGE] Logique couleurs semantique v3.0.8
+- **Statut:** CORRIGE v3.0.8 (2026-01-12)
+- **Labels clips (selon qualite timecode):**
+  - **LTC audio** detecte → **Purple** (meilleure sync)
+  - **Metadata TC valide** (pas freerun 00:00:) → **Lavender**
+  - **Date creation** seule → **Rose** (fallback)
+  - **Aucune info** → Pas de couleur (defaut Premiere)
+- **Markers (selon rating notes B3):**
+  - 0 etoiles → **Blanc** (0xFFFFFFFF = 4294967295)
+  - 5 etoiles → **Rouge vif** (0xFFFF0000 = 4294901760)
+  - Entre les deux → Degrade lineaire
+- **Fonction:** `rating_to_marker_color()` dans `xml_project_generator.py`
+- **Fichiers modifies:** `xml_project_generator.py:525-536`
+
 ---
 
 ## Problemes documentes (a traiter plus tard)
 
-### 5. [DIFFERE] Audio LTC - pistes mono
+### 6. [DIFFERE] Audio LTC - pistes mono
 - **Statut:** Documente, en attente
 - **Probleme:** Fichiers avec LTC n'ont que canal gauche active (pas dual mono)
 - **Documentation:** Voir `AUDIO_ROUTING_INVESTIGATION.md`
@@ -69,12 +83,12 @@
 
 ---
 
-## Ce qui fonctionne (v3.0.7)
+## Ce qui fonctionne (v3.0.8)
 
 - [x] Markers visibles sur clips (1 seconde)
 - [x] Markers visibles sur sequence
-- [x] **Couleurs markers** (pproColor ARGB)
-- [x] **Couleurs clips** (label2 sur clipitems)
+- [x] **Couleurs markers** (pproColor ARGB, degrade blanc→rouge selon rating)
+- [x] **Couleurs clips** (label2 selon source TC: LTC=Purple, Metadata=Lavender, Date=Rose)
 - [x] Noms des pistes (MZ.TrackName)
 - [x] Profils colorimetriques ignores (Rec709 par defaut)
 - [x] Structure bins par jour
@@ -87,6 +101,7 @@
 
 | Date | Version | Correction |
 |------|---------|------------|
+| 2026-01-12 | v3.0.8 | **LOGIQUE COULEURS** - Labels: LTC→Purple, Metadata→Lavender, Date→Rose. Markers: rating→dégradé blanc→rouge |
 | 2026-01-12 | v3.0.7 | **FIX COULEURS** - Labels `<label2>` sur clipitems + Markers `<pproColor>` ARGB |
 | 2026-01-12 | v3.0.6 | **FIX AUDIO-ONLY** - Masterclip audio + placement pistes AUDIO (pas VIDEO) |
 | 2026-01-12 | v3.0.5 | Fix audio-only basé sur XML reference Premiere (suppression layout/channellabel) |

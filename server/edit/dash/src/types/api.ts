@@ -36,6 +36,7 @@ export interface AvailableCamera {
 
 // Options de génération XML
 // v3.1.0: Nouvelles options dashboard
+// v3.2.0: Ajout résolution et FPS séquence
 export interface XMLGenerationOptions {
   include_proxies: boolean;
   include_markers: boolean;  // = include_notes côté API
@@ -46,7 +47,28 @@ export interface XMLGenerationOptions {
   color_clips_by_timecode?: boolean;  // Défaut: true
   color_markers_gradient?: boolean;   // Défaut: true
   filter_operators?: string[];        // Filtrer par cadreurs
+  // v3.2.0: Résolution et FPS séquence
+  sequence_width?: number;            // Largeur (défaut: 3840 = 4K UHD)
+  sequence_height?: number;           // Hauteur (défaut: 2160 = 4K UHD)
+  sequence_timebase?: number;         // FPS (défaut: 25)
 }
+
+// v3.2.0: Options de résolution disponibles
+export interface ResolutionOption {
+  label: string;
+  width: number;
+  height: number;
+}
+
+export const RESOLUTION_OPTIONS: ResolutionOption[] = [
+  { label: '4K DCI', width: 4096, height: 2160 },
+  { label: '4K UHD', width: 3840, height: 2160 },
+  { label: 'Full HD', width: 1920, height: 1080 },
+  { label: '720p', width: 1280, height: 720 },
+];
+
+// v3.2.0: Options FPS disponibles
+export const FPS_OPTIONS: number[] = [24, 25, 30, 48, 50, 60];
 
 // Résultat de génération XML
 // v3.2.0: Ajout métriques notes B3

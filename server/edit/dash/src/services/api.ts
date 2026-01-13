@@ -165,6 +165,16 @@ export async function generateXMLFromDays(
   if (options?.filter_operators !== undefined && options.filter_operators.length > 0) {
     apiOptions.filter_operators = options.filter_operators;
   }
+  // v3.2.0: Résolution et FPS séquence
+  if (options?.sequence_width !== undefined) {
+    apiOptions.sequence_width = options.sequence_width;
+  }
+  if (options?.sequence_height !== undefined) {
+    apiOptions.sequence_height = options.sequence_height;
+  }
+  if (options?.sequence_timebase !== undefined) {
+    apiOptions.sequence_timebase = options.sequence_timebase;
+  }
 
   return fetchApi<XMLGenerationResult>('/xml/generate-from-days', {
     method: 'POST',

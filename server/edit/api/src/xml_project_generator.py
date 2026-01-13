@@ -9,8 +9,13 @@ Fonctionnalités:
 - Attachement automatique des proxies (depuis B2)
 - Inclusion des métadonnées de prise de notes
 
-Version: 1.0.0
-Date: 2025-12-29
+Version: 3.0.20
+Date: 2026-01-13
+
+Changelog v3.0.20:
+- AJOUT: Résolution et FPS séquence depuis config (constants.yaml)
+- AJOUT: Priorité: choix UI > config file > premier clip
+- AJOUT: Logs explicites de la source (UI/config/clip) pour debug
 """
 
 import logging
@@ -25,7 +30,7 @@ from db import get_db
 from db.readers import ClipInfo, get_clips_for_task, get_project_info
 from note_matching import (
     match_notes_to_clips, NoteMatchResult, MatchingReport,
-    format_matching_report, load_marker_config, seconds_to_frames
+    format_matching_report, load_marker_config, load_sequence_config, seconds_to_frames
 )
 
 logger = logging.getLogger(__name__)
@@ -316,9 +321,9 @@ class ProjectGenerationOptions:
     # Préfixe pour les noms de séquence
     sequence_prefix: str = "SEQ_"
 
-    # Dimensions de la séquence
-    sequence_width: int = 1920
-    sequence_height: int = 1080
+    # Dimensions de la séquence (v3.2.0: 4K UHD par défaut)
+    sequence_width: int = 3840
+    sequence_height: int = 2160
 
     # === v3.1.0: OPTIONS DASHBOARD ===
     # Durée des notes/markers (minutes) - None = utilise config constants.yaml
@@ -630,16 +635,45 @@ def generate_project_from_days(
                     first_clip = camera_clips[0]
                     break
 
-            # v3.0.3: Forcer le timebase de la séquence à 25fps (ou default_timebase)
+            # v3.0.20: Charger config sequence (résolution + fps depuis constants.yaml)
+            # Priorité: UI (options) > config file > premier clip
+            seq_config = load_sequence_config()
+
+            # Defaults de la classe ProjectGenerationOptions (pour détecter si UI a modifié)
+            # v3.2.0: 4K UHD @ 25fps par défaut
+            CLASS_DEFAULT_WIDTH = 3840
+            CLASS_DEFAULT_HEIGHT = 2160
+            CLASS_DEFAULT_TIMEBASE = 25
+
+            # v3.0.20: Résolution - Priorité: UI > config > clip
+            if options.sequence_width != CLASS_DEFAULT_WIDTH or options.sequence_height != CLASS_DEFAULT_HEIGHT:
+                # UI a explicitement choisi une résolution
+                seq_width = options.sequence_width
+                seq_height = options.sequence_height
+                logger.info(f"Sequence resolution from UI: {seq_width}x{seq_height}")
+            else:
+                # Utiliser config file (4K UHD par défaut)
+                seq_width = seq_config["sequence_width"]
+                seq_height = seq_config["sequence_height"]
+                logger.info(f"Sequence resolution from config: {seq_width}x{seq_height}")
+
+            # v3.0.20: Timebase/FPS - Priorité: UI (si force_sequence_timebase=True) > config > clip
             if options.force_sequence_timebase:
-                seq_timebase = options.default_timebase
+                # UI force le timebase - vérifier si c'est la valeur par défaut ou une vraie sélection
+                if options.default_timebase != CLASS_DEFAULT_TIMEBASE:
+                    # UI a choisi un fps spécifique
+                    seq_timebase = options.default_timebase
+                    logger.info(f"Sequence timebase from UI: {seq_timebase} fps")
+                else:
+                    # Utiliser config file
+                    seq_timebase = seq_config["sequence_timebase"]
+                    logger.info(f"Sequence timebase from config: {seq_timebase} fps")
                 seq_ntsc = options.default_ntsc
             else:
-                seq_timebase = first_clip.get("timebase", options.default_timebase) if first_clip else options.default_timebase
+                # Fallback: utiliser le premier clip si disponible
+                seq_timebase = first_clip.get("timebase", seq_config["sequence_timebase"]) if first_clip else seq_config["sequence_timebase"]
                 seq_ntsc = first_clip.get("ntsc", options.default_ntsc) if first_clip else options.default_ntsc
-
-            seq_width = first_clip.get("width", options.sequence_width) if first_clip else options.sequence_width
-            seq_height = first_clip.get("height", options.sequence_height) if first_clip else options.sequence_height
+                logger.info(f"Sequence timebase from clip/fallback: {seq_timebase} fps")
 
             # === v3.0.19: MARKERS DE SÉQUENCE (notes matchées + orphelines) ===
             # Format enrichi: étoiles / cadreur / caméra / tags / heure
