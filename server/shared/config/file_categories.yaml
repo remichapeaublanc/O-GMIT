@@ -228,21 +228,45 @@ proxy_directories:
 # Ces seuils déterminent si c'est un MASTER ou un PROXY.
 
 video_classification:
-  # Seuil de résolution pour MASTER
-  # Si hauteur >= ce seuil → MASTER
-  # Si hauteur < ce seuil → PROXY probable
+  # ---------------------------------------------------------------------------
+  # LOGIQUE "PROXY SI PROUVÉ" (v4.3.0)
+  # ---------------------------------------------------------------------------
+  # Philosophie : Dans le doute, c'est un MASTER. Un fichier n'est classé PROXY
+  # que s'il présente des indicateurs explicites. Évite les faux négatifs
+  # (masters 720p téléphone classés à tort comme proxy).
+  #
+  # Ordre de classification :
+  # 1. Résolution > min_height_master → MASTER (garanti, proxies jamais > 1080p)
+  # 2. Résolution <= min_height_master → Tests proxy en cascade :
+  #    - Extension explicite (.lrv, .lrf) → PROXY
+  #    - Pattern de nommage (S03, GL) → PROXY
+  #    - Dossier proxy (SUB, PXTMP) → PROXY
+  # 3. Aucun indicateur proxy → MASTER (défaut conservateur)
+  # ---------------------------------------------------------------------------
+
+  # Seuil de résolution : au-dessus = MASTER garanti
+  # Les proxies caméra ne dépassent JAMAIS 1080p
   min_height_master: 1080
 
-  # Seuil de résolution pour PROXY certain
-  # Si hauteur <= ce seuil → PROXY (certain)
-  max_height_proxy: 720
+  # Extensions explicites de proxy (en plus de proxy_known ci-dessus)
+  # Ces extensions vidéo standard (.mp4, .mov) peuvent être des proxies si
+  # elles correspondent à ces patterns de fichiers renommés
+  proxy_extensions_video:
+    - ".lrv"      # GoPro Low-Res Video (si renommé en .mp4 par erreur)
+    - ".lrf"      # DJI Low-Res File (si renommé en .mp4 par erreur)
 
-  # Zone grise (entre max_height_proxy et min_height_master)
-  # → UNKNOWN, nécessite review manuelle
+  # Patterns de nommage proxy (sans regarder la résolution)
+  # Ces fichiers sont des proxies même en 1080p
+  proxy_naming_patterns:
+    # Sony : suffixe S03 avant l'extension (ex: C0001S03.MP4)
+    suffix_s03: true
+    # GoPro : préfixe GL (ex: GL010001.MP4) - proxy .lrv renommé
+    prefix_gl: true
 
-  # Seuil de taille minimum pour un master (bytes)
-  # Fichiers plus petits sont probablement des proxies ou thumbnails
-  min_size_master_bytes: 10485760  # 10 Mo
+  # Dossiers proxy supplémentaires (en plus de proxy_directories)
+  # Fichiers dans ces dossiers sont des proxies quel que soit leur nom
+  proxy_folders_extra:
+    - "PXTMP"     # Sony Proxy Temporary
 
   # Timeout FFprobe par fichier (secondes)
   # v12.5.1: Augmenté de 10s à 120s pour gros fichiers RAW/ProRes (80+ GB)

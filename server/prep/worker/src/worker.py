@@ -2194,6 +2194,130 @@ def transform_path_for_worker(path: str) -> str:
 
 
 # =============================================================================
+# v4.3.0: Remux Master au lieu de Transcoder
+# =============================================================================
+
+def should_remux_instead_of_transcode(
+    width: Optional[int],
+    height: Optional[int],
+    bitrate: Optional[int]
+) -> bool:
+    """
+    Décide si on doit remuxer le master au lieu de transcoder.
+
+    v4.3.0: Règle "Proxy si nécessaire"
+    - Si résolution master <= 1080p (height <= 1080)
+    - ET bitrate <= 25 Mbps (25_000_000 bps)
+    → Remuxer au lieu de transcoder (beaucoup plus rapide, fichier plus petit)
+
+    Cas d'usage: Vidéos téléphone 720p déjà très compressées.
+    Transcoder génèrerait un proxy PLUS GROS que le master.
+
+    Args:
+        width: Largeur en pixels (peut être None)
+        height: Hauteur en pixels (peut être None)
+        bitrate: Bitrate en bits/seconde (peut être None ou 0)
+
+    Returns:
+        True si remux recommandé, False si transcodage nécessaire
+    """
+    # Si pas de métadonnées de résolution, on ne peut pas décider → transcoder
+    if height is None or height <= 0:
+        return False
+
+    # Vérifier résolution (seuil: 1080p)
+    if height > 1080:
+        return False  # Master trop haute résolution, transcodage nécessaire
+
+    # Vérifier bitrate si disponible (seuil: 25 Mbps)
+    # Si bitrate non disponible (None ou 0), on se base uniquement sur la résolution
+    if bitrate and bitrate > 25_000_000:
+        return False  # Master trop haut bitrate, transcodage nécessaire
+
+    # ✅ Conditions satisfaites: remux au lieu de transcoder
+    return True
+
+
+def remux_to_proxy(
+    source_path: str,
+    output_path: str,
+    rush_id: str
+) -> Tuple[bool, Optional[str], Optional[int]]:
+    """
+    Remux le fichier source vers le container .mov sans ré-encoder.
+
+    v4.3.0: Pour les masters <= 1080p à faible bitrate, copier les streams
+    audio/vidéo sans transcodage. Beaucoup plus rapide (~200ms vs plusieurs secondes)
+    et le fichier résultant sera de taille similaire au master.
+
+    Commande: ffmpeg -i source.mp4 -c:v copy -c:a copy -y output_Proxy.mov
+
+    Args:
+        source_path: Chemin absolu du fichier source (master)
+        output_path: Chemin absolu de destination (_Proxy.mov)
+        rush_id: ID du rush pour le logging
+
+    Returns:
+        (success, error_message, duration_ms)
+    """
+    # Créer le dossier de destination (permissions ouvertes pour SMB)
+    target_dir = os.path.dirname(output_path)
+    makedirs_open(target_dir)
+
+    start_time = time.time()
+
+    # Construire la commande FFmpeg (remux sans ré-encodage)
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel", "warning",
+        "-i", source_path,
+        "-c:v", "copy",      # Copier le stream vidéo sans ré-encoder
+        "-c:a", "copy",      # Copier le stream audio sans ré-encoder
+        "-map", "0:v?",      # Mapper tous les streams vidéo (? = optionnel)
+        "-map", "0:a?",      # Mapper tous les streams audio (? = optionnel)
+        "-y",                # Écraser si existe
+        output_path
+    ]
+
+    try:
+        logger.info(f"[{rush_id}] 📋 REMUX: {os.path.basename(source_path)} → {os.path.basename(output_path)}")
+
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=60  # 60 secondes max pour un remux (devrait prendre < 1s)
+        )
+
+        duration_ms = int((time.time() - start_time) * 1000)
+
+        if result.returncode != 0:
+            error_msg = result.stderr.strip() if result.stderr else "FFmpeg remux failed"
+            logger.error(f"[{rush_id}] Remux échoué: {error_msg}")
+            return False, error_msg, duration_ms
+
+        # Vérifier que le fichier a été créé
+        if os.path.exists(output_path):
+            output_size = os.path.getsize(output_path)
+            logger.info(
+                f"[{rush_id}] ✓ REMUX OK: {os.path.basename(output_path)} "
+                f"({output_size:,} bytes, {duration_ms}ms)"
+            )
+            return True, None, duration_ms
+        else:
+            return False, "Fichier remux introuvable après FFmpeg", duration_ms
+
+    except subprocess.TimeoutExpired:
+        logger.error(f"[{rush_id}] Remux timeout (60s)")
+        return False, "Remux timeout (60s)", None
+
+    except Exception as e:
+        logger.error(f"[{rush_id}] Erreur remux: {e}")
+        return False, f"Erreur remux: {e}", None
+
+
+# =============================================================================
 # Process Rush
 # =============================================================================
 
@@ -2309,6 +2433,49 @@ def process_rush(
             else:
                 logger.warning(f"Copie échouée pour {filename}: {error} - fallback génération")
                 # Fallback: générer le proxy
+
+    # ==========================================================================
+    # ÉTAPE 2.5: v4.3.0 - Remux master si <= 1080p et faible bitrate
+    # ==========================================================================
+    # Si le master est déjà assez petit (720p téléphone par exemple),
+    # pas besoin de transcoder - on remux juste vers .mov (beaucoup plus rapide)
+    width = rush.get("width")
+    height = rush.get("height")
+    bitrate = rush.get("bitrate")
+
+    if should_remux_instead_of_transcode(width, height, bitrate):
+        bitrate_mbps = (bitrate / 1_000_000) if bitrate else 0
+        logger.info(
+            f"📋 REMUX RULE: {filename} ({width}x{height}, "
+            f"bitrate={bitrate_mbps:.1f} Mbps) <= 1080p - remux au lieu de transcoder"
+        )
+
+        success, error, remux_duration_ms = remux_to_proxy(
+            source_path=source_path,
+            output_path=output_path,
+            rush_id=rush_id
+        )
+
+        if success:
+            proxy_size = os.path.getsize(output_path)
+            proxy_path_for_api = output_path.replace(NAS_ROOT, "/nas")
+
+            proxy_id = api.create_proxy_entry(
+                rush_id=rush_id,
+                proxy_path=proxy_path_for_api,
+                proxy_size=proxy_size,
+                generation_type="remuxed",  # Nouveau type pour traçabilité
+                generation_duration_ms=remux_duration_ms,
+                worker_id=WORKER_ID,
+            )
+
+            api.update_rush_proxy_status(rush_id, "REMUXED", proxy_id=proxy_id)
+            logger.info(f"✓ OK REMUXÉ: {filename} ({remux_duration_ms}ms)")
+            api.check_task_completion(task_id)
+            return True, False
+        else:
+            logger.warning(f"Remux échoué pour {filename}: {error} - fallback génération")
+            # Fallback: générer le proxy normalement
 
     # ==========================================================================
     # ÉTAPE 3: Générer le proxy v4.0 (avec fallback cascade et CPU pinning)

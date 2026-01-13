@@ -1,9 +1,9 @@
 # B2 PREP - Contexte Claude Code
 
-**Version brique:** v4.2.2
+**Version brique:** v4.2.3
 **Version globale:** v13.1.0
 **Statut:** PRODUCTION
-**Date:** 2026-01-12
+**Date:** 2026-01-13
 **Audit:** [AUDIT_B2_CORRECTIONS_2025-12-31.md](docs/audits/AUDIT_B2_CORRECTIONS_2025-12-31.md)
 
 ---
@@ -468,6 +468,7 @@ curl -s -H "X-API-Token: demo_admin_xxx" http://192.168.0.1:9002/api/tasks | pyt
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-13 | **v4.2.3** | **VFR Framerate Fix** - Utilisation de `avg_frame_rate` au lieu de `r_frame_rate` pour des framerates précis sur vidéos VFR (téléphones). |
 | 2026-01-12 | **v4.2.2** | **LTC Channel Tracking** - Stockage du canal contenant le LTC (`ltc_channel`). Permet à B4 Edit de générer des pistes audio mono en excluant le canal LTC. |
 | 2026-01-12 | **v4.2.1** | **Dual Timecode Storage** - Stockage séparé timecode métadonnées ET LTC audio. Extraction PyAV/libltc. Priorité LTC configurable. |
 | 2026-01-11 | **v4.1.0** | **Priorités worker-meta** - Tri par `calculated_priority` dans orchestrator + API scan/queue |

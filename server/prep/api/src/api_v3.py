@@ -2944,6 +2944,8 @@ def _file_to_dict(file) -> dict:
         "height": file.height,
         "framerate": file.framerate,
         "codec_name": file.codec_name,
+        # v4.3.0: Ajout bitrate pour règle "remux si <= 1080p ET <= 25 Mbps"
+        "bitrate": file.bitrate,
     }
 
 

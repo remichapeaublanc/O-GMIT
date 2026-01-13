@@ -552,8 +552,8 @@ def extract_video_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[s
                     metadata["height"] = int(height)
                     metadata["resolution"] = f"{width}x{height}"
 
-                # Framerate
-                r_frame_rate = stream.get("r_frame_rate", "0/1")
+                # Framerate (v4.2.3: avg_frame_rate pour VFR plus précis)
+                r_frame_rate = stream.get("avg_frame_rate", "0/1")
                 if "/" in r_frame_rate:
                     num, den = r_frame_rate.split("/")
                     try:
@@ -876,37 +876,97 @@ def extract_audio_metadata(file_path: str, timeout: int = 30) -> Optional[Dict[s
         return None
 
 
-def classify_video_by_resolution(
+def classify_video(
+    file_path: Path,
     height: Optional[int],
-    file_size: int,
+    in_proxy_folder: bool,
     config: Dict
 ) -> Tuple[FileCategory, str, str]:
     """
-    Classifie une vidéo en MASTER ou PROXY basé sur sa résolution.
+    Classifie une vidéo en MASTER ou CAMERA_PROXY.
 
-    v12.8.0: Simplification de la logique (plus de zone grise VIDEO_UNKNOWN)
-    - >= 1080p → VIDEO_MASTER (à transcoder en proxy)
-    - < 1080p → CAMERA_PROXY (déjà basse résolution, pas besoin de proxy)
-    - FFprobe échoué → VIDEO_UNKNOWN (erreur à remonter à l'utilisateur)
+    v4.3.0: Logique "Proxy si prouvé" - Évite les faux négatifs.
+
+    Philosophie : Dans le doute, c'est un MASTER. Un fichier n'est classé PROXY
+    que s'il présente des indicateurs explicites (extension, nommage, dossier).
+    Cela évite de perdre des rushes masters tournés en basse résolution (720p
+    téléphone par exemple).
+
+    Ordre de classification :
+    1. Résolution > 1080p → MASTER (garanti, les proxies ne dépassent jamais 1080p)
+    2. Résolution <= 1080p → Tests proxy en cascade :
+       - Extension explicite (.lrv, .lrf)
+       - Pattern de nommage (suffixe S03 Sony, préfixe GL GoPro)
+       - Dossier proxy (SUB, Sub, PXTMP)
+    3. Aucun indicateur proxy → MASTER (défaut conservateur)
+
+    Args:
+        file_path: Chemin complet du fichier (Path)
+        height: Hauteur en pixels (None si FFprobe échoue)
+        in_proxy_folder: True si le fichier est dans un dossier proxy connu
+        config: Configuration depuis file_categories.yaml
+
+    Returns:
+        Tuple (FileCategory, confidence, reason)
     """
     video_config = config.get('video_classification', {})
     min_height_master = video_config.get('min_height_master', 1080)
 
-    # v12.8.0: Si FFprobe échoue, on ne peut pas classifier correctement
-    # Cela arrive si le fichier est corrompu ou si le timeout est dépassé
-    # L'utilisateur doit être informé car les métadonnées sont manquantes pour B4
-    if height is None:
-        return (FileCategory.VIDEO_UNKNOWN, "error",
-                f"⚠️ FFprobe n'a pas pu analyser ce fichier ({file_size/1e9:.2f} GB). "
-                f"Métadonnées manquantes - vérifiez que le fichier n'est pas corrompu.")
+    # Extraire nom (sans extension) et extension du fichier
+    stem = file_path.stem  # nom sans extension (ex: "C0001S03" de "C0001S03.MP4")
+    extension = file_path.suffix.lower()
 
-    # v12.8.0: Classification binaire simple
-    if height >= min_height_master:
+    # =========================================================================
+    # ÉTAPE 1 : Résolution > 1080p = MASTER garanti
+    # =========================================================================
+    # Les proxies caméra ne dépassent JAMAIS 1080p (standard industrie)
+    if height is not None and height > min_height_master:
         return (FileCategory.VIDEO_MASTER, "high",
-                f"Résolution {height}p (>= {min_height_master}p) → Master")
+                f"Résolution {height}p > {min_height_master}p → Master garanti")
 
-    return (FileCategory.CAMERA_PROXY, "high",
-            f"Résolution {height}p (< {min_height_master}p) → Proxy existant")
+    # =========================================================================
+    # ÉTAPE 2 : Résolution <= 1080p - Tests proxy en cascade
+    # =========================================================================
+    # Chaque test positif = CAMERA_PROXY et on sort immédiatement
+
+    # 2.1 Extension explicite proxy (.lrv, .lrf même si renommés)
+    proxy_extensions = video_config.get('proxy_extensions_video', ['.lrv', '.lrf'])
+    if extension in proxy_extensions:
+        return (FileCategory.CAMERA_PROXY, "high",
+                f"Extension {extension} → Proxy explicite")
+
+    # 2.2 Pattern de nommage proxy
+    naming_patterns = video_config.get('proxy_naming_patterns', {})
+
+    # Sony S03 : suffixe "S03" avant l'extension (ex: C0001S03.MP4)
+    if naming_patterns.get('suffix_s03', True) and stem.upper().endswith("S03"):
+        return (FileCategory.CAMERA_PROXY, "high",
+                f"Suffixe S03 (Sony) détecté → Proxy caméra")
+
+    # GoPro GL : préfixe "GL" (ex: GL010001.MP4) - proxy .lrv renommé
+    if naming_patterns.get('prefix_gl', True) and stem.upper().startswith("GL"):
+        return (FileCategory.CAMERA_PROXY, "high",
+                f"Préfixe GL (GoPro) détecté → Proxy caméra")
+
+    # 2.3 Structure de dossiers (déjà vérifié en amont, mais cohérence)
+    if in_proxy_folder:
+        return (FileCategory.CAMERA_PROXY, "high",
+                "Dans dossier proxy (SUB/Sub/PXTMP) → Proxy caméra")
+
+    # =========================================================================
+    # ÉTAPE 3 : Aucun indicateur proxy = MASTER par défaut
+    # =========================================================================
+    # "Dans le doute, générer le proxy" - Évite les faux négatifs
+
+    if height is None:
+        # FFprobe a échoué mais aucun indicateur proxy → on traite comme master
+        # L'utilisateur sera informé que les métadonnées sont manquantes
+        return (FileCategory.VIDEO_MASTER, "medium",
+                "⚠️ FFprobe échoué mais aucun indicateur proxy → Master par défaut")
+
+    # Résolution <= 1080p mais aucun marqueur proxy → c'est un master
+    return (FileCategory.VIDEO_MASTER, "high",
+            f"Résolution {height}p, aucun indicateur proxy → Master par défaut")
 
 
 # =============================================================================
@@ -1139,7 +1199,8 @@ def classify_file(file_path: str, file_size: int, config: Dict) -> FileResult:
         metadata, timecode_source = extract_video_metadata_with_ltc(file_path, config, timeout)
 
         height = metadata.get('height') if metadata else None
-        category, confidence, reason = classify_video_by_resolution(height, file_size, config)
+        # v4.3.0: Nouvelle logique "Proxy si prouvé" - path (Path) pour détecter nommage S03/GL
+        category, confidence, reason = classify_video(path, height, in_proxy_folder, config)
 
         # v4.0: Déterminer pipeline_type et codec_source pour VIDEO_MASTER
         # Default à "GPU" pour éviter NULL en DB (cohérent avec prep_queues.sql DEFAULT)
