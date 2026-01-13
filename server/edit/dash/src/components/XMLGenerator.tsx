@@ -1,7 +1,12 @@
 /**
- * XMLGenerator v3.2.0
+ * XMLGenerator v3.2.1
  * ===================
  * Générateur de projet XML FCP7 pour Adobe Premiere Pro.
+ *
+ * Changelog v3.2.1:
+ * - FIX: Comptage clips cohérent (toujours utiliser clips_by_operator)
+ * - Affichage notes B3 dans les boutons jour et génération
+ * - Icônes pour clips, notes, opérateurs
  *
  * Changelog v3.2.0:
  * - Sélecteurs résolution (4K DCI, 4K UHD, 1080p, 720p) et FPS (24-60)
@@ -17,7 +22,7 @@
  */
 
 import { useState, useEffect, useMemo } from 'react';
-import { Calendar, Folder, Play, Download, AlertCircle, Loader2, Users, Monitor, Timer } from 'lucide-react';
+import { Calendar, Folder, Play, Download, AlertCircle, Loader2, Users, Monitor, Timer, Film, StickyNote } from 'lucide-react';
 import {
   getAvailableDays,
   generateXMLFromDays,
@@ -183,21 +188,59 @@ export default function XMLGenerator() {
     return days.find(d => d.day === selectedDay) || null;
   }, [selectedDay, days]);
 
-  // v3.1.1: Nombre de clips filtré selon opérateurs sélectionnés
+  // v3.2.1: Calcul du numéro de jour (J 1 = date de référence fixe)
+  // TODO: Rendre configurable via settings.yaml ou UI
+  const J1_REFERENCE_DATE = '2026-02-01'; // Date du J 1 du projet
+
+  const dayNumbers = useMemo(() => {
+    if (days.length === 0) return {};
+
+    const referenceDate = new Date(J1_REFERENCE_DATE);
+
+    // Calculer le numéro de jour par rapport à J 1
+    const numbers: Record<string, number> = {};
+    for (const day of days) {
+      const currentDate = new Date(day.day);
+      const diffTime = currentDate.getTime() - referenceDate.getTime();
+      const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
+      // J 1 = référence, avant = J 0, J -1..., après = J 2, J 3...
+      numbers[day.day] = diffDays + 1;
+    }
+    return numbers;
+  }, [days]);
+
+  // v3.2.1: Nombre de clips filtré selon opérateurs sélectionnés
+  // FIX: Toujours utiliser clips_by_operator pour cohérence (même quand tous sélectionnés)
   const filteredClipsCount = useMemo(() => {
     if (!selectedDayInfo) return 0;
 
-    // Si pas de clips_by_operator ou tous sélectionnés, retourner le total
-    if (!selectedDayInfo.clips_by_operator ||
-        selectedOperators.length === availableOperators.length) {
+    // Si pas de clips_by_operator, retourner le total
+    if (!selectedDayInfo.clips_by_operator || Object.keys(selectedDayInfo.clips_by_operator).length === 0) {
       return selectedDayInfo.clips_count;
     }
 
-    // Sinon, sommer les clips des opérateurs sélectionnés
-    return selectedOperators.reduce((total, op) => {
+    // Sommer les clips des opérateurs sélectionnés (ou tous si aucun filtre)
+    const operatorsToCount = selectedOperators.length > 0 ? selectedOperators : availableOperators;
+    return operatorsToCount.reduce((total, op) => {
       return total + (selectedDayInfo.clips_by_operator?.[op] || 0);
     }, 0);
-  }, [selectedDayInfo, selectedOperators, availableOperators.length]);
+  }, [selectedDayInfo, selectedOperators, availableOperators]);
+
+  // v3.2.1: Nombre de notes filtré selon opérateurs sélectionnés
+  const filteredNotesCount = useMemo(() => {
+    if (!selectedDayInfo) return 0;
+
+    // Si pas de notes_by_operator, retourner le total
+    if (!selectedDayInfo.notes_by_operator || Object.keys(selectedDayInfo.notes_by_operator).length === 0) {
+      return selectedDayInfo.notes_count || 0;
+    }
+
+    // Sommer les notes des opérateurs sélectionnés (ou tous si aucun filtre)
+    const operatorsToCount = selectedOperators.length > 0 ? selectedOperators : availableOperators;
+    return operatorsToCount.reduce((total, op) => {
+      return total + (selectedDayInfo.notes_by_operator?.[op] || 0);
+    }, 0);
+  }, [selectedDayInfo, selectedOperators, availableOperators]);
 
   if (isLoading) {
     return (
@@ -268,21 +311,39 @@ export default function XMLGenerator() {
         {days.length === 0 ? (
           <p className="text-gray-400">Aucun jour disponible</p>
         ) : (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
             {days.map((day) => (
               <button
                 key={day.day}
                 onClick={() => handleSelectDay(day.day)}
-                className={`p-3 rounded-lg text-left transition-colors ${
+                className={`p-2 rounded-lg text-left transition-colors ${
                   selectedDay === day.day
                     ? 'bg-ogmit-accent/30 border-2 border-ogmit-accent'
                     : 'bg-white/5 border-2 border-transparent hover:bg-white/10'
                 }`}
               >
-                <div className="font-medium">{day.day}</div>
-                <div className="text-sm text-gray-400">
-                  {day.clips_count} clips
-                  {day.operators?.length > 0 && ` · ${day.operators.length} op.`}
+                {/* v3.2.1: Numéro de jour + date */}
+                <div className="font-medium text-sm">
+                  <span className="text-ogmit-accent">(J {dayNumbers[day.day] || '?'})</span> {day.day}
+                </div>
+                {/* v3.2.1: Icônes pour clips, notes, opérateurs */}
+                <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400 mt-1">
+                  <span className="flex items-center gap-1" title="Clips">
+                    <Film className="w-3 h-3" />
+                    {day.clips_count}
+                  </span>
+                  {(day.notes_count ?? 0) > 0 && (
+                    <span className="flex items-center gap-1" title="Notes">
+                      <StickyNote className="w-3 h-3" />
+                      {day.notes_count}
+                    </span>
+                  )}
+                  {day.operators?.length > 0 && (
+                    <span className="flex items-center gap-1" title="Opérateurs">
+                      <Users className="w-3 h-3" />
+                      {day.operators.length}
+                    </span>
+                  )}
                 </div>
               </button>
             ))}
@@ -405,7 +466,21 @@ export default function XMLGenerator() {
           <>
             <Play className="w-5 h-5" />
             Générer le XML
-            {selectedDayInfo && ` (${filteredClipsCount} clips)`}
+            {/* v3.2.1: Affichage clips & notes filtrés */}
+            {selectedDayInfo && (
+              <span className="flex items-center gap-2 ml-1">
+                <span className="flex items-center gap-1">
+                  <Film className="w-4 h-4" />
+                  {filteredClipsCount}
+                </span>
+                {filteredNotesCount > 0 && (
+                  <span className="flex items-center gap-1">
+                    <StickyNote className="w-4 h-4" />
+                    {filteredNotesCount}
+                  </span>
+                )}
+              </span>
+            )}
           </>
         )}
       </button>

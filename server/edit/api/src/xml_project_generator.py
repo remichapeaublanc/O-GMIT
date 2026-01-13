@@ -1134,9 +1134,10 @@ def get_available_days() -> List[Dict[str, Any]]:
     Fallback: B1 cards avec filtre d'extension (si B2 n'a pas scanné le jour)
 
     v3.1.0: Ajout des operators (cadreurs) depuis B1 pour chaque jour.
+    v3.2.1: Ajout notes_count et notes_by_operator depuis B3.
 
     Returns:
-        Liste de dictionnaires: [{"day": "2025-12-13", "clips_count": 42, "cameras": ["FX3"], "operators": ["REMI"], "source": "B2"}]
+        Liste de dictionnaires avec clips, operators, notes counts
     """
     db = get_db()
     result = []
@@ -1152,6 +1153,10 @@ def get_available_days() -> List[Dict[str, Any]]:
 
     # v3.1.1: Récupérer les clips par opérateur par jour (pour affichage dynamique)
     b1_clips_by_operator = db.get_b1_clips_by_operator_day()
+
+    # v3.2.1: Récupérer les notes par jour depuis B3
+    b3_notes_counts = db.get_b3_notes_counts_by_day()
+    logger.debug(f"Notes counts by day: {list(b3_notes_counts.keys())}")
 
     # 1. Lire depuis B2 tasks (source prioritaire - classification FFprobe)
     b2_days = db.get_b2_available_days()
@@ -1176,6 +1181,9 @@ def get_available_days() -> List[Dict[str, Any]]:
             # v3.1.1: Clips par opérateur pour ce jour
             clips_by_operator = b1_clips_by_operator.get(day, {})
 
+            # v3.2.1: Notes pour ce jour
+            notes_data = b3_notes_counts.get(day, {"total": 0, "by_operator": {}})
+
             result.append({
                 "day": day,
                 "clips_count": clips_count,
@@ -1184,6 +1192,8 @@ def get_available_days() -> List[Dict[str, Any]]:
                 "cameras": cameras,
                 "operators": operators,
                 "clips_by_operator": clips_by_operator,  # v3.1.1: {operator: count}
+                "notes_count": notes_data["total"],  # v3.2.1: total notes
+                "notes_by_operator": notes_data["by_operator"],  # v3.2.1: {operator: count}
                 "source": "B2"  # Données classifiées par FFprobe
             })
             b2_days_set.add(day)
@@ -1202,12 +1212,17 @@ def get_available_days() -> List[Dict[str, Any]]:
             # v3.1.1: Clips par opérateur pour ce jour
             clips_by_operator = b1_clips_by_operator.get(day, {})
 
+            # v3.2.1: Notes pour ce jour
+            notes_data = b3_notes_counts.get(day, {"total": 0, "by_operator": {}})
+
             result.append({
                 "day": day,
                 "clips_count": day_data.get("clips_count", 0),
                 "cameras": cameras,
                 "operators": operators,
                 "clips_by_operator": clips_by_operator,  # v3.1.1: {operator: count}
+                "notes_count": notes_data["total"],  # v3.2.1: total notes
+                "notes_by_operator": notes_data["by_operator"],  # v3.2.1: {operator: count}
                 "source": "B1"  # Filtre d'extension (fallback)
             })
 

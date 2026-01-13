@@ -892,6 +892,48 @@ class DatabaseManager:
         """
         return self._execute_query(self.b3_path, query, (shoot_date,))
 
+    def get_b3_notes_counts_by_day(self) -> Dict[str, Dict[str, Any]]:
+        """
+        v3.2.1: Récupère le nombre de notes par jour avec détail par opérateur.
+
+        Returns:
+            Dict {day: {"total": int, "by_operator": {operator: count}}}
+            Ex: {"2026-01-08": {"total": 17, "by_operator": {"REMI": 10, "JULES": 7}}}
+        """
+        result: Dict[str, Dict[str, Any]] = {}
+
+        # Requête pour compter les notes par jour et opérateur
+        query = """
+            SELECT
+                day,
+                operator,
+                COUNT(*) as count
+            FROM notes
+            WHERE deleted = 0
+              AND day IS NOT NULL
+              AND day != ''
+            GROUP BY day, operator
+            ORDER BY day, operator
+        """
+
+        try:
+            rows = self._execute_query(self.b3_path, query, ())
+            for row in rows:
+                day = row.get("day", "")
+                operator = row.get("operator", "") or "UNKNOWN"
+                count = row.get("count", 0)
+
+                if day not in result:
+                    result[day] = {"total": 0, "by_operator": {}}
+
+                result[day]["total"] += count
+                result[day]["by_operator"][operator] = count
+
+        except Exception as e:
+            logger.warning(f"Could not get B3 notes counts: {e}")
+
+        return result
+
     # =========================================================================
     # HEALTH CHECK
     # =========================================================================

@@ -18,12 +18,15 @@ export interface HealthResponse {
 // Jour disponible pour export
 // v3.1.0: Ajout operators (cadreurs)
 // v3.1.1: Ajout clips_by_operator pour affichage dynamique
+// v3.2.1: Ajout notes_count et notes_by_operator
 export interface AvailableDay {
   day: string;
   clips_count: number;
   cameras: string[];
   operators: string[];  // v3.1.0: Liste des cadreurs pour ce jour
   clips_by_operator?: Record<string, number>;  // v3.1.1: {operator: clips_count}
+  notes_count?: number;  // v3.2.1: Nombre total de notes B3
+  notes_by_operator?: Record<string, number>;  // v3.2.1: {operator: notes_count}
   source?: 'B1' | 'B2';
 }
 
