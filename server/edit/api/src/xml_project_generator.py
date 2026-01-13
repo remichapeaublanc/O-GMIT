@@ -14,6 +14,7 @@ Date: 2025-12-29
 """
 
 import logging
+import json
 from typing import Optional, List, Dict, Any
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -22,8 +23,206 @@ from pathlib import Path
 from xml_generator import FCP7XMLGenerator, get_media_info, MarkerInfo, PREMIERE_MARKER_COLORS
 from db import get_db
 from db.readers import ClipInfo, get_clips_for_task, get_project_info
+from note_matching import (
+    match_notes_to_clips, NoteMatchResult, MatchingReport,
+    format_matching_report, MARKER_DURATION_SECONDS, MARKER_HALF_DURATION_SECONDS, seconds_to_frames
+)
 
 logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# v3.0.13: HELPERS FORMAT MARKERS
+# =============================================================================
+
+def _parse_json_array(json_str: Optional[str]) -> List[str]:
+    """Parse une chaîne JSON array en liste Python."""
+    if not json_str:
+        return []
+    try:
+        result = json.loads(json_str)
+        return result if isinstance(result, list) else []
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+def _format_competitors_tags(competitors: List[str]) -> str:
+    """Formate les tags participants: ["20", "69"] -> "#20, #69"."""
+    if not competitors:
+        return ""
+    return ", ".join(f"#{c}" for c in competitors)
+
+
+def format_marker_title(
+    rating: int,
+    operator: str,
+    camera: Optional[str],
+    competitors: Optional[str],
+    time: Optional[str],
+    is_orphan: bool = False
+) -> str:
+    """
+    v3.0.13: Format titre marker enrichi.
+
+    Format: [⚠️] ★★★ / REMI / FX6 / #20 / 20:20
+
+    Args:
+        rating: Nombre d'étoiles (0-5)
+        operator: Nom du cadreur
+        camera: Nom de la caméra
+        competitors: JSON array des tags participants
+        time: Heure de la note (HH:MM)
+        is_orphan: True si note orpheline (ajoute ⚠️)
+
+    Returns:
+        Titre formaté
+    """
+    parts = []
+
+    # Préfixe orphelin
+    if is_orphan:
+        parts.append("⚠️")
+
+    # Étoiles
+    if rating > 0:
+        parts.append("★" * rating)
+
+    # Cadreur
+    if operator:
+        parts.append(operator)
+
+    # Caméra
+    if camera:
+        parts.append(camera)
+
+    # Tags participants
+    comp_list = _parse_json_array(competitors)
+    if comp_list:
+        parts.append(_format_competitors_tags(comp_list))
+
+    # Heure
+    if time:
+        parts.append(time)
+
+    return " / ".join(parts) if parts else "Note"
+
+
+def format_marker_description(
+    content: str,
+    rating: int,
+    operator: str,
+    camera: Optional[str],
+    time: Optional[str],
+    other_operators: Optional[str],
+    competitors: Optional[str],
+    is_orphan: bool = False
+) -> str:
+    """
+    v3.0.14: Format description marker enrichie multiligne.
+
+    Format:
+    ⚠️ Note orpheline (si orphan)
+    ★★★
+    Par REMI / FX6 à 20:20
+    Avec SANDRO (si autres cadreurs)
+    A filmé #20, #69 (si tags)
+
+    Description : "contenu de la note"
+
+    v3.0.14: Utilise CRLF (\\r\\n) pour compatibilite Premiere Pro.
+
+    Args:
+        content: Contenu de la note
+        rating: Nombre d'étoiles
+        operator: Cadreur principal
+        camera: Caméra
+        time: Heure
+        other_operators: JSON array des autres cadreurs
+        competitors: JSON array des tags participants
+        is_orphan: True si orpheline
+
+    Returns:
+        Description formatée multiligne
+    """
+    lines = []
+
+    # Préfixe orphelin
+    if is_orphan:
+        lines.append("⚠️ Note orpheline")
+        lines.append("")
+
+    # Étoiles
+    if rating > 0:
+        lines.append("★" * rating)
+
+    # Par CADREUR / CAMERA à HEURE
+    par_line_parts = []
+    if operator:
+        par_line_parts.append(operator)
+    if camera:
+        par_line_parts.append(camera)
+    par_line = "Par " + " / ".join(par_line_parts) if par_line_parts else ""
+    if time and par_line:
+        par_line += f" à {time}"
+    if par_line:
+        lines.append(par_line)
+
+    # Avec AUTRES_CADREURS
+    other_ops = _parse_json_array(other_operators)
+    if other_ops:
+        lines.append(f"Avec {', '.join(other_ops)}")
+
+    # A filmé #TAGS
+    comp_list = _parse_json_array(competitors)
+    if comp_list:
+        lines.append(f"A filmé {_format_competitors_tags(comp_list)}")
+
+    # Ligne vide avant description
+    if lines:
+        lines.append("")
+
+    # Description
+    lines.append(f'Description : "{content}"')
+
+    # v3.0.14: Utiliser CRLF pour Premiere Pro (Windows-style line endings)
+    return "\r\n".join(lines)
+
+
+def rating_to_marker_color(rating: int) -> int:
+    """
+    Convertit un rating (0-5 étoiles) en couleur pproColor pour Premiere Pro.
+
+    Dégradé de blanc (0 étoiles) à rouge vif (5 étoiles).
+
+    v3.0.11: Premiere utilise le format ABGR (pas ARGB!)
+    - A = Alpha (toujours 0xFF)
+    - B = Blue
+    - G = Green
+    - R = Red
+
+    Args:
+        rating: Nombre d'étoiles (0-5)
+
+    Returns:
+        Valeur pproColor ABGR décimale
+    """
+    # Clamp rating entre 0 et 5
+    rating = max(0, min(5, rating))
+
+    # Interpolation linéaire entre blanc et rouge
+    # Blanc: RGB(255, 255, 255) → Rouge: RGB(255, 0, 0)
+    # On diminue le vert et le bleu progressivement
+    t = rating / 5.0  # 0.0 à 1.0
+
+    r = 255
+    g = int(255 * (1 - t))  # 255 → 0
+    b = int(255 * (1 - t))  # 255 → 0
+    a = 255
+
+    # v3.0.11: Convertir en ABGR 32-bit décimal (format Premiere Pro)
+    # Ordre: Alpha | Blue | Green | Red
+    abgr = (a << 24) | (b << 16) | (g << 8) | r
+    return abgr
 
 
 @dataclass
@@ -88,6 +287,14 @@ class GenerationReport:
     errors: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     generation_time_ms: int = 0
+
+    # v3.0.9: Rapport de matching des notes
+    notes_total: int = 0
+    notes_matched: int = 0
+    notes_orphan_camera: int = 0
+    notes_orphan_time: int = 0
+    notes_ignored: int = 0
+    notes_ignored_details: List[Dict[str, str]] = field(default_factory=list)
 
 
 def generate_project_from_task(
@@ -206,25 +413,114 @@ def generate_project_from_days(
         report.errors.append(f"No clips found for days {days}")
         return report
 
+    # === v3.0.9: MATCHING DES NOTES B3 ===
+    # Récupérer les notes pour les jours demandés
+    db = get_db()
+    all_notes = []
+    for day in days:
+        day_notes = db.get_notes_for_day(day)
+        all_notes.extend(day_notes)
+
+    # Effectuer le matching hiérarchique: cadreur → caméra → timing
+    seq_timebase = options.default_timebase
+    note_results, matching_report = match_notes_to_clips(all_notes, all_clips, seq_timebase)
+
+    # Remplir le rapport de matching
+    report.notes_total = matching_report.total_notes
+    report.notes_matched = matching_report.matched_count
+    report.notes_orphan_camera = matching_report.orphan_camera_count
+    report.notes_orphan_time = matching_report.orphan_time_count
+    report.notes_ignored = matching_report.ignored_count
+    report.notes_ignored_details = matching_report.ignored_notes
+
+    # Log du matching
+    logger.info(format_matching_report(matching_report))
+
+    # Créer un mapping clip_id -> matched notes pour attachement
+    clip_matched_notes: Dict[str, List[NoteMatchResult]] = {}
+    for note_result in note_results:
+        if note_result.status == "MATCHED" and note_result.matched_clip_id:
+            clip_id = note_result.matched_clip_id
+            if clip_id not in clip_matched_notes:
+                clip_matched_notes[clip_id] = []
+            clip_matched_notes[clip_id].append(note_result)
+
+    # v3.0.14: Log mapping notes -> clips
+    logger.info(f"Clip matched notes mapping: {len(clip_matched_notes)} clips with notes")
+    for cid, notes_list in clip_matched_notes.items():
+        for n in notes_list:
+            logger.info(f"  clip_id={cid} <- note '{n.content[:30]}' ({n.time})")
+
+    # Attacher les notes matchées aux clips
+    # v3.0.13: Ajout champs enrichis + clip_duration pour clipping
+    for clip in all_clips:
+        clip_id = str(clip.file_id)
+        clip_filename = getattr(clip, 'master_filename', 'unknown')
+        clip_duration = getattr(clip, 'duration_frames', 0) or 0
+        if clip_id in clip_matched_notes:
+            # v3.0.14: Log attachement
+            logger.info(f"Attaching {len(clip_matched_notes[clip_id])} notes to clip {clip_filename} (file_id={clip_id})")
+            clip.matched_notes = [
+                {
+                    "content": n.content,
+                    "rating": n.rating,
+                    "marker_in_frame": n.marker_in_frame,
+                    "marker_out_frame": n.marker_out_frame,
+                    "operator": n.operator,
+                    "camera": n.camera,
+                    "time": n.time,
+                    "other_operators": n.other_operators,
+                    "competitors": n.competitors,
+                    "clip_duration": clip_duration,  # Pour clipper le marker
+                }
+                for n in clip_matched_notes[clip_id]
+            ]
+        else:
+            # v3.0.14: Log les clips sans notes pour voir s'il y a mismatch d'IDs
+            logger.debug(f"No notes matched for clip {clip_filename} (file_id={clip_id})")
+
+    # Séparer les notes orphelines pour markers séquence
+    orphan_notes = [n for n in note_results if n.status in ("ORPHAN_CAMERA", "ORPHAN_TIME")]
+
     # Créer le générateur XML
     gen = FCP7XMLGenerator(project_name)
 
-    # === 1. BIN "Original Media" avec les clips par jour ===
-    media_bin = gen.add_bin(gen.root_children, "Original Media")
+    # === 1. BIN "RUSHES_{date}" avec sous-bins par carte ===
+    # v3.0.17: Structure bins par carte (compatible Premiere)
+    # RUSHES_2026-01-12
+    #   └── Untitled_01_A7M4_REMI_2026-01-12
+    #       └── clips
 
     # Stocker les infos de clips par jour pour les séquences
     clips_by_day: Dict[str, Dict[str, List[Dict]]] = {}
 
     for day_info in project_info.days:
         day = day_info.day
-        day_bin = gen.add_bin(media_bin, f"{options.day_bin_prefix}{day}")
+        # v3.0.17: Bin racine "RUSHES_{date}" au lieu de "Original Media > JOUR_{date}"
+        rushes_bin = gen.add_bin(gen.root_children, f"RUSHES_{day}")
 
         # Dict pour regrouper par caméra+opérateur
         if day not in clips_by_day:
             clips_by_day[day] = {}
 
+        # v3.0.17: Grouper clips par card_name
+        clips_by_card: Dict[str, List] = {}
         for clip in day_info.clips:
-            clip_info = _add_clip_to_xml(gen, day_bin, clip, options, report)
+            card_name = getattr(clip, 'card_name', '') or "Unknown_Card"
+            if card_name not in clips_by_card:
+                clips_by_card[card_name] = []
+            clips_by_card[card_name].append(clip)
+
+        # Créer un bin par carte
+        card_bins: Dict[str, Any] = {}
+        for card_name in clips_by_card:
+            card_bins[card_name] = gen.add_bin(rushes_bin, card_name)
+
+        # Ajouter les clips dans leurs bins de carte
+        for clip in day_info.clips:
+            card_name = getattr(clip, 'card_name', '') or "Unknown_Card"
+            card_bin = card_bins.get(card_name, rushes_bin)
+            clip_info = _add_clip_to_xml(gen, card_bin, clip, options, report)
 
             if clip_info and options.generate_sequences:
                 # Créer la clé opérateur + caméra (format "REMI - Ronin4D")
@@ -266,44 +562,88 @@ def generate_project_from_days(
             seq_width = first_clip.get("width", options.sequence_width) if first_clip else options.sequence_width
             seq_height = first_clip.get("height", options.sequence_height) if first_clip else options.sequence_height
 
-            # === MARKERS DE SÉQUENCE ===
-            # v3.0.2: Test markers sur la séquence
+            # === v3.0.13: MARKERS DE SÉQUENCE (notes matchées + orphelines) ===
+            # Format enrichi: étoiles / cadreur / caméra / tags / heure
+            # Durée 5 min centrée autour de l'heure de la note (±2.5 min)
             sequence_markers = []
-            one_sec = seq_timebase  # 1 seconde en frames
 
-            # Marker de début de séquence
-            sequence_markers.append(MarkerInfo(
-                name=f"DEBUT - {day}",
-                comment=f"Marker séquence test v3.0.2 - Début {sequence_name}",
-                in_frame=0,
-                out_frame=one_sec,
-                color="purple"  # 2
-            ))
+            # Ajouter les notes MATCHÉES comme markers sur la séquence
+            for note_result in note_results:
+                if note_result.status == "MATCHED" and note_result.sequence_position_frames is not None:
+                    # v3.0.13: Format enrichi titre et description
+                    marker_name = format_marker_title(
+                        rating=note_result.rating,
+                        operator=note_result.operator,
+                        camera=note_result.camera,
+                        competitors=note_result.competitors,
+                        time=note_result.time,
+                        is_orphan=False
+                    )
+                    marker_comment = format_marker_description(
+                        content=note_result.content,
+                        rating=note_result.rating,
+                        operator=note_result.operator,
+                        camera=note_result.camera,
+                        time=note_result.time,
+                        other_operators=note_result.other_operators,
+                        competitors=note_result.competitors,
+                        is_orphan=False
+                    )
 
-            # Marker à 10 secondes
-            sequence_markers.append(MarkerInfo(
-                name="TEST 10s",
-                comment="Marker séquence à 10 secondes",
-                in_frame=10 * seq_timebase,
-                out_frame=10 * seq_timebase + one_sec,
-                color="cyan"  # 7
-            ))
+                    # v3.0.12: Position ABSOLUE sur la séquence
+                    half_duration_frames = seconds_to_frames(MARKER_HALF_DURATION_SECONDS, seq_timebase)
+                    seq_pos = note_result.sequence_position_frames
+                    marker_in_seq = max(0, seq_pos - half_duration_frames)
+                    marker_out_seq = seq_pos + half_duration_frames
 
-            # Marker pour chaque caméra (au début de leurs clips respectifs)
-            camera_colors = ["green", "red", "blue", "orange", "yellow"]
-            current_position = 0
-            for idx, (camera_name, camera_clips) in enumerate(clips_by_camera.items()):
-                if camera_clips:
-                    # Calculer la durée totale des clips précédents pour cette caméra
-                    # (simplifié: on met juste des markers aux positions fixes pour test)
-                    marker_pos = (idx + 1) * 5 * seq_timebase  # Toutes les 5 secondes
                     sequence_markers.append(MarkerInfo(
-                        name=f"CAM: {camera_name}",
-                        comment=f"Piste caméra {camera_name} - {len(camera_clips)} clips",
-                        in_frame=marker_pos,
-                        out_frame=marker_pos + one_sec,
-                        color=camera_colors[idx % len(camera_colors)]
+                        name=marker_name,
+                        comment=marker_comment,
+                        in_frame=marker_in_seq,
+                        out_frame=marker_out_seq,
+                        color=rating_to_marker_color(note_result.rating)
                     ))
+
+            # Ajouter les notes ORPHELINES (camera ou timing) comme markers sur la séquence
+            # v3.0.13: Juste ⚠️ en préfixe, garde les étoiles et format standard
+            for note_result in orphan_notes:
+                if note_result.sequence_position_frames is not None:
+                    # v3.0.13: Format enrichi avec préfixe ⚠️
+                    marker_name = format_marker_title(
+                        rating=note_result.rating,
+                        operator=note_result.operator,
+                        camera=note_result.camera,
+                        competitors=note_result.competitors,
+                        time=note_result.time,
+                        is_orphan=True
+                    )
+                    marker_comment = format_marker_description(
+                        content=note_result.content,
+                        rating=note_result.rating,
+                        operator=note_result.operator,
+                        camera=note_result.camera,
+                        time=note_result.time,
+                        other_operators=note_result.other_operators,
+                        competitors=note_result.competitors,
+                        is_orphan=True
+                    )
+
+                    # Position: centrée autour de l'heure de la note (±2.5 min)
+                    marker_in = note_result.marker_in_frame or 0
+                    marker_out = note_result.marker_out_frame or note_result.sequence_position_frames
+
+                    # Couleur orange pour les orphelins (format ABGR pour Premiere)
+                    orphan_color = 4279274962  # Orange en ABGR
+
+                    sequence_markers.append(MarkerInfo(
+                        name=marker_name,
+                        comment=marker_comment,
+                        in_frame=marker_in,
+                        out_frame=marker_out,
+                        color=orphan_color
+                    ))
+
+            logger.info(f"Sequence {day}: {len(sequence_markers)} markers (matched + orphan)")
 
             gen.create_sequence_from_clips_by_camera(
                 parent=gen.root_children,
@@ -486,24 +826,24 @@ def _add_clip_to_xml(
             metadata["good"] = True
 
         # === LABELS (couleurs de clips) ===
-        # v3.0.7: Couleur selon le statut du timecode (qualité de sync)
-        # Hiérarchie: LTC > Metadata > Date création > Aucun
+        # v3.0.8: Couleur selon le statut du timecode (qualité de sync)
+        # Hiérarchie: LTC > Metadata valide > Date création > Aucun (défaut Premiere)
         timecode_ltc = getattr(clip, 'timecode_ltc', None) or ""
         timecode_metadata = getattr(clip, 'timecode_metadata', None) or ""
         creation_date = getattr(clip, 'creation_date', None) or ""
 
         if timecode_ltc.strip():
-            # LTC = meilleure qualité de sync
-            label_color = "green"  # Vert = parfait
+            # LTC audio = meilleure qualité de sync
+            label_color = "purple"
         elif timecode_metadata.strip() and not timecode_metadata.startswith("00:00"):
-            # Metadata valide (pas freerun)
-            label_color = "cerulean"  # Bleu clair = bon
+            # Metadata valide (pas freerun qui commence par 00:00:)
+            label_color = "lavender"
         elif creation_date.strip():
             # Fallback date de création
-            label_color = "mango"  # Orange = acceptable
+            label_color = "rose"
         else:
-            # Pas de timecode ni date
-            label_color = "rose"  # Rose = problématique
+            # Pas d'info → laisser couleur par défaut Premiere (pas de label)
+            label_color = None
 
         # Déterminer le chemin à utiliser (proxy si disponible et demandé)
         file_path = clip.master_path
@@ -512,61 +852,73 @@ def _add_clip_to_xml(
         if clip.proxy_path:
             report.proxies_found += 1
 
-        # === MARKERS VISIBLES (sur les clips) ===
-        # v3.0.2: Réactivé - markers de 1 seconde au début de chaque clip
+        # === v3.0.13: MARKERS SUR CLIPS (notes matchées uniquement) ===
+        # Format enrichi + clipping pour ne pas dépasser la durée du clip
+        # Durée markers: 5 min CENTREES autour de l'heure de la note (±2.5 min)
         markers = []
         timebase = clip.timebase or options.default_timebase or 25
-        one_second_frames = timebase  # 1 seconde = timebase frames
+        clip_duration_frames = getattr(clip, 'duration_frames', 0) or 0
 
-        # Toujours ajouter un marker de test sur chaque clip
-        marker_name = f"TEST - {clip.camera or 'Unknown'}"
-        marker_comment = f"Marker test v3.0.2 - {clip.master_filename}"
+        # Si notes matchées disponibles pour ce clip
+        matched_notes = getattr(clip, 'matched_notes', []) or []
+        # v3.0.14: Log pour debug
+        if matched_notes:
+            logger.info(f"Clip {clip.master_filename}: {len(matched_notes)} matched notes to add as markers")
+        if options.include_notes and matched_notes:
+            for note_data in matched_notes:
+                note_content = note_data.get("content", "")
+                rating = note_data.get("rating", 0)
+                operator = note_data.get("operator", "")
+                camera = note_data.get("camera", "")
+                note_time = note_data.get("time", "")
+                other_operators = note_data.get("other_operators")
+                competitors = note_data.get("competitors")
+                marker_in = note_data.get("marker_in_frame", 0)
+                marker_out = note_data.get("marker_out_frame", 0)
 
-        # Couleur selon la caméra (pour tester les différentes couleurs)
-        camera_marker_colors = {
-            "FX3": "blue",      # 6
-            "FX6": "green",     # 0
-            "A7M4": "red",      # 1
-            "Ronin4D": "orange", # 3
-        }
-        marker_color = camera_marker_colors.get(clip.camera, "green")
+                # v3.0.15: Clipper le marker avec marge de 5 frames pour éviter
+                # que Premiere permette d'étendre le clip au-delà de sa vraie durée
+                MARKER_CLIP_MARGIN = 5  # frames de marge au début et à la fin
+                if clip_duration_frames > MARKER_CLIP_MARGIN * 2:
+                    # Clip assez long pour appliquer les marges
+                    min_marker_in = MARKER_CLIP_MARGIN
+                    max_marker_out = clip_duration_frames - MARKER_CLIP_MARGIN
+                    marker_in = max(min_marker_in, min(marker_in, max_marker_out - 1))
+                    marker_out = max(marker_in + 1, min(marker_out, max_marker_out))
+                elif clip_duration_frames > 0:
+                    # Clip trop court pour les marges - clipping simple
+                    marker_in = max(0, min(marker_in, clip_duration_frames - 1))
+                    marker_out = max(marker_in + 1, min(marker_out, clip_duration_frames))
 
-        marker = MarkerInfo(
-            name=marker_name,
-            comment=marker_comment,
-            in_frame=0,
-            out_frame=one_second_frames,  # 1 seconde
-            color=marker_color
-        )
-        markers.append(marker)
+                # v3.0.13: Format enrichi titre et description
+                note_marker_name = format_marker_title(
+                    rating=rating,
+                    operator=operator,
+                    camera=camera,
+                    competitors=competitors,
+                    time=note_time,
+                    is_orphan=False
+                )
+                note_marker_comment = format_marker_description(
+                    content=note_content,
+                    rating=rating,
+                    operator=operator,
+                    camera=camera,
+                    time=note_time,
+                    other_operators=other_operators,
+                    competitors=competitors,
+                    is_orphan=False
+                )
 
-        # Si notes B3 disponibles, ajouter des markers supplémentaires
-        if options.include_notes and clip.notes:
-            operator = clip.operator or ""
-            camera = clip.camera or ""
-            rating_stars = "★" * clip.rating if clip.rating > 0 else ""
-
-            for i, note_content in enumerate(clip.notes):
-                marker_parts = []
-                if rating_stars:
-                    marker_parts.append(rating_stars)
-                if operator:
-                    marker_parts.append(operator)
-                if camera:
-                    marker_parts.append(camera)
-
-                note_preview = note_content[:50] + "..." if len(note_content) > 50 else note_content
-                marker_parts.append(note_preview)
-
-                note_marker_name = " / ".join(marker_parts)
-                note_marker_color = "cyan" if clip.good else "yellow"  # 7 ou 4
+                # Couleur selon le rating (dégradé blanc→rouge)
+                marker_pprocolor = rating_to_marker_color(rating)
 
                 note_marker = MarkerInfo(
                     name=note_marker_name,
-                    comment=note_content,
-                    in_frame=one_second_frames * (i + 1),  # Décalé de 1s par note
-                    out_frame=one_second_frames * (i + 2),
-                    color=note_marker_color
+                    comment=note_marker_comment,
+                    in_frame=marker_in,
+                    out_frame=marker_out,
+                    color=marker_pprocolor  # Valeur ABGR
                 )
                 markers.append(note_marker)
 
@@ -593,8 +945,8 @@ def _add_clip_to_xml(
             duration_frames=clip.duration_frames or 1,
             timebase=clip.timebase or options.default_timebase,
             ntsc=clip.ntsc if clip.ntsc is not None else options.default_ntsc,
-            # TEMP DEBUG: Forcer timecode à 00:00:00:00 pour tester si c'est la cause de l'erreur d'import
-            timecode="00:00:00:00",  # clip.timecode or "00:00:00:00",
+            # Timecode pour sync (priorité LTC > metadata)
+            timecode=clip.timecode or "00:00:00:00",
             width=clip.width or options.sequence_width,
             height=clip.height or options.sequence_height,
             audio_channels=audio_channels,

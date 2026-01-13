@@ -162,11 +162,16 @@ class ClipInfo:
     camera: Optional[str] = None
     operator: Optional[str] = None  # NOUVEAU: nom du cadreur
     day: Optional[str] = None
+    card_name: Optional[str] = None  # v3.0.17: Nom de la carte (ex: "Untitled_01_A7M4_REMI_2026-01-12")
     notes: List[str] = field(default_factory=list)
     notes_times: List[str] = field(default_factory=list)  # Heures des notes pour markers
     rating: int = 0
     good: bool = False
     label_color: Optional[str] = None
+
+    # v3.0.9: Notes matchees avec positions pour markers
+    # Liste de dicts: {content, rating, marker_in_frame, marker_out_frame, operator, camera}
+    matched_notes: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -396,6 +401,11 @@ def get_clips_for_day(day: str) -> List[ClipInfo]:
             # Opérateur depuis B2 task
             operator = file_data.get("operator", "")
 
+            # v3.0.17: Extraire le nom de carte depuis source_path
+            # Ex: "/app/mnt_data/.../Untitled_02_FX6_REMI_2026-01-12" -> "Untitled_02_FX6_REMI_2026-01-12"
+            source_path = file_data.get("source_path", "")
+            card_name = source_path.rstrip("/").split("/")[-1] if source_path else ""
+
             # Enrichir avec notes B3
             notes_content = []
             notes_times = []
@@ -437,6 +447,7 @@ def get_clips_for_day(day: str) -> List[ClipInfo]:
                 camera=camera,
                 operator=operator,
                 day=shoot_date,
+                card_name=card_name,  # v3.0.17: nom de carte pour structure bins
                 notes=notes_content,
                 notes_times=notes_times,
                 rating=rating,

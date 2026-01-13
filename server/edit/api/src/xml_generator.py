@@ -474,11 +474,17 @@ class FCP7XMLGenerator:
         file_media = etree.SubElement(file_elem, "media")
 
         # Video samplecharacteristics
+        # v3.0.17: FIX BUG EXTENSION - Ajouter rate et autres attributs manquants
+        # Sans ces éléments, Premiere ne peut pas calculer les limites du clip
         file_video = etree.SubElement(file_media, "video")
-        etree.SubElement(file_video, "duration").text = str(duration_frames)
         video_sample = etree.SubElement(file_video, "samplecharacteristics")
+        # Rate DOIT être présent pour que Premiere connaisse le framerate source
+        self._add_rate(video_sample, timebase, ntsc)
         etree.SubElement(video_sample, "width").text = str(width)
         etree.SubElement(video_sample, "height").text = str(height)
+        etree.SubElement(video_sample, "anamorphic").text = "FALSE"
+        etree.SubElement(video_sample, "pixelaspectratio").text = "square"
+        etree.SubElement(video_sample, "fielddominance").text = "none"
 
         # v0.5.6: Audio format Premiere Pro - format SIMPLE
         # Une seule section <audio> avec channelcount=2 (pas de layout ni audiochannel)
@@ -657,12 +663,16 @@ class FCP7XMLGenerator:
         self._add_timecode(file_elem, timecode, timebase, ntsc)
 
         # Media dans file - seulement video, pas audio
+        # v3.0.17: FIX BUG EXTENSION - Ajouter rate et attributs manquants
         file_media = etree.SubElement(file_elem, "media")
         file_video = etree.SubElement(file_media, "video")
-        etree.SubElement(file_video, "duration").text = str(duration_frames)
         video_sample = etree.SubElement(file_video, "samplecharacteristics")
+        self._add_rate(video_sample, timebase, ntsc)
         etree.SubElement(video_sample, "width").text = str(width)
         etree.SubElement(video_sample, "height").text = str(height)
+        etree.SubElement(video_sample, "anamorphic").text = "FALSE"
+        etree.SubElement(video_sample, "pixelaspectratio").text = "square"
+        etree.SubElement(video_sample, "fielddominance").text = "none"
 
         # Sourcetrack
         sourcetrack = etree.SubElement(clipitem, "sourcetrack")
@@ -1003,10 +1013,32 @@ class FCP7XMLGenerator:
 
                 clipitem = etree.SubElement(track_elem, "clipitem", id=clipitem_id)
                 etree.SubElement(clipitem, "name").text = clip.name
-                etree.SubElement(clipitem, "duration").text = str(clip.duration_frames)
-                self._add_rate(clipitem, clip.timebase, clip.ntsc)
-                etree.SubElement(clipitem, "in").text = str(clip.in_point)
-                etree.SubElement(clipitem, "out").text = str(clip.out_point or clip.duration_frames)
+
+                # v3.0.18: FIX BUG EXTENSION - Utiliser le timebase SÉQUENCE, pas SOURCE
+                # Premiere attend que les clipitems de séquence soient exprimés dans le
+                # timebase de la timeline. Sans cela, les clips peuvent être étendus
+                # au-delà de leur durée réelle.
+                # Calculer le facteur de conversion source → séquence
+                if clip.ntsc:
+                    source_fps = clip.timebase * 1000 / 1001
+                else:
+                    source_fps = float(clip.timebase)
+                if ntsc:
+                    seq_fps = timebase * 1000 / 1001
+                else:
+                    seq_fps = float(timebase)
+
+                # Convertir les valeurs de frames source vers frames séquence
+                duration_seq = int(clip.duration_frames * seq_fps / source_fps)
+                in_point_seq = int(clip.in_point * seq_fps / source_fps)
+                out_point_source = clip.out_point or clip.duration_frames
+                out_point_seq = int(out_point_source * seq_fps / source_fps)
+
+                etree.SubElement(clipitem, "duration").text = str(duration_seq)
+                self._add_rate(clipitem, timebase, ntsc)  # Timebase SÉQUENCE
+                etree.SubElement(clipitem, "enabled").text = "TRUE"  # Manquant avant!
+                etree.SubElement(clipitem, "in").text = str(in_point_seq)
+                etree.SubElement(clipitem, "out").text = str(out_point_seq)
                 etree.SubElement(clipitem, "start").text = str(clip.start_frame)
                 etree.SubElement(clipitem, "end").text = str(clip.end_frame)
                 etree.SubElement(clipitem, "pixelaspectratio").text = "Square"
@@ -1114,10 +1146,28 @@ class FCP7XMLGenerator:
                     clipitem.set("premiereChannelType", channel_type)
 
                     etree.SubElement(clipitem, "name").text = clip.name
-                    etree.SubElement(clipitem, "duration").text = str(clip.duration_frames)
-                    self._add_rate(clipitem, clip.timebase, clip.ntsc)
-                    etree.SubElement(clipitem, "in").text = str(clip.in_point)
-                    etree.SubElement(clipitem, "out").text = str(clip.out_point or clip.duration_frames)
+
+                    # v3.0.18: FIX BUG EXTENSION - Même fix que pour vidéo
+                    # Utiliser timebase SÉQUENCE et convertir les frames
+                    if clip.ntsc:
+                        source_fps = clip.timebase * 1000 / 1001
+                    else:
+                        source_fps = float(clip.timebase)
+                    if ntsc:
+                        seq_fps = timebase * 1000 / 1001
+                    else:
+                        seq_fps = float(timebase)
+
+                    duration_seq = int(clip.duration_frames * seq_fps / source_fps)
+                    in_point_seq = int(clip.in_point * seq_fps / source_fps)
+                    out_point_source = clip.out_point or clip.duration_frames
+                    out_point_seq = int(out_point_source * seq_fps / source_fps)
+
+                    etree.SubElement(clipitem, "duration").text = str(duration_seq)
+                    self._add_rate(clipitem, timebase, ntsc)  # Timebase SÉQUENCE
+                    etree.SubElement(clipitem, "enabled").text = "TRUE"  # Ajouté v3.0.18
+                    etree.SubElement(clipitem, "in").text = str(in_point_seq)
+                    etree.SubElement(clipitem, "out").text = str(out_point_seq)
                     etree.SubElement(clipitem, "start").text = str(clip.start_frame)
                     etree.SubElement(clipitem, "end").text = str(clip.end_frame)
 

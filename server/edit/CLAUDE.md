@@ -1,9 +1,9 @@
 # B4 EDIT - Contexte Claude Code
 
-**Version brique:** v3.0.1
+**Version brique:** v3.0.18
 **Version globale:** v13.1.0
 **Statut:** DÉVELOPPEMENT
-**Date:** 2026-01-12
+**Date:** 2026-01-13
 
 ---
 
@@ -277,10 +277,60 @@ open http://192.168.0.1:8504
 
 ---
 
+## FIX CRITIQUE v3.0.18 : BUG EXTENSION CLIPS
+
+### Symptôme
+
+Les clips importés dans Premiere depuis le XML B4 pouvaient être **étendus au-delà de leur durée réelle**. Par exemple, un clip de 109 secondes pouvait être étiré à 5 minutes, créant des frames noires et corrompant le montage.
+
+### Cause racine
+
+Les `<clipitem>` de séquence utilisaient le **timebase SOURCE** (50fps) au lieu du **timebase SÉQUENCE** (25fps). Premiere interprétait mal les limites du clip.
+
+**Avant (incorrect) :**
+```xml
+<clipitem>
+  <duration>5448</duration>     <!-- frames à 50fps -->
+  <rate><timebase>50</timebase></rate>
+  <in>0</in>
+  <out>5448</out>               <!-- frames à 50fps -->
+</clipitem>
+```
+
+**Après (correct) :**
+```xml
+<clipitem>
+  <duration>2724</duration>     <!-- frames à 25fps (séquence) -->
+  <rate><timebase>25</timebase></rate>
+  <enabled>TRUE</enabled>       <!-- ajouté -->
+  <in>0</in>
+  <out>2724</out>               <!-- frames à 25fps (séquence) -->
+</clipitem>
+```
+
+### Solution implémentée
+
+1. **`<rate>`** : Utilise le timebase de la SÉQUENCE (25fps), pas le timebase source
+2. **`<duration>`** : Converti en frames séquence : `duration_source * seq_fps / source_fps`
+3. **`<in>/<out>`** : Convertis en frames séquence (même formule)
+4. **`<enabled>TRUE</enabled>`** : Ajouté (manquait)
+
+### Fichiers modifiés
+
+- `edit/api/src/xml_generator.py` (lignes 1007-1035 vidéo, 1118-1140 audio)
+
+### Leçon apprise
+
+Pour les `<clipitem>` dans une séquence XMEML, **toutes les valeurs temporelles** (duration, in, out) doivent être exprimées dans le timebase de la séquence, pas dans le timebase du média source. Le `<file>` référencé garde son timebase source, mais le clipitem utilise le timebase séquence.
+
+---
+
 ## HISTORIQUE BRIQUE
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-13 | **v3.0.18** | **FIX BUG EXTENSION CLIPS** - Les clipitems de séquence utilisent maintenant le timebase SÉQUENCE (25fps) au lieu du timebase SOURCE (50fps). Ajout `<enabled>TRUE</enabled>`. Corrige le bug où les clips pouvaient être étendus au-delà de leur durée réelle. |
+| 2026-01-13 | v3.0.17 | Structure bins par carte - Bins organisés `RUSHES_{date} > {card_name} > clips`. Ajout rate et attributs dans samplecharacteristics. |
 | 2026-01-12 | **v3.0.1** | **Audio stéréo lié** - Ajout `<link>` entre clipitems audio pour stéréo (fichiers sans LTC) = 1 piste stéréo. Fichiers LTC restent dual mono (pas de link). Ref: Guide XMEML section 3.2 |
 | 2026-01-12 | v3.0.0 | Format XMEML v5 - xmeml version 5, labels index 0-15, markers index 0-7. Référence: `docs/xml/XMEML_Reference_Premiere_Pro.md` |
 | 2026-01-12 | v0.5.6 | Audio Premiere Pro Format Final - Format SIMPLE confirmé : UNE section `<audio>` avec channelcount=2. Le mapping LTC via `sourcetrack/trackindex`. |

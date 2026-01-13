@@ -717,6 +717,45 @@ class DatabaseManager:
         """
         return self._execute_query(self.b3_path, query, (task_id,))
 
+    def get_notes_for_day(self, shoot_date: str) -> List[Dict[str, Any]]:
+        """
+        v3.0.9: Récupère les notes B3 pour une date de tournage.
+
+        Retourne les champs nécessaires au matching:
+        - id, content, rating
+        - operator (cadreur qui a pris la note)
+        - camera (caméra de référence)
+        - time ou time_of_day (heure de la note pour matching temporel)
+
+        Args:
+            shoot_date: Date de tournage (format YYYY-MM-DD)
+
+        Returns:
+            Liste des notes avec champs pour matching
+        """
+        # B3 stocke les notes avec day au format YYYY-MM-DD
+        # Note: On inclut les notes archivées car l'archivage B3 est journalier
+        # v3.0.10: FIX - L'heure est dans la colonne 'time', pas 'time_of_day'
+        # v3.0.13: Ajout other_operators et competitors pour format enrichi
+        query = """
+            SELECT
+                id,
+                content,
+                rating,
+                operator,
+                camera,
+                time,
+                day as shoot_date,
+                created_at,
+                other_operators,
+                competitors
+            FROM notes
+            WHERE day = ?
+              AND deleted = 0
+            ORDER BY time ASC, created_at ASC
+        """
+        return self._execute_query(self.b3_path, query, (shoot_date,))
+
     # =========================================================================
     # HEALTH CHECK
     # =========================================================================
