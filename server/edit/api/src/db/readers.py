@@ -151,22 +151,66 @@ def _extract_time_from_filename(filename: str) -> Optional[str]:
     return None
 
 
+def _timecode_subtract_seconds(timecode: str, seconds: float) -> str:
+    """
+    Soustrait des secondes d'un timecode HH:MM:SS:FF.
+
+    Args:
+        timecode: Timecode au format "HH:MM:SS:FF"
+        seconds: Nombre de secondes à soustraire
+
+    Returns:
+        Nouveau timecode au format "HH:MM:SS:FF"
+    """
+    try:
+        parts = timecode.split(":")
+        if len(parts) != 4:
+            return timecode
+
+        h, m, s, f = int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])
+        total_seconds = h * 3600 + m * 60 + s + f / 25.0  # Assume 25fps for frames
+        new_total = max(0, total_seconds - seconds)
+
+        new_h = int(new_total // 3600)
+        new_m = int((new_total % 3600) // 60)
+        new_s = int(new_total % 60)
+        new_f = int((new_total % 1) * 25)
+
+        return f"{new_h:02d}:{new_m:02d}:{new_s:02d}:{new_f:02d}"
+    except Exception as e:
+        logger.debug(f"Failed to subtract {seconds}s from timecode {timecode}: {e}")
+        return timecode
+
+
 def _select_best_timecode(
     timecode_ltc: Optional[str],
     timecode_metadata: Optional[str],
     timecode_start: Optional[str] = None,
     datetime_recorded: Optional[str] = None,
-    filename: Optional[str] = None
+    filename: Optional[str] = None,
+    duration_seconds: float = 0.0
 ) -> str:
     """
-    Sélectionne le meilleur timecode selon la hiérarchie de priorité B2 v4.2.1.
+    Sélectionne le meilleur timecode selon la hiérarchie de priorité.
 
-    Priorité (v3.2.1):
-    1. Timecode LTC (extrait de l'audio - le plus fiable)
-    2. Timecode métadonnées (si présent et pas en freerun 00:00:xx:xx)
-    3. Legacy timecode_start (compatibilité)
-    4. Pattern nom de fichier (VID_YYYYMMDD_HHMMSS, etc.) - heure locale
-    5. datetime_recorded (date ISO d'enregistrement avec correction UTC+1)
+    IMPORTANT (v3.2.3): Les sources de type "file creation" (datetime_recorded,
+    filename pattern) représentent l'heure de FIN de l'enregistrement, pas le début.
+    La durée est soustraite pour calculer le vrai temps de DÉBUT.
+
+    Sources = DÉBUT (utilisées directement):
+    - LTC audio: timecode en temps réel pendant l'enregistrement
+    - Métadonnées timecode: timecode de début du stream
+
+    Sources = FIN (durée soustraite):
+    - Pattern nom de fichier: timestamp de finalisation du fichier
+    - datetime_recorded: date de création du fichier (finalisation)
+
+    Priorité (v3.2.3):
+    1. Timecode LTC (extrait de l'audio - le plus fiable) → DÉBUT
+    2. Timecode métadonnées (si présent et pas en freerun) → DÉBUT
+    3. Legacy timecode_start (compatibilité) → DÉBUT
+    4. Pattern nom de fichier - durée → DÉBUT calculé
+    5. datetime_recorded - durée → DÉBUT calculé
     6. Fallback à 00:00:00:00
 
     Args:
@@ -175,43 +219,53 @@ def _select_best_timecode(
         timecode_start: Ancien champ (pour compatibilité)
         datetime_recorded: Date ISO d'enregistrement (ex: "2026-01-13T12:18:33Z")
         filename: Nom du fichier (pour extraction pattern)
+        duration_seconds: Durée du clip en secondes (pour calcul START depuis END)
 
     Returns:
-        Le meilleur timecode disponible au format "HH:MM:SS:FF"
+        Le meilleur timecode de DÉBUT disponible au format "HH:MM:SS:FF"
     """
-    # Priorité 1: LTC (signal audio professionnel)
+    # Priorité 1: LTC (signal audio professionnel) → DÉBUT direct
     if timecode_ltc and timecode_ltc.strip():
-        logger.debug(f"Using LTC timecode: {timecode_ltc}")
+        logger.debug(f"Using LTC timecode (START): {timecode_ltc}")
         return timecode_ltc
 
-    # Priorité 2: Métadonnées (si pas en freerun)
+    # Priorité 2: Métadonnées (si pas en freerun) → DÉBUT direct
     if timecode_metadata and timecode_metadata.strip():
         # Freerun = timecode commençant par 00:00 (caméra sans sync externe)
         if not timecode_metadata.startswith("00:00"):
-            logger.debug(f"Using metadata timecode: {timecode_metadata}")
+            logger.debug(f"Using metadata timecode (START): {timecode_metadata}")
             return timecode_metadata
         else:
             logger.debug(f"Ignoring freerun metadata timecode: {timecode_metadata}")
 
-    # Priorité 3: timecode_start legacy (si pas freerun)
+    # Priorité 3: timecode_start legacy (si pas freerun) → DÉBUT direct
     if timecode_start and timecode_start.strip() and not timecode_start.startswith("00:00"):
-        logger.debug(f"Using legacy timecode_start: {timecode_start}")
+        logger.debug(f"Using legacy timecode_start (START): {timecode_start}")
         return timecode_start
 
-    # Priorité 4: Pattern nom de fichier (VID_YYYYMMDD_HHMMSS, etc.) - HEURE LOCALE
-    # Plus fiable que datetime_recorded car déjà en heure locale (pas de conversion UTC)
+    # Priorité 4: Pattern nom de fichier → FIN, soustraire durée pour obtenir DÉBUT
     if filename:
-        tc = _extract_time_from_filename(filename)
-        if tc:
-            logger.debug(f"Using filename pattern: {tc} (from {filename})")
-            return tc
+        tc_end = _extract_time_from_filename(filename)
+        if tc_end:
+            if duration_seconds > 0:
+                tc_start = _timecode_subtract_seconds(tc_end, duration_seconds)
+                logger.debug(f"Using filename pattern: END={tc_end} - {duration_seconds:.1f}s = START={tc_start}")
+                return tc_start
+            else:
+                logger.debug(f"Using filename pattern (no duration): {tc_end}")
+                return tc_end
 
-    # Priorité 5: datetime_recorded (date ISO → HH:MM:SS:00 avec UTC+1)
+    # Priorité 5: datetime_recorded → FIN, soustraire durée pour obtenir DÉBUT
     if datetime_recorded:
-        tc = _extract_time_from_iso(datetime_recorded)
-        if tc:
-            logger.debug(f"Using datetime_recorded fallback: {tc} (from {datetime_recorded})")
-            return tc
+        tc_end = _extract_time_from_iso(datetime_recorded)
+        if tc_end:
+            if duration_seconds > 0:
+                tc_start = _timecode_subtract_seconds(tc_end, duration_seconds)
+                logger.debug(f"Using datetime_recorded: END={tc_end} - {duration_seconds:.1f}s = START={tc_start}")
+                return tc_start
+            else:
+                logger.debug(f"Using datetime_recorded (no duration): {tc_end}")
+                return tc_end
 
     # Dernier recours: 00:00:00:00
     logger.debug("No valid timecode found, using 00:00:00:00")
@@ -493,14 +547,17 @@ def get_clips_for_day(day: str) -> List[ClipInfo]:
             datetime_recorded = file_data.get("datetime_recorded", "")
             file_created_at = file_data.get("file_created_at", "")
 
-            # v3.2.0: Sélectionner le meilleur timecode selon la hiérarchie étendue
-            # LTC > metadata > legacy > datetime_recorded > filename pattern > 00:00:00:00
+            # v3.2.3: Sélectionner le meilleur timecode de DÉBUT
+            # Sources LTC/metadata = début direct
+            # Sources filename/datetime = fin, on soustrait la durée pour obtenir le début
+            duration_seconds = duration_ms / 1000.0 if duration_ms else 0.0
             best_timecode = _select_best_timecode(
                 timecode_ltc=timecode_ltc,
                 timecode_metadata=timecode_metadata,
                 timecode_start=timecode_start,
                 datetime_recorded=datetime_recorded,
-                filename=filename
+                filename=filename,
+                duration_seconds=duration_seconds
             )
 
             # Opérateur depuis B2 task
