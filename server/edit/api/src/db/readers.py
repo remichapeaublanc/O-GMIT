@@ -17,6 +17,7 @@ Changements v1.1.0:
 """
 
 import logging
+import re
 from typing import Optional, List, Dict, Any
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -71,23 +72,109 @@ def convert_docker_to_macos_path(docker_path: str) -> str:
     return docker_path
 
 
+def _extract_time_from_iso(iso_datetime: str, utc_offset_hours: int = 1) -> Optional[str]:
+    """
+    Extrait un timecode HH:MM:SS:00 depuis une date ISO avec correction timezone.
+
+    Args:
+        iso_datetime: Format ISO "2026-01-13T12:18:33.000000Z" ou "2026-01-13T12:18:33Z"
+        utc_offset_hours: Décalage UTC à appliquer (défaut: +1 pour France/Maroc)
+
+    Returns:
+        Timecode "HH:MM:SS:00" en heure locale ou None si parsing échoue
+
+    Note:
+        Les métadonnées FFprobe (datetime_recorded) sont généralement en UTC.
+        On applique UTC+1 par défaut car le projet O-GMIT est utilisé en France/Maroc.
+    """
+    if not iso_datetime:
+        return None
+
+    try:
+        from datetime import timedelta
+
+        # Patterns ISO supportés
+        # "2026-01-13T12:18:33.000000Z" ou "2026-01-13T12:18:33Z" ou "2026-01-13T12:18:33"
+        iso_datetime = iso_datetime.strip()
+
+        # Essayer différents formats
+        for fmt in ["%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S"]:
+            try:
+                dt = datetime.strptime(iso_datetime, fmt)
+                # Appliquer le décalage UTC (ex: UTC+1 pour France/Maroc)
+                dt_local = dt + timedelta(hours=utc_offset_hours)
+                return f"{dt_local.hour:02d}:{dt_local.minute:02d}:{dt_local.second:02d}:00"
+            except ValueError:
+                continue
+
+        return None
+    except Exception as e:
+        logger.debug(f"Failed to parse ISO datetime '{iso_datetime}': {e}")
+        return None
+
+
+def _extract_time_from_filename(filename: str) -> Optional[str]:
+    """
+    Extrait un timecode HH:MM:SS:00 depuis un nom de fichier contenant une date/heure.
+
+    Patterns supportés (v3.2.2 - simplifiés):
+    - YYYYMMDD_HHMMSS (avec underscore) - couvre VID_*, IMG_*, etc.
+    - YYYYMMDDHHMMSS (14 chiffres consécutifs)
+
+    Args:
+        filename: Nom du fichier (avec ou sans chemin)
+
+    Returns:
+        Timecode "HH:MM:SS:00" ou None si aucun pattern reconnu
+    """
+    if not filename:
+        return None
+
+    # Extraire juste le nom de fichier si chemin complet
+    filename = filename.split("/")[-1].split("\\")[-1]
+
+    # Pattern 1: YYYYMMDD_HHMMSS (avec underscore)
+    # Couvre: VID_20260113_143217.mp4, IMG_20260113_143217.jpg, 20260113_143217.mp4, etc.
+    match = re.search(r'(\d{8})_(\d{6})', filename)
+    if match:
+        time_str = match.group(2)  # HHMMSS
+        return f"{time_str[0:2]}:{time_str[2:4]}:{time_str[4:6]}:00"
+
+    # Pattern 2: YYYYMMDDHHMMSS (14 chiffres consécutifs)
+    # Couvre: 20260113143217.mp4, clip_20260113143217.mov, etc.
+    match = re.search(r'(\d{14})', filename)
+    if match:
+        datetime_str = match.group(1)  # YYYYMMDDHHMMSS
+        time_str = datetime_str[8:14]  # HHMMSS
+        return f"{time_str[0:2]}:{time_str[2:4]}:{time_str[4:6]}:00"
+
+    return None
+
+
 def _select_best_timecode(
     timecode_ltc: Optional[str],
     timecode_metadata: Optional[str],
-    timecode_start: Optional[str] = None
+    timecode_start: Optional[str] = None,
+    datetime_recorded: Optional[str] = None,
+    filename: Optional[str] = None
 ) -> str:
     """
     Sélectionne le meilleur timecode selon la hiérarchie de priorité B2 v4.2.1.
 
-    Priorité :
+    Priorité (v3.2.1):
     1. Timecode LTC (extrait de l'audio - le plus fiable)
     2. Timecode métadonnées (si présent et pas en freerun 00:00:xx:xx)
-    3. Fallback à 00:00:00:00
+    3. Legacy timecode_start (compatibilité)
+    4. Pattern nom de fichier (VID_YYYYMMDD_HHMMSS, etc.) - heure locale
+    5. datetime_recorded (date ISO d'enregistrement avec correction UTC+1)
+    6. Fallback à 00:00:00:00
 
     Args:
         timecode_ltc: Timecode LTC audio (ex: "14:32:17:09")
         timecode_metadata: Timecode depuis FFprobe metadata (ex: "00:03:14:20")
         timecode_start: Ancien champ (pour compatibilité)
+        datetime_recorded: Date ISO d'enregistrement (ex: "2026-01-13T12:18:33Z")
+        filename: Nom du fichier (pour extraction pattern)
 
     Returns:
         Le meilleur timecode disponible au format "HH:MM:SS:FF"
@@ -106,10 +193,25 @@ def _select_best_timecode(
         else:
             logger.debug(f"Ignoring freerun metadata timecode: {timecode_metadata}")
 
-    # Fallback: timecode_start (ancien champ pour compatibilité)
+    # Priorité 3: timecode_start legacy (si pas freerun)
     if timecode_start and timecode_start.strip() and not timecode_start.startswith("00:00"):
         logger.debug(f"Using legacy timecode_start: {timecode_start}")
         return timecode_start
+
+    # Priorité 4: Pattern nom de fichier (VID_YYYYMMDD_HHMMSS, etc.) - HEURE LOCALE
+    # Plus fiable que datetime_recorded car déjà en heure locale (pas de conversion UTC)
+    if filename:
+        tc = _extract_time_from_filename(filename)
+        if tc:
+            logger.debug(f"Using filename pattern: {tc} (from {filename})")
+            return tc
+
+    # Priorité 5: datetime_recorded (date ISO → HH:MM:SS:00 avec UTC+1)
+    if datetime_recorded:
+        tc = _extract_time_from_iso(datetime_recorded)
+        if tc:
+            logger.debug(f"Using datetime_recorded fallback: {tc} (from {datetime_recorded})")
+            return tc
 
     # Dernier recours: 00:00:00:00
     logger.debug("No valid timecode found, using 00:00:00:00")
@@ -387,16 +489,19 @@ def get_clips_for_day(day: str) -> List[ClipInfo]:
             # v4.2.2: Canal contenant le signal LTC (pour séparation audio)
             ltc_channel = file_data.get("ltc_channel")  # None si pas de LTC
 
-            # Sélectionner le meilleur timecode selon la hiérarchie
-            best_timecode = _select_best_timecode(
-                timecode_ltc=timecode_ltc,
-                timecode_metadata=timecode_metadata,
-                timecode_start=timecode_start
-            )
-
             # Métadonnées temporelles pour sync (fallback si pas de timecode)
             datetime_recorded = file_data.get("datetime_recorded", "")
             file_created_at = file_data.get("file_created_at", "")
+
+            # v3.2.0: Sélectionner le meilleur timecode selon la hiérarchie étendue
+            # LTC > metadata > legacy > datetime_recorded > filename pattern > 00:00:00:00
+            best_timecode = _select_best_timecode(
+                timecode_ltc=timecode_ltc,
+                timecode_metadata=timecode_metadata,
+                timecode_start=timecode_start,
+                datetime_recorded=datetime_recorded,
+                filename=filename
+            )
 
             # Opérateur depuis B2 task
             operator = file_data.get("operator", "")

@@ -1,28 +1,53 @@
-import { useState, useEffect } from 'react';
-import { Calendar, Folder, Play, Download, CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
+/**
+ * XMLGenerator v3.1.0
+ * ===================
+ * Générateur de projet XML FCP7 pour Adobe Premiere Pro.
+ *
+ * Changelog v3.1.0:
+ * - Single day selection (plus de multi-select)
+ * - Sélecteur d'opérateurs (cadreurs) multi-select
+ * - Projet name devient préfixe persistant
+ * - Nouvelles options: durée notes, coloration clips/markers
+ * - Suppression option proxies (non implémentée)
+ * - Désactivation mode "Dossier" (grisé)
+ */
+
+import { useState, useEffect, useMemo } from 'react';
+import { Calendar, Folder, Play, Download, AlertCircle, Loader2, Users } from 'lucide-react';
 import {
   getAvailableDays,
   generateXMLFromDays,
-  quickExportXML,
   getDownloadUrl
 } from '../services/api';
 import type { AvailableDay, XMLGenerationResult, GenerationStatus } from '../types/api';
 
-type Mode = 'days' | 'folder';
-
 export default function XMLGenerator() {
-  const [mode, setMode] = useState<Mode>('days');
+  // Données
   const [days, setDays] = useState<AvailableDay[]>([]);
-  const [selectedDays, setSelectedDays] = useState<string[]>([]);
-  const [folderPath, setFolderPath] = useState('');
-  const [projectName, setProjectName] = useState('');
-  const [includeMarkers, setIncludeMarkers] = useState(true);
-  const [includeProxies, setIncludeProxies] = useState(true);
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Sélection jour unique
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+
+  // Sélection opérateurs (tous sélectionnés par défaut)
+  const [selectedOperators, setSelectedOperators] = useState<string[]>([]);
+
+  // Options
+  const [projectPrefix, setProjectPrefix] = useState(() => {
+    // v3.1.0: Charger depuis localStorage pour persistence
+    return localStorage.getItem('ogmit-b4-project-prefix') || '';
+  });
+  const [includeNotes, setIncludeNotes] = useState(true);
+  const [noteDuration, setNoteDuration] = useState<string>(''); // vide = utiliser config
+  const [colorClipsByTimecode, setColorClipsByTimecode] = useState(true);
+  const [colorMarkersGradient, setColorMarkersGradient] = useState(true);
+
+  // État génération
   const [status, setStatus] = useState<GenerationStatus>('idle');
   const [result, setResult] = useState<XMLGenerationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
 
+  // Charger les jours disponibles
   useEffect(() => {
     const loadData = async () => {
       try {
@@ -38,29 +63,95 @@ export default function XMLGenerator() {
     loadData();
   }, []);
 
+  // Sauvegarder le préfixe projet dans localStorage
+  useEffect(() => {
+    if (projectPrefix) {
+      localStorage.setItem('ogmit-b4-project-prefix', projectPrefix);
+    }
+  }, [projectPrefix]);
+
+  // Opérateurs du jour sélectionné
+  const availableOperators = useMemo(() => {
+    if (!selectedDay) return [];
+    const day = days.find(d => d.day === selectedDay);
+    return day?.operators || [];
+  }, [selectedDay, days]);
+
+  // Quand on change de jour, sélectionner tous les opérateurs par défaut
+  useEffect(() => {
+    setSelectedOperators(availableOperators);
+  }, [availableOperators]);
+
+  // Sélectionner un jour (single select)
+  const handleSelectDay = (day: string) => {
+    setSelectedDay(prev => prev === day ? null : day);
+    setResult(null);
+    setError(null);
+  };
+
+  // Toggle un opérateur
+  const toggleOperator = (operator: string) => {
+    setSelectedOperators(prev =>
+      prev.includes(operator)
+        ? prev.filter(o => o !== operator)
+        : [...prev, operator]
+    );
+  };
+
+  // Sélectionner/désélectionner tous les opérateurs
+  const toggleAllOperators = () => {
+    if (selectedOperators.length === availableOperators.length) {
+      setSelectedOperators([]);
+    } else {
+      setSelectedOperators([...availableOperators]);
+    }
+  };
+
+  // Générer le nom de fichier (sans timestamp - le backend l'ajoute)
+  const generateProjectName = () => {
+    if (!selectedDay) return '';
+    if (projectPrefix.trim()) {
+      return `${projectPrefix.trim()}_${selectedDay}`;
+    }
+    return `Export_${selectedDay}`;
+  };
+
+  // Génération du XML
   const handleGenerate = async () => {
+    if (!selectedDay) {
+      setError('Sélectionnez un jour');
+      return;
+    }
+
+    if (selectedOperators.length === 0 && availableOperators.length > 0) {
+      setError('Sélectionnez au moins un opérateur');
+      return;
+    }
+
     setStatus('generating');
     setError(null);
     setResult(null);
 
     try {
-      let generationResult: XMLGenerationResult;
+      const projectName = generateProjectName();
 
-      if (mode === 'days') {
-        if (selectedDays.length === 0) {
-          throw new Error('Sélectionnez au moins un jour');
+      // Parser la durée des notes (vide = undefined = utiliser config)
+      const durationValue = noteDuration.trim() ? parseFloat(noteDuration) : undefined;
+
+      const generationResult = await generateXMLFromDays(
+        [selectedDay],
+        projectName,
+        {
+          include_markers: includeNotes,
+          marker_duration_minutes: durationValue,
+          color_clips_by_timecode: colorClipsByTimecode,
+          color_markers_gradient: colorMarkersGradient,
+          // Filtrer par opérateurs seulement si pas tous sélectionnés
+          filter_operators: selectedOperators.length < availableOperators.length
+            ? selectedOperators
+            : undefined,
         }
-        generationResult = await generateXMLFromDays(
-          selectedDays,
-          projectName || `Export_${selectedDays.join('_')}`,
-          { include_markers: includeMarkers, include_proxies: includeProxies }
-        );
-      } else {
-        if (!folderPath.trim()) {
-          throw new Error('Entrez un chemin de dossier');
-        }
-        generationResult = await quickExportXML(folderPath, projectName || undefined);
-      }
+      );
 
       setResult(generationResult);
       setStatus(generationResult.success ? 'success' : 'error');
@@ -70,11 +161,27 @@ export default function XMLGenerator() {
     }
   };
 
-  const toggleDay = (day: string) => {
-    setSelectedDays(prev =>
-      prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]
-    );
-  };
+  // Infos du jour sélectionné
+  const selectedDayInfo = useMemo(() => {
+    if (!selectedDay) return null;
+    return days.find(d => d.day === selectedDay) || null;
+  }, [selectedDay, days]);
+
+  // v3.1.1: Nombre de clips filtré selon opérateurs sélectionnés
+  const filteredClipsCount = useMemo(() => {
+    if (!selectedDayInfo) return 0;
+
+    // Si pas de clips_by_operator ou tous sélectionnés, retourner le total
+    if (!selectedDayInfo.clips_by_operator ||
+        selectedOperators.length === availableOperators.length) {
+      return selectedDayInfo.clips_count;
+    }
+
+    // Sinon, sommer les clips des opérateurs sélectionnés
+    return selectedOperators.reduce((total, op) => {
+      return total + (selectedDayInfo.clips_by_operator?.[op] || 0);
+    }, 0);
+  }, [selectedDayInfo, selectedOperators, availableOperators.length]);
 
   if (isLoading) {
     return (
@@ -85,114 +192,149 @@ export default function XMLGenerator() {
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold mb-2">Générer un projet XML</h2>
-        <p className="text-gray-400">
-          Créez un fichier XML FCP7 compatible avec Adobe Premiere Pro
-        </p>
-      </div>
-
-      {/* Mode Selection */}
+    <div className="space-y-4">
+      {/* Mode Selection - Dossier désactivé */}
       <div className="flex gap-2">
-        {[
-          { id: 'days' as Mode, label: 'Par jour', icon: <Calendar className="w-4 h-4" /> },
-          { id: 'folder' as Mode, label: 'Dossier', icon: <Folder className="w-4 h-4" /> },
-        ].map(({ id, label, icon }) => (
-          <button
-            key={id}
-            onClick={() => setMode(id)}
-            className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors ${
-              mode === id
-                ? 'bg-ogmit-accent text-white'
-                : 'bg-white/5 text-gray-300 hover:bg-white/10'
-            }`}
-          >
-            {icon}
-            {label}
-          </button>
-        ))}
+        <button
+          className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors bg-ogmit-accent text-white"
+        >
+          <Calendar className="w-4 h-4" />
+          Par jour
+        </button>
+        <button
+          disabled
+          title="Mode dossier non disponible"
+          className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium bg-white/5 text-gray-500 cursor-not-allowed opacity-50"
+        >
+          <Folder className="w-4 h-4" />
+          Dossier
+        </button>
       </div>
 
-      {/* Selection Panel */}
+      {/* Sélection du jour (single select) */}
       <div className="bg-white/5 rounded-xl p-6 space-y-4">
-        {mode === 'days' && (
-          <>
-            <h3 className="font-semibold mb-3">Sélectionner les jours</h3>
-            {days.length === 0 ? (
-              <p className="text-gray-400">Aucun jour disponible</p>
-            ) : (
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                {days.map((day) => (
-                  <button
-                    key={day.day}
-                    onClick={() => toggleDay(day.day)}
-                    className={`p-3 rounded-lg text-left transition-colors ${
-                      selectedDays.includes(day.day)
-                        ? 'bg-ogmit-accent/30 border-2 border-ogmit-accent'
-                        : 'bg-white/5 border-2 border-transparent hover:bg-white/10'
-                    }`}
-                  >
-                    <div className="font-medium">{day.day}</div>
-                    <div className="text-sm text-gray-400">{day.clips_count} clips</div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </>
+        <h3 className="font-semibold mb-3">Sélectionner un jour</h3>
+        {days.length === 0 ? (
+          <p className="text-gray-400">Aucun jour disponible</p>
+        ) : (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            {days.map((day) => (
+              <button
+                key={day.day}
+                onClick={() => handleSelectDay(day.day)}
+                className={`p-3 rounded-lg text-left transition-colors ${
+                  selectedDay === day.day
+                    ? 'bg-ogmit-accent/30 border-2 border-ogmit-accent'
+                    : 'bg-white/5 border-2 border-transparent hover:bg-white/10'
+                }`}
+              >
+                <div className="font-medium">{day.day}</div>
+                <div className="text-sm text-gray-400">
+                  {day.clips_count} clips
+                  {day.operators?.length > 0 && ` · ${day.operators.length} op.`}
+                </div>
+              </button>
+            ))}
+          </div>
         )}
+      </div>
 
-        {mode === 'folder' && (
-          <>
-            <h3 className="font-semibold mb-3">Chemin du dossier</h3>
+      {/* Sélection des opérateurs (si jour sélectionné) */}
+      {selectedDay && availableOperators.length > 0 && (
+        <div className="bg-white/5 rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="font-semibold flex items-center gap-2">
+              <Users className="w-4 h-4" />
+              Opérateurs ({selectedOperators.length}/{availableOperators.length})
+            </h3>
+            <button
+              onClick={toggleAllOperators}
+              className="text-sm text-ogmit-accent hover:text-ogmit-accent/80"
+            >
+              {selectedOperators.length === availableOperators.length ? 'Tout désélectionner' : 'Tout sélectionner'}
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {availableOperators.map((operator) => (
+              <button
+                key={operator}
+                onClick={() => toggleOperator(operator)}
+                className={`px-4 py-2 rounded-lg font-medium transition-colors ${
+                  selectedOperators.includes(operator)
+                    ? 'bg-ogmit-accent text-white'
+                    : 'bg-white/10 text-gray-300 hover:bg-white/20'
+                }`}
+              >
+                {operator}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Options - Compact */}
+      <div className="bg-white/5 rounded-xl p-4 space-y-3">
+        {/* Préfixe + Durée notes sur la même ligne */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Préfixe projet */}
+          <div>
+            <label className="block text-sm text-gray-400 mb-1">Préfixe projet</label>
             <input
               type="text"
-              value={folderPath}
-              onChange={(e) => setFolderPath(e.target.value)}
-              placeholder="/chemin/vers/rushes"
-              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-ogmit-accent"
+              value={projectPrefix}
+              onChange={(e) => setProjectPrefix(e.target.value)}
+              placeholder="Ex: LRT"
+              className="w-full px-3 py-2 bg-white/5 border border-white/10 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-ogmit-accent text-sm"
             />
-            <p className="text-sm text-gray-400">
-              Scanne récursivement le dossier pour trouver les fichiers vidéo
-            </p>
-          </>
-        )}
-      </div>
+          </div>
 
-      {/* Options */}
-      <div className="bg-white/5 rounded-xl p-6 space-y-4">
-        <h3 className="font-semibold mb-3">Options</h3>
-
-        <div>
-          <label className="block text-sm text-gray-400 mb-1">Nom du projet</label>
-          <input
-            type="text"
-            value={projectName}
-            onChange={(e) => setProjectName(e.target.value)}
-            placeholder="LRT2026_J01 (optionnel)"
-            className="w-full px-4 py-2 bg-white/5 border border-white/10 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-ogmit-accent"
-          />
+          {/* Durée des notes */}
+          <div className={includeNotes ? '' : 'opacity-50'}>
+            <label className="block text-sm text-gray-400 mb-1">Durée notes (min)</label>
+            <input
+              type="number"
+              value={noteDuration}
+              onChange={(e) => setNoteDuration(e.target.value)}
+              placeholder="5"
+              min="1"
+              max="60"
+              step="1"
+              disabled={!includeNotes}
+              className="w-full px-3 py-2 bg-white/5 border border-white/10 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-ogmit-accent text-sm disabled:cursor-not-allowed"
+            />
+          </div>
         </div>
 
-        <div className="flex gap-6">
+        {/* Checkboxes en ligne */}
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={includeMarkers}
-              onChange={(e) => setIncludeMarkers(e.target.checked)}
+              checked={includeNotes}
+              onChange={(e) => setIncludeNotes(e.target.checked)}
               className="w-4 h-4 rounded border-white/20 bg-white/5 text-ogmit-accent focus:ring-ogmit-accent"
             />
-            <span className="text-sm">Inclure les marqueurs B3</span>
+            <span className="text-sm">Inclure les notes (B3)</span>
           </label>
 
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={includeProxies}
-              onChange={(e) => setIncludeProxies(e.target.checked)}
+              checked={colorClipsByTimecode}
+              onChange={(e) => setColorClipsByTimecode(e.target.checked)}
               className="w-4 h-4 rounded border-white/20 bg-white/5 text-ogmit-accent focus:ring-ogmit-accent"
             />
-            <span className="text-sm">Référencer les proxies B2</span>
+            <span className="text-sm">Colorer les clips (type de syncro)</span>
+          </label>
+
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={colorMarkersGradient}
+              onChange={(e) => setColorMarkersGradient(e.target.checked)}
+              className="w-4 h-4 rounded border-white/20 bg-white/5 text-ogmit-accent focus:ring-ogmit-accent"
+            />
+            <span className="text-sm">Colorer les notes (nb d'étoiles)</span>
           </label>
         </div>
       </div>
@@ -200,7 +342,7 @@ export default function XMLGenerator() {
       {/* Generate Button */}
       <button
         onClick={handleGenerate}
-        disabled={status === 'generating'}
+        disabled={status === 'generating' || !selectedDay}
         className="w-full flex items-center justify-center gap-2 px-6 py-4 bg-ogmit-accent hover:bg-ogmit-accent/80 disabled:bg-gray-600 disabled:cursor-not-allowed rounded-xl font-semibold text-lg transition-colors"
       >
         {status === 'generating' ? (
@@ -212,44 +354,22 @@ export default function XMLGenerator() {
           <>
             <Play className="w-5 h-5" />
             Générer le XML
+            {selectedDayInfo && ` (${filteredClipsCount} clips)`}
           </>
         )}
       </button>
 
-      {/* Result */}
+      {/* Error */}
       {error && (
         <div className="bg-red-500/20 border border-red-500/50 rounded-xl p-4 flex items-center gap-3">
-          <AlertCircle className="w-5 h-5 text-red-400" />
+          <AlertCircle className="w-5 h-5 text-red-400 flex-shrink-0" />
           <span className="text-red-200">{error}</span>
         </div>
       )}
 
+      {/* Success Result - Compact */}
       {result && result.success && (
-        <div className="bg-green-500/20 border border-green-500/50 rounded-xl p-6 space-y-4">
-          <div className="flex items-center gap-3">
-            <CheckCircle className="w-6 h-6 text-green-400" />
-            <span className="text-green-200 font-semibold text-lg">Génération réussie!</span>
-          </div>
-
-          <div className="grid grid-cols-4 gap-4 text-sm">
-            <div className="bg-white/5 rounded-lg p-3">
-              <div className="text-gray-400">Clips ajoutés</div>
-              <div className="text-2xl font-bold">{result.stats.clips_added}</div>
-            </div>
-            <div className="bg-white/5 rounded-lg p-3">
-              <div className="text-gray-400">Jours</div>
-              <div className="text-2xl font-bold">{result.stats.days_count}</div>
-            </div>
-            <div className="bg-white/5 rounded-lg p-3">
-              <div className="text-gray-400">Caméras</div>
-              <div className="text-2xl font-bold">{result.stats.cameras_count}</div>
-            </div>
-            <div className="bg-white/5 rounded-lg p-3">
-              <div className="text-gray-400">Temps</div>
-              <div className="text-2xl font-bold">{result.stats.generation_time_ms}ms</div>
-            </div>
-          </div>
-
+        <div className="bg-green-500/20 border border-green-500/50 rounded-xl p-4 space-y-3">
           <a
             href={getDownloadUrl(result.filename, 'xml')}
             download
@@ -258,6 +378,22 @@ export default function XMLGenerator() {
             <Download className="w-5 h-5" />
             Télécharger {result.filename}
           </a>
+
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm text-gray-400">
+            <span>Jours : <span className="text-white">{result.stats.days_count}</span></span>
+            <span>Clips : <span className="text-white">{result.stats.clips_added}</span></span>
+            <span>Caméras : <span className="text-white">{result.stats.cameras_count}</span></span>
+            {/* v3.2.0: Affichage détaillé des notes B3 */}
+            <span>Notes : <span className="text-white">
+              {result.stats.notes_total ?? 0}
+              {(result.stats.notes_total ?? 0) > 0 && (
+                <span className="text-gray-500 text-xs ml-1">
+                  ({result.stats.notes_matched ?? 0} liées, {(result.stats.notes_orphan_time ?? 0) + (result.stats.notes_orphan_camera ?? 0)} orphelines)
+                </span>
+              )}
+            </span></span>
+            <span>Temps : <span className="text-white">{result.stats.generation_time_ms}ms</span></span>
+          </div>
         </div>
       )}
     </div>

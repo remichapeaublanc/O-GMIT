@@ -25,7 +25,7 @@ from db import get_db
 from db.readers import ClipInfo, get_clips_for_task, get_project_info
 from note_matching import (
     match_notes_to_clips, NoteMatchResult, MatchingReport,
-    format_matching_report, MARKER_DURATION_SECONDS, MARKER_HALF_DURATION_SECONDS, seconds_to_frames
+    format_matching_report, load_marker_config, seconds_to_frames
 )
 
 logger = logging.getLogger(__name__)
@@ -188,6 +188,56 @@ def format_marker_description(
     return "\r\n".join(lines)
 
 
+def resolve_sequence_marker_overlaps(
+    markers: List[MarkerInfo],
+    marker_duration_minutes: float,
+    timebase: int
+) -> List[MarkerInfo]:
+    """
+    Résout les chevauchements de markers de séquence.
+
+    v3.0.19: Algorithme anti-chevauchement pour les markers de séquence.
+    Quand deux markers se chevauchent, on calcule le point milieu entre
+    leurs centres et on ajuste les bornes.
+
+    Args:
+        markers: Liste des MarkerInfo
+        marker_duration_minutes: Durée configurée des markers
+        timebase: Timebase de la séquence
+
+    Returns:
+        Liste de MarkerInfo avec les overlaps résolus
+    """
+    if len(markers) <= 1:
+        return markers
+
+    # Trier par position centrale (in + out) / 2
+    sorted_markers = sorted(markers, key=lambda m: (m.in_frame + m.out_frame) / 2)
+
+    overlaps_resolved = 0
+    for i in range(len(sorted_markers) - 1):
+        current = sorted_markers[i]
+        next_marker = sorted_markers[i + 1]
+
+        # Si chevauchement: current.out > next.in
+        if current.out_frame > next_marker.in_frame:
+            # Calculer le point milieu entre les centres
+            center_current = (current.in_frame + current.out_frame) / 2
+            center_next = (next_marker.in_frame + next_marker.out_frame) / 2
+            midpoint = int((center_current + center_next) / 2)
+
+            # Ajuster les bornes
+            current.out_frame = midpoint
+            next_marker.in_frame = midpoint
+
+            overlaps_resolved += 1
+
+    if overlaps_resolved > 0:
+        logger.info(f"Resolved {overlaps_resolved} sequence marker overlaps")
+
+    return sorted_markers
+
+
 def rating_to_marker_color(rating: int) -> int:
     """
     Convertit un rating (0-5 étoiles) en couleur pproColor pour Premiere Pro.
@@ -269,6 +319,19 @@ class ProjectGenerationOptions:
     # Dimensions de la séquence
     sequence_width: int = 1920
     sequence_height: int = 1080
+
+    # === v3.1.0: OPTIONS DASHBOARD ===
+    # Durée des notes/markers (minutes) - None = utilise config constants.yaml
+    marker_duration_minutes: Optional[float] = None
+
+    # Colorer les clips selon le type de timecode (purple/lavender/rose)
+    color_clips_by_timecode: bool = True
+
+    # Colorer les markers notes avec gradient (blanc→rouge selon rating)
+    color_markers_gradient: bool = True
+
+    # Filtrer par opérateurs (cadreurs) - None = tous les opérateurs
+    filter_operators: Optional[List[str]] = None
 
 
 @dataclass
@@ -404,6 +467,22 @@ def generate_project_from_days(
     all_clips = []
     for day_info in project_info.days:
         all_clips.extend(day_info.clips)
+
+    # === v3.1.0: FILTRAGE PAR OPÉRATEURS ===
+    # Si filter_operators est défini, ne garder que les clips de ces opérateurs
+    if options.filter_operators:
+        original_count = len(all_clips)
+        all_clips = [
+            clip for clip in all_clips
+            if getattr(clip, 'operator', None) in options.filter_operators
+        ]
+        # Aussi filtrer les clips dans chaque day_info pour la génération des bins
+        for day_info in project_info.days:
+            day_info.clips = [
+                clip for clip in day_info.clips
+                if getattr(clip, 'operator', None) in options.filter_operators
+            ]
+        logger.info(f"Filter operators {options.filter_operators}: {original_count} → {len(all_clips)} clips")
 
     report.clips_total = len(all_clips)
     report.days_count = len(project_info.days)
@@ -562,10 +641,18 @@ def generate_project_from_days(
             seq_width = first_clip.get("width", options.sequence_width) if first_clip else options.sequence_width
             seq_height = first_clip.get("height", options.sequence_height) if first_clip else options.sequence_height
 
-            # === v3.0.13: MARKERS DE SÉQUENCE (notes matchées + orphelines) ===
+            # === v3.0.19: MARKERS DE SÉQUENCE (notes matchées + orphelines) ===
             # Format enrichi: étoiles / cadreur / caméra / tags / heure
-            # Durée 5 min centrée autour de l'heure de la note (±2.5 min)
+            # Durée configurable depuis shared/config/constants.yaml
+            # v3.1.0: Peut être override par options.marker_duration_minutes depuis le dashboard
+            # Anti-chevauchement: si overlap, on calcule le point milieu
             sequence_markers = []
+
+            # v3.0.19: Charger la config markers (fallback)
+            marker_config = load_marker_config()
+            # v3.1.0: Options dashboard override la config
+            marker_duration_minutes = options.marker_duration_minutes or marker_config["marker_duration_minutes"]
+            marker_half_duration_seconds = (marker_duration_minutes * 60) / 2
 
             # Ajouter les notes MATCHÉES comme markers sur la séquence
             for note_result in note_results:
@@ -590,18 +677,24 @@ def generate_project_from_days(
                         is_orphan=False
                     )
 
-                    # v3.0.12: Position ABSOLUE sur la séquence
-                    half_duration_frames = seconds_to_frames(MARKER_HALF_DURATION_SECONDS, seq_timebase)
+                    # v3.0.19: Position ABSOLUE sur la séquence avec durée configurable
+                    half_duration_frames = seconds_to_frames(marker_half_duration_seconds, seq_timebase)
                     seq_pos = note_result.sequence_position_frames
                     marker_in_seq = max(0, seq_pos - half_duration_frames)
                     marker_out_seq = seq_pos + half_duration_frames
+
+                    # v3.1.0: Option pour désactiver le gradient de couleur
+                    if options.color_markers_gradient:
+                        seq_marker_color = rating_to_marker_color(note_result.rating)
+                    else:
+                        seq_marker_color = None
 
                     sequence_markers.append(MarkerInfo(
                         name=marker_name,
                         comment=marker_comment,
                         in_frame=marker_in_seq,
                         out_frame=marker_out_seq,
-                        color=rating_to_marker_color(note_result.rating)
+                        color=seq_marker_color
                     ))
 
             # Ajouter les notes ORPHELINES (camera ou timing) comme markers sur la séquence
@@ -632,8 +725,11 @@ def generate_project_from_days(
                     marker_in = note_result.marker_in_frame or 0
                     marker_out = note_result.marker_out_frame or note_result.sequence_position_frames
 
-                    # Couleur orange pour les orphelins (format ABGR pour Premiere)
-                    orphan_color = 4279274962  # Orange en ABGR
+                    # v3.1.0: Couleur orange pour les orphelins (seulement si gradient activé)
+                    if options.color_markers_gradient:
+                        orphan_color = 4279274962  # Orange en ABGR
+                    else:
+                        orphan_color = None
 
                     sequence_markers.append(MarkerInfo(
                         name=marker_name,
@@ -642,6 +738,11 @@ def generate_project_from_days(
                         out_frame=marker_out,
                         color=orphan_color
                     ))
+
+            # v3.0.19: Appliquer l'anti-chevauchement aux markers de séquence
+            sequence_markers = resolve_sequence_marker_overlaps(
+                sequence_markers, marker_duration_minutes, seq_timebase
+            )
 
             logger.info(f"Sequence {day}: {len(sequence_markers)} markers (matched + orphan)")
 
@@ -827,23 +928,24 @@ def _add_clip_to_xml(
 
         # === LABELS (couleurs de clips) ===
         # v3.0.8: Couleur selon le statut du timecode (qualité de sync)
+        # v3.1.0: Option pour désactiver la coloration
         # Hiérarchie: LTC > Metadata valide > Date création > Aucun (défaut Premiere)
-        timecode_ltc = getattr(clip, 'timecode_ltc', None) or ""
-        timecode_metadata = getattr(clip, 'timecode_metadata', None) or ""
-        creation_date = getattr(clip, 'creation_date', None) or ""
+        label_color = None  # Par défaut: couleur par défaut Premiere
 
-        if timecode_ltc.strip():
-            # LTC audio = meilleure qualité de sync
-            label_color = "purple"
-        elif timecode_metadata.strip() and not timecode_metadata.startswith("00:00"):
-            # Metadata valide (pas freerun qui commence par 00:00:)
-            label_color = "lavender"
-        elif creation_date.strip():
-            # Fallback date de création
-            label_color = "rose"
-        else:
-            # Pas d'info → laisser couleur par défaut Premiere (pas de label)
-            label_color = None
+        if options.color_clips_by_timecode:
+            timecode_ltc = getattr(clip, 'timecode_ltc', None) or ""
+            timecode_metadata = getattr(clip, 'timecode_metadata', None) or ""
+            creation_date = getattr(clip, 'creation_date', None) or ""
+
+            if timecode_ltc.strip():
+                # LTC audio = meilleure qualité de sync
+                label_color = "purple"
+            elif timecode_metadata.strip() and not timecode_metadata.startswith("00:00"):
+                # Metadata valide (pas freerun qui commence par 00:00:)
+                label_color = "lavender"
+            elif creation_date.strip():
+                # Fallback date de création
+                label_color = "rose"
 
         # Déterminer le chemin à utiliser (proxy si disponible et demandé)
         file_path = clip.master_path
@@ -911,14 +1013,18 @@ def _add_clip_to_xml(
                 )
 
                 # Couleur selon le rating (dégradé blanc→rouge)
-                marker_pprocolor = rating_to_marker_color(rating)
+                # v3.1.0: Option pour désactiver le gradient
+                if options.color_markers_gradient:
+                    marker_pprocolor = rating_to_marker_color(rating)
+                else:
+                    marker_pprocolor = None  # Couleur par défaut Premiere
 
                 note_marker = MarkerInfo(
                     name=note_marker_name,
                     comment=note_marker_comment,
                     in_frame=marker_in,
                     out_frame=marker_out,
-                    color=marker_pprocolor  # Valeur ABGR
+                    color=marker_pprocolor  # Valeur ABGR ou None
                 )
                 markers.append(note_marker)
 
@@ -993,12 +1099,25 @@ def get_available_days() -> List[Dict[str, Any]]:
     Source prioritaire: B2 prep_tasks (classification FFprobe = plus fiable)
     Fallback: B1 cards avec filtre d'extension (si B2 n'a pas scanné le jour)
 
+    v3.1.0: Ajout des operators (cadreurs) depuis B1 pour chaque jour.
+
     Returns:
-        Liste de dictionnaires: [{"day": "2025-12-13", "clips_count": 42, "cameras": ["FX3"], "source": "B2"}]
+        Liste de dictionnaires: [{"day": "2025-12-13", "clips_count": 42, "cameras": ["FX3"], "operators": ["REMI"], "source": "B2"}]
     """
     db = get_db()
     result = []
     b2_days_set = set()
+
+    # v3.1.2: Récupérer les operators depuis tasks.json (source de vérité)
+    # files_index.db peut être désynchronisé si l'opérateur est modifié après le transfert
+    b1_operators_by_day = db.get_b1_operators_from_tasks()
+    logger.debug(f"Operators from tasks.json: {b1_operators_by_day}")
+
+    # v3.1.0: Récupérer les données B1 (pour fallback uniquement)
+    b1_days = db.get_b1_available_days()
+
+    # v3.1.1: Récupérer les clips par opérateur par jour (pour affichage dynamique)
+    b1_clips_by_operator = db.get_b1_clips_by_operator_day()
 
     # 1. Lire depuis B2 tasks (source prioritaire - classification FFprobe)
     b2_days = db.get_b2_available_days()
@@ -1017,18 +1136,25 @@ def get_available_days() -> List[Dict[str, Any]]:
             cameras_str = day_data.get("cameras", "")
             cameras = [c.strip() for c in cameras_str.split(",") if c.strip()] if cameras_str else []
 
+            # v3.1.0: Operators depuis B1 (cross-référence par jour)
+            operators = b1_operators_by_day.get(day, [])
+
+            # v3.1.1: Clips par opérateur pour ce jour
+            clips_by_operator = b1_clips_by_operator.get(day, {})
+
             result.append({
                 "day": day,
                 "clips_count": clips_count,
                 "video_count": video_count,
                 "audio_count": audio_count,
                 "cameras": cameras,
+                "operators": operators,
+                "clips_by_operator": clips_by_operator,  # v3.1.1: {operator: count}
                 "source": "B2"  # Données classifiées par FFprobe
             })
             b2_days_set.add(day)
 
     # 2. Compléter avec B1 (fallback pour jours non scannés par B2)
-    b1_days = db.get_b1_available_days()
     for day_data in b1_days:
         day = day_data.get("day")
         if day and day not in b2_days_set:
@@ -1036,10 +1162,18 @@ def get_available_days() -> List[Dict[str, Any]]:
             cameras_str = day_data.get("cameras", "")
             cameras = [c.strip() for c in cameras_str.split(",") if c.strip()] if cameras_str else []
 
+            # v3.1.2: Operators depuis tasks.json (source de vérité)
+            operators = b1_operators_by_day.get(day, [])
+
+            # v3.1.1: Clips par opérateur pour ce jour
+            clips_by_operator = b1_clips_by_operator.get(day, {})
+
             result.append({
                 "day": day,
                 "clips_count": day_data.get("clips_count", 0),
                 "cameras": cameras,
+                "operators": operators,
+                "clips_by_operator": clips_by_operator,  # v3.1.1: {operator: count}
                 "source": "B1"  # Filtre d'extension (fallback)
             })
 

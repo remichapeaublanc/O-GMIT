@@ -16,10 +16,15 @@ export interface HealthResponse {
 }
 
 // Jour disponible pour export
+// v3.1.0: Ajout operators (cadreurs)
+// v3.1.1: Ajout clips_by_operator pour affichage dynamique
 export interface AvailableDay {
   day: string;
   clips_count: number;
   cameras: string[];
+  operators: string[];  // v3.1.0: Liste des cadreurs pour ce jour
+  clips_by_operator?: Record<string, number>;  // v3.1.1: {operator: clips_count}
+  source?: 'B1' | 'B2';
 }
 
 // Caméra disponible
@@ -30,14 +35,21 @@ export interface AvailableCamera {
 }
 
 // Options de génération XML
+// v3.1.0: Nouvelles options dashboard
 export interface XMLGenerationOptions {
   include_proxies: boolean;
-  include_markers: boolean;
+  include_markers: boolean;  // = include_notes côté API
   group_by: 'day' | 'camera' | 'none';
   filter_rating_min?: number;
+  // v3.1.0: Options avancées
+  marker_duration_minutes?: number;  // Override config si renseigné
+  color_clips_by_timecode?: boolean;  // Défaut: true
+  color_markers_gradient?: boolean;   // Défaut: true
+  filter_operators?: string[];        // Filtrer par cadreurs
 }
 
 // Résultat de génération XML
+// v3.2.0: Ajout métriques notes B3
 export interface XMLGenerationResult {
   success: boolean;
   filename: string;
@@ -50,6 +62,12 @@ export interface XMLGenerationResult {
     cameras_count: number;
     notes_attached: number;
     generation_time_ms: number;
+    // v3.2.0: Métriques notes B3
+    notes_total?: number;
+    notes_matched?: number;
+    notes_orphan_time?: number;
+    notes_orphan_camera?: number;
+    notes_ignored?: number;
   };
   errors?: string[];
 }

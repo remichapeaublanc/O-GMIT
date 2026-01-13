@@ -15,6 +15,7 @@ Version: 1.0.0
 Date: 2025-12-29
 """
 
+import json
 import logging
 import sqlite3
 from pathlib import Path
@@ -48,6 +49,7 @@ class DatabaseManager:
     def __init__(
         self,
         b1_path: Optional[str] = None,
+        b1_tasks_path: Optional[str] = None,
         b2_path: Optional[str] = None,
         b2_tasks_path: Optional[str] = None,
         b3_path: Optional[str] = None
@@ -57,6 +59,7 @@ class DatabaseManager:
 
         Args:
             b1_path: Chemin vers files_index.db (B1)
+            b1_tasks_path: Chemin vers tasks.json (B1) - v3.1.2
             b2_path: Chemin vers prep_files.db (B2 fichiers)
             b2_tasks_path: Chemin vers prep_tasks.db (B2 tâches)
             b3_path: Chemin vers notes_b3.db (B3)
@@ -66,17 +69,20 @@ class DatabaseManager:
         config = get_edit_config()
 
         b1_path = b1_path or config.b1_files_db
+        b1_tasks_path = b1_tasks_path or config.b1_tasks_json
         b2_path = b2_path or config.b2_prep_db
         b2_tasks_path = b2_tasks_path or config.b2_tasks_db
         b3_path = b3_path or config.b3_notes_db
 
         self.b1_path = Path(b1_path)
+        self.b1_tasks_path = Path(b1_tasks_path)  # v3.1.2: tasks.json
         self.b2_path = Path(b2_path)
         self.b2_tasks_path = Path(b2_tasks_path)
         self.b3_path = Path(b3_path)
 
         logger.info(f"DatabaseManager initialized:")
         logger.info(f"  - B1 files_index: {self.b1_path}")
+        logger.info(f"  - B1 tasks.json: {self.b1_tasks_path}")
         logger.info(f"  - B2 prep_files: {self.b2_path}")
         logger.info(f"  - B2 prep_tasks: {self.b2_tasks_path}")
         logger.info(f"  - B3 notes: {self.b3_path}")
@@ -369,6 +375,136 @@ class DatabaseManager:
             ORDER BY c.camera
         """
         return self._execute_query(self.b1_path, query)
+
+    def get_b1_operators_from_tasks(self) -> Dict[str, List[str]]:
+        """
+        v3.1.2: Récupère les opérateurs depuis tasks.json (source de vérité).
+
+        tasks.json contient les jobs B1 avec le cadreur correct, même après
+        modification manuelle. files_index.db peut être désynchronisé.
+
+        Returns:
+            Dict {day: [operators]} - Ex: {"2026-01-08": ["REMI", "JULES", "JULES-70"]}
+        """
+        if not self.b1_tasks_path.exists():
+            logger.warning(f"tasks.json not found: {self.b1_tasks_path}")
+            return {}
+
+        try:
+            with open(self.b1_tasks_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+
+            operators_by_day: Dict[str, set] = {}
+
+            for job in data.get("jobs", []):
+                shoot_date = job.get("shoot_date")
+                cadreur = job.get("cadreur")
+
+                if not shoot_date or not cadreur:
+                    continue
+
+                # Ignorer les jobs archivés sans fichiers ou en erreur
+                status = job.get("status", "")
+                if status in ("FAILED", "CANCELLED"):
+                    continue
+
+                if shoot_date not in operators_by_day:
+                    operators_by_day[shoot_date] = set()
+                operators_by_day[shoot_date].add(cadreur)
+
+            # Convertir sets en listes triées
+            return {day: sorted(list(ops)) for day, ops in operators_by_day.items()}
+
+        except Exception as e:
+            logger.error(f"Error reading tasks.json: {e}")
+            return {}
+
+    def get_b1_clips_by_operator_day(self) -> Dict[str, Dict[str, int]]:
+        """
+        Récupère le nombre de clips par opérateur pour chaque jour.
+
+        v3.1.0: Pour affichage dynamique du nombre de clips selon opérateurs sélectionnés.
+        v3.1.2: Utilise tasks.json pour les noms d'opérateurs (source de vérité).
+                files_index.db peut avoir des opérateurs obsolètes après modification.
+
+        Returns:
+            Dict {day: {operator: clips_count}}
+            Ex: {"2026-01-08": {"REMI": 45, "JULES": 23, "JULES-70": 10}}
+        """
+        # v3.1.2: Charger le mapping job_id → cadreur depuis tasks.json
+        job_to_operator: Dict[str, str] = {}
+        if self.b1_tasks_path.exists():
+            try:
+                with open(self.b1_tasks_path, 'r', encoding='utf-8') as f:
+                    tasks_data = json.load(f)
+                for job in tasks_data.get("jobs", []):
+                    job_id = job.get("id", "")
+                    cadreur = job.get("cadreur", "")
+                    if job_id and cadreur:
+                        job_to_operator[job_id] = cadreur
+            except Exception as e:
+                logger.warning(f"Could not load tasks.json for operator mapping: {e}")
+
+        # Requête SQL pour obtenir les clips par card_id et jour
+        query = """
+            SELECT
+                c.card_id,
+                c.shoot_date as day,
+                c.cadreur as db_operator,
+                COUNT(DISTINCT f.id) as clips_count
+            FROM cards c
+            JOIN files f ON f.card_id = c.card_id
+            WHERE c.shoot_date IS NOT NULL AND c.shoot_date != ''
+              AND (
+                LOWER(f.file_path) LIKE '%.mp4'
+                OR LOWER(f.file_path) LIKE '%.mov'
+                OR LOWER(f.file_path) LIKE '%.mxf'
+                OR LOWER(f.file_path) LIKE '%.avi'
+                OR LOWER(f.file_path) LIKE '%.r3d'
+                OR LOWER(f.file_path) LIKE '%.braw'
+                OR LOWER(f.file_path) LIKE '%.mkv'
+                OR LOWER(f.file_path) LIKE '%.m4v'
+                OR LOWER(f.file_path) LIKE '%.wav'
+                OR LOWER(f.file_path) LIKE '%.mp3'
+                OR LOWER(f.file_path) LIKE '%.aac'
+                OR LOWER(f.file_path) LIKE '%.aiff'
+                OR LOWER(f.file_path) LIKE '%.flac'
+              )
+            GROUP BY c.card_id, c.shoot_date
+            HAVING clips_count > 0
+            ORDER BY c.shoot_date DESC
+        """
+        rows = self._execute_query(self.b1_path, query)
+
+        result: Dict[str, Dict[str, int]] = {}
+        for row in rows:
+            card_id = row.get("card_id", "")
+            day = row.get("day", "")
+            db_operator = row.get("db_operator", "")
+            count = row.get("clips_count", 0)
+
+            if not day:
+                continue
+
+            # v3.1.2: Extraire le job_id du card_id (format: job_xxx_hash_signature)
+            # Le card_id commence par job_id (ex: job_1767841253_31d1bf53_58265fa0d65916fc)
+            # Le job_id est job_1767841253_31d1bf53
+            operator = db_operator  # fallback
+            if card_id and job_to_operator:
+                # Chercher le job_id correspondant dans le mapping
+                for job_id, op in job_to_operator.items():
+                    if card_id.startswith(job_id):
+                        operator = op
+                        break
+
+            if operator:
+                if day not in result:
+                    result[day] = {}
+                if operator not in result[day]:
+                    result[day][operator] = 0
+                result[day][operator] += count
+
+        return result
 
     # =========================================================================
     # B2 PREP - prep_files.db

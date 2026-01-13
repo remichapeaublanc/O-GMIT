@@ -244,19 +244,15 @@ class FCP7XMLGenerator:
         Initialise le générateur.
 
         Args:
-            project_name: Nom du projet (utilisé pour le bin racine)
+            project_name: Nom du projet (pour référence interne)
         """
         # Racine xmeml version 5 (fonctionnalités modernes Premiere Pro)
         self.root = etree.Element("xmeml", version="5")
 
-        # Bin racine (structure Tentacle)
-        self.root_bin = etree.SubElement(self.root, "bin")
-        etree.SubElement(self.root_bin, "name").text = f"{project_name}.fcpxml"
-        etree.SubElement(self.root_bin, "updatebehavior").text = "add"
-        etree.SubElement(self.root_bin, "uuid").text = str(uuid.uuid4()).upper()
-
-        # Children du bin racine
-        self.root_children = etree.SubElement(self.root_bin, "children")
+        # v3.0.20: Plus de bin racine - éléments directement sous <xmeml>
+        # Permet d'avoir RUSHES_date directement à la racine du projet Premiere
+        # au lieu de Export_xxx.fcpxml > RUSHES_date
+        self.root_children = self.root  # Les enfants sont ajoutés directement à <xmeml>
 
         # Registres internes
         self._files: Dict[str, str] = {}  # path -> file_id

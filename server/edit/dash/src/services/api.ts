@@ -152,6 +152,19 @@ export async function generateXMLFromDays(
   if (options?.group_by) {
     apiOptions.bin_structure = options.group_by === 'day' ? 'by_day' : options.group_by === 'camera' ? 'by_camera' : 'flat';
   }
+  // v3.1.0: Nouvelles options dashboard
+  if (options?.marker_duration_minutes !== undefined) {
+    apiOptions.marker_duration_minutes = options.marker_duration_minutes;
+  }
+  if (options?.color_clips_by_timecode !== undefined) {
+    apiOptions.color_clips_by_timecode = options.color_clips_by_timecode;
+  }
+  if (options?.color_markers_gradient !== undefined) {
+    apiOptions.color_markers_gradient = options.color_markers_gradient;
+  }
+  if (options?.filter_operators !== undefined && options.filter_operators.length > 0) {
+    apiOptions.filter_operators = options.filter_operators;
+  }
 
   return fetchApi<XMLGenerationResult>('/xml/generate-from-days', {
     method: 'POST',

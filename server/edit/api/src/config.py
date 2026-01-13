@@ -98,6 +98,7 @@ class EditConfig:
     # Note: ./shared/data est monté sur /app/data dans docker-compose
     shared_data_dir: str = "/app/data"
     b1_files_db: str = "/app/data/files_index.db"
+    b1_tasks_json: str = "/app/data/tasks.json"  # v3.1.2: Source de vérité pour les jobs B1
     b2_prep_db: str = "/app/data/prep_files.db"
     b2_tasks_db: str = "/app/data/prep_tasks.db"
     b3_notes_db: str = "/app/data/notes_b3.db"
@@ -166,6 +167,11 @@ def load_edit_config() -> EditConfig:
     config.b1_files_db = os.environ.get(
         "B1_FILES_DB",
         os.path.join(shared_dir, "files_index.db")
+    )
+    # v3.1.2: tasks.json = source de vérité pour les jobs B1 (opérateurs)
+    config.b1_tasks_json = os.environ.get(
+        "B1_TASKS_JSON",
+        os.path.join(shared_dir, "tasks.json")
     )
     config.b2_prep_db = os.environ.get(
         "B2_PREP_DB",
@@ -319,6 +325,7 @@ def get_edit_config() -> EditConfig:
         logger.info(f"  - macos_smb_mount: {EDIT_CONFIG.macos_smb_mount}")
         logger.info(f"  - xml_output_dir: {EDIT_CONFIG.xml_output_dir}")
         logger.info(f"  - b1_files_db: {EDIT_CONFIG.b1_files_db}")
+        logger.info(f"  - b1_tasks_json: {EDIT_CONFIG.b1_tasks_json}")
         logger.info(f"  - b2_prep_db: {EDIT_CONFIG.b2_prep_db}")
         logger.info(f"  - b3_notes_db: {EDIT_CONFIG.b3_notes_db}")
     return EDIT_CONFIG

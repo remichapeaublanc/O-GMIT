@@ -1,6 +1,6 @@
 # B4 EDIT - Contexte Claude Code
 
-**Version brique:** v3.0.18
+**Version brique:** v3.1.0
 **Version globale:** v13.1.0
 **Statut:** DÉVELOPPEMENT
 **Date:** 2026-01-13
@@ -325,10 +325,59 @@ Pour les `<clipitem>` dans une séquence XMEML, **toutes les valeurs temporelles
 
 ---
 
+## v3.0.19 : MARKERS ANTI-CHEVAUCHEMENT
+
+### Problème résolu
+
+Les markers de 5 minutes se chevauchent visuellement dans Premiere quand plusieurs notes sont prises à des heures proches. Cela rend les markers illisibles.
+
+### Solution implémentée
+
+1. **Durée configurable** : La durée des markers est maintenant dans `shared/config/constants.yaml` :
+   ```yaml
+   b4_edit:
+     marker_duration_minutes: 5
+   ```
+
+2. **Anti-chevauchement intelligent** : Quand deux markers se chevauchent, on calcule le point milieu entre leurs centres et on ajuste les bornes :
+   - Le marker de gauche finit au milieu
+   - Le marker de droite commence au milieu
+   - Pas de durée minimum : mieux vaut des markers minuscules que des markers cachés
+
+3. **Cascade** : Les markers sont traités dans l'ordre chronologique, chaque chevauchement est résolu séquentiellement.
+
+### Fichiers modifiés
+
+- `shared/config/constants.yaml` : Ajout section `b4_edit.marker_duration_minutes`
+- `edit/api/src/note_matching.py` :
+  - `load_marker_config()` : Charge la config depuis YAML
+  - `resolve_marker_overlaps()` : Algorithme anti-chevauchement
+  - Appliqué séparément aux markers sequence et aux markers clip (groupés par clip)
+
+### Exemple
+
+```
+Notes à 10:00, 10:02, 10:08
+
+Sans anti-chevauchement (durée 5min) :
+[==========] 9:57:30 - 10:02:30  (note 10:00)
+    [==========] 9:59:30 - 10:04:30  (note 10:02)  ← CHEVAUCHE
+        [==========] 10:05:30 - 10:10:30  (note 10:08)
+
+Avec anti-chevauchement :
+[====] 9:57:30 - 10:01:00  (marker 1 finit au milieu)
+     [===] 10:01:00 - 10:05:00  (marker 2 ajusté des deux côtés)
+         [==========] 10:05:00 - 10:10:30  (marker 3 début ajusté)
+```
+
+---
+
 ## HISTORIQUE BRIQUE
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-01-13 | **v3.1.0** | **DASHBOARD AMÉLIORÉ** - Single day selection, sélecteur opérateurs multi-select, préfixe projet persistant, options coloration (clips/markers) désactivables, durée notes configurable depuis le dashboard. Suppression option proxies, mode dossier désactivé. |
+| 2026-01-13 | **v3.0.19** | **MARKERS ANTI-CHEVAUCHEMENT** - Durée configurable via `shared/config/constants.yaml`. Algorithme anti-chevauchement : calcul du point milieu entre centres pour éviter les recouvrements. Appliqué aux markers sequence et clip. |
 | 2026-01-13 | **v3.0.18** | **FIX BUG EXTENSION CLIPS** - Les clipitems de séquence utilisent maintenant le timebase SÉQUENCE (25fps) au lieu du timebase SOURCE (50fps). Ajout `<enabled>TRUE</enabled>`. Corrige le bug où les clips pouvaient être étendus au-delà de leur durée réelle. |
 | 2026-01-13 | v3.0.17 | Structure bins par carte - Bins organisés `RUSHES_{date} > {card_name} > clips`. Ajout rate et attributs dans samplecharacteristics. |
 | 2026-01-12 | **v3.0.1** | **Audio stéréo lié** - Ajout `<link>` entre clipitems audio pour stéréo (fichiers sans LTC) = 1 piste stéréo. Fichiers LTC restent dual mono (pas de link). Ref: Guide XMEML section 3.2 |

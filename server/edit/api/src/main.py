@@ -151,11 +151,16 @@ class GenerateFromTaskRequest(BaseModel):
 
 class GenerateFromDaysRequest(BaseModel):
     """Génération XML pour plusieurs jours de tournage."""
-    days: List[str]  # ex: ["J01", "J02"]
+    days: List[str]  # ex: ["2026-01-12"]
     project_name: str
     bin_structure: str = "by_day"
     include_notes: bool = True
     mark_good_clips: bool = True
+    # v3.1.0: Options dashboard avancées
+    marker_duration_minutes: Optional[float] = None  # Override config si renseigné
+    color_clips_by_timecode: bool = True  # Colorer clips selon type timecode
+    color_markers_gradient: bool = True  # Gradient blanc→rouge selon rating
+    filter_operators: Optional[List[str]] = None  # Filtrer par opérateurs (None = tous)
 
 
 # ============================================================
@@ -764,6 +769,12 @@ async def generate_xml_from_task(
             "proxies_found": report.proxies_found,
             "notes_attached": report.notes_attached,
             "generation_time_ms": report.generation_time_ms,
+            # v3.2.0: Métriques notes B3
+            "notes_total": report.notes_total,
+            "notes_matched": report.notes_matched,
+            "notes_orphan_time": report.notes_orphan_time,
+            "notes_orphan_camera": report.notes_orphan_camera,
+            "notes_ignored": report.notes_ignored,
         },
         "errors": report.errors,
         "warnings": report.warnings,
@@ -786,13 +797,18 @@ async def generate_xml_from_days(
     filename = f"{request.project_name}_{timestamp}.xml"
     output_path = os.path.join(XML_OUTPUT_DIR, filename)
 
+    # v3.1.0: Options étendues avec paramètres dashboard
     options = ProjectGenerationOptions(
         bin_structure=request.bin_structure,
         include_notes=request.include_notes,
         mark_good_clips=request.mark_good_clips,
+        marker_duration_minutes=request.marker_duration_minutes,
+        color_clips_by_timecode=request.color_clips_by_timecode,
+        color_markers_gradient=request.color_markers_gradient,
+        filter_operators=request.filter_operators,
     )
 
-    logger.info(f"[XML] Generating project for days={request.days}, project={request.project_name}")
+    logger.info(f"[XML] Generating project for days={request.days}, project={request.project_name}, options={options}")
 
     report = generate_project_from_days(
         days=request.days,
@@ -823,6 +839,12 @@ async def generate_xml_from_days(
             "cameras_count": report.cameras_count,
             "notes_attached": report.notes_attached,
             "generation_time_ms": report.generation_time_ms,
+            # v3.2.0: Métriques notes B3
+            "notes_total": report.notes_total,
+            "notes_matched": report.notes_matched,
+            "notes_orphan_time": report.notes_orphan_time,
+            "notes_orphan_camera": report.notes_orphan_camera,
+            "notes_ignored": report.notes_ignored,
         },
         "errors": report.errors,
     }
