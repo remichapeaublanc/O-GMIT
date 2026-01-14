@@ -1,9 +1,9 @@
 # B0 HUB - Contexte Claude Code
 
-**Version brique:** v0.5.0
-**Version globale:** v13.1.0
-**Statut:** PROTOTYPE
-**Date:** 2026-01-11
+**Version brique:** v1.0.0
+**Version globale:** v14.0.0
+**Statut:** PRODUCTION
+**Date:** 2026-01-14
 
 ---
 
@@ -232,10 +232,10 @@ ssh unraid "docker logs ogmit-hub --tail 100"
 ssh unraid "docker restart ogmit-hub"
 
 # Test
-curl -s http://192.168.0.1:8000/api/health | python3 -m json.tool
+curl -s http://192.168.0.1:8090/health | python3 -m json.tool
 
 # Accès interface
-open http://192.168.0.1:8000
+open http://192.168.0.1:8090
 ```
 
 ---

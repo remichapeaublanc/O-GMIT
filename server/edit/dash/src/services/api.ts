@@ -175,6 +175,10 @@ export async function generateXMLFromDays(
   if (options?.sequence_timebase !== undefined) {
     apiOptions.sequence_timebase = options.sequence_timebase;
   }
+  // v3.2.2: Timeline compacte
+  if (options?.compact_timeline !== undefined) {
+    apiOptions.compact_timeline = options.compact_timeline;
+  }
 
   return fetchApi<XMLGenerationResult>('/xml/generate-from-days', {
     method: 'POST',

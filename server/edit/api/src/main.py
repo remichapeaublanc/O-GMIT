@@ -175,6 +175,8 @@ class GenerateFromDaysRequest(BaseModel):
     sequence_width: Optional[int] = None
     sequence_height: Optional[int] = None
     sequence_timebase: Optional[int] = None
+    # v3.2.2: Timeline compacte - séquence commence au premier élément
+    compact_timeline: bool = True
 
 
 # ============================================================
@@ -813,6 +815,7 @@ async def generate_xml_from_days(
 
     # v3.1.0: Options étendues avec paramètres dashboard
     # v3.2.0: Ajout résolution et FPS séquence
+    # v3.2.2: Ajout compact_timeline
     options_kwargs = {
         "bin_structure": request.bin_structure,
         "include_notes": request.include_notes,
@@ -821,6 +824,7 @@ async def generate_xml_from_days(
         "color_clips_by_timecode": request.color_clips_by_timecode,
         "color_markers_gradient": request.color_markers_gradient,
         "filter_operators": request.filter_operators,
+        "compact_timeline": request.compact_timeline,
     }
     # v3.2.0: Ajouter résolution/fps seulement si spécifiés (sinon utiliser config)
     if request.sequence_width is not None:

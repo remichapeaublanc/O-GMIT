@@ -258,9 +258,6 @@ async function startUpload() {
                 uploadState.jobId = initData.job_id;
                 uploadState.currentFileIndex = initData.current_file_index || 0;
                 uploadState.completedFiles = initData.completed_files || [];
-                console.log(`=== REPRISE UPLOAD ===`);
-                console.log(`Upload ID: ${initData.upload_id}, Job ID: ${initData.job_id}`);
-                console.log(`Fichiers complétés: ${initData.completed_files?.length || 0}/${initData.total_files}`);
             } else {
                 // v11.5.2: Erreur claire si le serveur refuse la reprise
                 console.error(`❌ Upload non resumable: ${initData.status}`);
@@ -337,8 +334,6 @@ async function startUpload() {
 
         if (uploadState.isResuming) {
             uploadState.resumeStartTime = Date.now();
-            console.log(`=== BOUCLE UPLOAD (MODE REPRISE) ===`);
-            console.log(`Fichiers dans completedFilesSet: ${completedFilesSet.size}`);
         }
 
         for (let i = 0; i < uploadState.files.length; i++) {
@@ -371,10 +366,7 @@ async function startUpload() {
             saveUploadState();
         }
 
-        if (skippedCount > 0) {
-            console.log(`=== RÉSUMÉ REPRISE ===`);
-            console.log(`Fichiers sautés: ${skippedCount}, Données économisées: ${formatBytes(skippedBytes)}`);
-        }
+        // Reprise terminée (skippedCount fichiers économisés si > 0)
 
         // ============================================================
         // ÉTAPE 5: Finalisation

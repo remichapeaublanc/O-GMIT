@@ -40,6 +40,7 @@ export interface AvailableCamera {
 // Options de génération XML
 // v3.1.0: Nouvelles options dashboard
 // v3.2.0: Ajout résolution et FPS séquence
+// v3.2.2: Ajout compact_timeline
 export interface XMLGenerationOptions {
   include_proxies: boolean;
   include_markers: boolean;  // = include_notes côté API
@@ -54,6 +55,8 @@ export interface XMLGenerationOptions {
   sequence_width?: number;            // Largeur (défaut: 3840 = 4K UHD)
   sequence_height?: number;           // Hauteur (défaut: 2160 = 4K UHD)
   sequence_timebase?: number;         // FPS (défaut: 25)
+  // v3.2.2: Timeline compacte - séquence commence au premier élément
+  compact_timeline?: boolean;         // Défaut: true
 }
 
 // v3.2.0: Options de résolution disponibles

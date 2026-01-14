@@ -1,6 +1,6 @@
 # O-GMIT - Guide Claude Code (Global)
 
-**Version globale:** v13.1.0
+**Version globale:** v14.0.0
 **Date de mise à jour:** 2026-01-14
 **Serveur:** Unraid Orico CF56 Pro (migration depuis Synology DS920+)
 
@@ -16,11 +16,11 @@ O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les profess
 
 | Brique | Nom | Statut | Port API | Fonction |
 |--------|-----|--------|----------|----------|
-| **B0** | Hub | Prototype | 8090 | Control Center - Vue unifiée |
+| **B0** | Hub | **Production** | 8090 | Control Center - Vue unifiée |
 | **B1** | Backup | **Production** | 9001 | Ingest sécurisé des cartes mémoire |
 | **B2** | Prep | **Production** | 9002 | Génération de proxies et organisation |
 | **B3** | Notes | **Production** | 9003 | PWA de prise de notes terrain |
-| **B4** | Edit | Prototype | 9004 | Assistant monteur (XML FCP7/Premiere) |
+| **B4** | Edit | **Production** | 9004 | Assistant monteur (XML FCP7/Premiere) |
 
 ### Public cible
 
@@ -325,7 +325,7 @@ ssh unraid "docker stop ogmit-<brique>-dash && docker rm ogmit-<brique>-dash"
 
 | Stack | Container | Ports | Statut |
 |-------|-----------|-------|--------|
-| hub | `ogmit-hub` | 8090 | Prototype |
+| hub | `ogmit-hub` | 8090 | Production |
 | backup | `ogmit-backup-api` | 9001 | Production |
 | backup | `ogmit-backup-dash` | 8501 | Production |
 | backup | `ogmit-backup-pwa` | 8010 | Production |
@@ -336,8 +336,8 @@ ssh unraid "docker stop ogmit-<brique>-dash && docker rm ogmit-<brique>-dash"
 | notes | `ogmit-notes-api` | 9003 | Production |
 | notes | `ogmit-notes-pwa` | 8030 | Production |
 | notes | `ogmit-notes-dash` | 8503 | Production |
-| edit | `ogmit-edit-api` | 9004 | Prototype |
-| edit | `ogmit-edit-dash` | 8504 | Prototype |
+| edit | `ogmit-edit-api` | 9004 | Production |
+| edit | `ogmit-edit-dash` | 8504 | Production |
 
 ---
 
@@ -392,13 +392,13 @@ B4 Edit
 ### Version globale vs versions briques
 
 ```
-VERSION GLOBALE : v13.1.0 (tag release GitHub)
+VERSION GLOBALE : v14.0.0 (tag release GitHub)
   │
-  ├── B0 Hub    : v0.5.0 (prototype) ← URLs dynamiques, stats système
-  ├── B1 Backup : v1.9.3 (production) ← SEC D-01 tokens SSE éphémères
-  ├── B2 Prep   : v4.2.3 (production) ← VFR framerate fix, dual timecode
-  ├── B3 Notes  : v0.4.1 (production) ← PWA offline-first + app Capacitor
-  ├── B4 Edit   : v3.2.1 (prototype) ← Dashboard amélioré, notes count, config séquence
+  ├── B0 Hub    : v1.0.0 (production) ← Control Center stabilisé
+  ├── B1 Backup : v2.0.0 (production) ← Ingest sécurisé, SSE tokens éphémères
+  ├── B2 Prep   : v5.0.0 (production) ← GPU VAAPI, multi-workers, dual timecode
+  ├── B3 Notes  : v1.0.0 (production) ← PWA offline-first + app Capacitor
+  ├── B4 Edit   : v4.0.0 (production) ← XML FCP7, dashboard, sélection jours/opérateurs
   └── Agent     : v1.3.0 (production)
 ```
 
@@ -586,11 +586,11 @@ rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
 │   ├── pwa/                    # PWA offline-first
 │   ├── dash/                   # Dashboard React
 │   └── CLAUDE.md               # Contexte B3
-├── edit/                       # B4 - Prototype
+├── edit/                       # B4 - Production
 │   ├── api/src/                # FastAPI + XML generator
 │   ├── dash/                   # Dashboard
 │   └── CLAUDE.md               # Contexte B4
-├── hub/                        # B0 - Prototype
+├── hub/                        # B0 - Production
 │   └── CLAUDE.md               # Contexte B0
 ├── shared/                     # Ressources partagées
 │   ├── config/                 # YAML de configuration
@@ -645,8 +645,9 @@ rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2026-01-12 | **v13.1.0** | **Sécurité + B2 Prep** - Audit 21 points (19 faux positifs). B0 Hub: auth endpoints. B1 PWA: SEC D-01 tokens SSE éphémères. B2: GPU encoding VAAPI, 2-workers, priorités, **dual timecode (LTC audio + métadonnées v4.2.1)** |
-| 2026-01-07 | **v13.0.0** | **Migration Unraid** - Orico CF56 Pro, multi-interface réseau, Dockge |
+| 2026-01-14 | **v14.0.0** | **Toutes briques en production** - B0 Hub et B4 Edit passent en production. Nettoyage logs (heartbeat, PWA debug, SSE ping). Documentation mise à jour pour Unraid. 16 containers Docker opérationnels. |
+| 2026-01-12 | v13.1.0 | **Sécurité + B2 Prep** - Audit 21 points (19 faux positifs). B0 Hub: auth endpoints. B1 PWA: SEC D-01 tokens SSE éphémères. B2: GPU encoding VAAPI, 2-workers, priorités, **dual timecode (LTC audio + métadonnées v4.2.1)** |
+| 2026-01-07 | v13.0.0 | **Migration Unraid** - Orico CF56 Pro, multi-interface réseau, Dockge |
 | 2025-12-09 | v12.5.0 | Architecture multi-CLAUDE.md, isolation briques, versioning dual |
 | 2025-12-08 | v12.2.0 | Nomenclature complète, convention ports |
 | 2025-12-06 | v12.0.0 | Architecture unifiée |

@@ -1,0 +1,37 @@
+{
+  "name": "ogmit-notes-app",
+  "version": "1.0.0",
+  "description": "O-GMIT Notes - Application native Capacitor (iOS/Android)",
+  "main": "src/index.html",
+  "scripts": {
+    "build": "echo 'Static files - no build needed'",
+    "sync": "npx cap sync",
+    "ios": "npx cap open ios",
+    "android": "npx cap open android",
+    "add:ios": "npx cap add ios",
+    "add:android": "npx cap add android"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.0.0",
+    "@capacitor/app": "^6.0.0",
+    "@capacitor/haptics": "^6.0.0",
+    "@capacitor/keyboard": "^6.0.0",
+    "@capacitor/status-bar": "^6.0.0",
+    "@capacitor/splash-screen": "^6.0.0",
+    "@capacitor/geolocation": "^6.0.0",
+    "@capacitor/network": "^6.0.0",
+    "@capacitor-community/sqlite": "^6.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.0.0"
+  },
+  "keywords": [
+    "capacitor",
+    "ogmit",
+    "notes",
+    "offline-first",
+    "sqlite"
+  ],
+  "author": "O-GMIT",
+  "license": "MIT"
+}

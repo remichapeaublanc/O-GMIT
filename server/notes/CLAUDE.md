@@ -1,7 +1,7 @@
 # B3 NOTES - Contexte Claude Code
 
-**Version brique:** v0.4.1
-**Version globale:** v13.1.0
+**Version brique:** v1.0.0
+**Version globale:** v14.0.0
 **Statut:** PRODUCTION
 **Date:** 2026-01-14
 

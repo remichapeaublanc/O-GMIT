@@ -1,8 +1,8 @@
 # B4 EDIT - Contexte Claude Code
 
-**Version brique:** v3.2.1
-**Version globale:** v13.1.0
-**Statut:** DÉVELOPPEMENT
+**Version brique:** v4.0.0
+**Version globale:** v14.0.0
+**Statut:** PRODUCTION
 **Date:** 2026-01-14
 
 ---

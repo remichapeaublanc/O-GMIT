@@ -1,9 +1,9 @@
 # B2 PREP - Contexte Claude Code
 
-**Version brique:** v4.2.3
-**Version globale:** v13.1.0
+**Version brique:** v5.0.0
+**Version globale:** v14.0.0
 **Statut:** PRODUCTION
-**Date:** 2026-01-13
+**Date:** 2026-01-14
 **Audit:** [AUDIT_B2_CORRECTIONS_2025-12-31.md](docs/audits/AUDIT_B2_CORRECTIONS_2025-12-31.md)
 
 ---

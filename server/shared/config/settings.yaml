@@ -55,6 +55,12 @@ paths:
   macos_smb_mount: "/Volumes/DATA"
   # Ancien préfixe (pour migration - NE PLUS UTILISER dans nouveau code)
   legacy_prefix: "/nas"
+  # v13.2.0: Chemin temporaire dédié (User Share TEMP sur Unraid)
+  # Utilisé pour: uploads PWA, fichiers d'état temporaires, stats système
+  # Chemin réel sur Unraid: /mnt/user/TEMP
+  nas_temp_root: "/mnt/user/TEMP"
+  # Chemin de montage dans les containers Docker
+  temp_mount: "/app/mnt_temp"
 
 # --- Projet ---
 project:

@@ -47,10 +47,25 @@ export default function XMLGenerator() {
     // v3.1.0: Charger depuis localStorage pour persistence
     return localStorage.getItem('ogmit-b4-project-prefix') || '';
   });
-  const [includeNotes, setIncludeNotes] = useState(true);
+  // v3.2.3: Persistence localStorage pour les options
+  const [includeNotes, setIncludeNotes] = useState(() => {
+    const saved = localStorage.getItem('ogmit-b4-include-notes');
+    return saved !== null ? saved === 'true' : true;
+  });
   const [noteDuration, setNoteDuration] = useState<string>(''); // vide = utiliser config
-  const [colorClipsByTimecode, setColorClipsByTimecode] = useState(true);
-  const [colorMarkersGradient, setColorMarkersGradient] = useState(true);
+  const [colorClipsByTimecode, setColorClipsByTimecode] = useState(() => {
+    const saved = localStorage.getItem('ogmit-b4-color-clips');
+    return saved !== null ? saved === 'true' : true;
+  });
+  const [colorMarkersGradient, setColorMarkersGradient] = useState(() => {
+    const saved = localStorage.getItem('ogmit-b4-color-markers');
+    return saved !== null ? saved === 'true' : true;
+  });
+  // v3.2.2: Timeline compacte - séquence commence au premier élément (cochée par défaut)
+  const [compactTimeline, setCompactTimeline] = useState(() => {
+    const saved = localStorage.getItem('ogmit-b4-compact-timeline');
+    return saved !== null ? saved === 'true' : true;
+  });
 
   // v3.2.0: Résolution et FPS séquence (défauts: 4K UHD @ 25fps depuis config)
   const [selectedResolution, setSelectedResolution] = useState('4K UHD');
@@ -83,6 +98,23 @@ export default function XMLGenerator() {
       localStorage.setItem('ogmit-b4-project-prefix', projectPrefix);
     }
   }, [projectPrefix]);
+
+  // v3.2.3: Sauvegarder les options dans localStorage
+  useEffect(() => {
+    localStorage.setItem('ogmit-b4-include-notes', String(includeNotes));
+  }, [includeNotes]);
+
+  useEffect(() => {
+    localStorage.setItem('ogmit-b4-color-clips', String(colorClipsByTimecode));
+  }, [colorClipsByTimecode]);
+
+  useEffect(() => {
+    localStorage.setItem('ogmit-b4-color-markers', String(colorMarkersGradient));
+  }, [colorMarkersGradient]);
+
+  useEffect(() => {
+    localStorage.setItem('ogmit-b4-compact-timeline', String(compactTimeline));
+  }, [compactTimeline]);
 
   // Opérateurs du jour sélectionné
   const availableOperators = useMemo(() => {
@@ -171,6 +203,8 @@ export default function XMLGenerator() {
           sequence_width: resOption?.width,
           sequence_height: resOption?.height,
           sequence_timebase: selectedFps,
+          // v3.2.2: Timeline compacte
+          compact_timeline: compactTimeline,
         }
       );
 
@@ -447,6 +481,16 @@ export default function XMLGenerator() {
               className="w-4 h-4 rounded border-white/20 bg-white/5 text-ogmit-accent focus:ring-ogmit-accent"
             />
             <span className="text-sm">Colorer les notes (nb d'étoiles)</span>
+          </label>
+
+          <label className="flex items-center gap-2 cursor-pointer" title="Si coché, la séquence commence directement au premier élément (clip ou marker) au lieu de 00:00:00:00">
+            <input
+              type="checkbox"
+              checked={compactTimeline}
+              onChange={(e) => setCompactTimeline(e.target.checked)}
+              className="w-4 h-4 rounded border-white/20 bg-white/5 text-ogmit-accent focus:ring-ogmit-accent"
+            />
+            <span className="text-sm">Ne pas commencer seq. à 00:00</span>
           </label>
         </div>
       </div>

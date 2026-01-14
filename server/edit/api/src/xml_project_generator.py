@@ -338,6 +338,11 @@ class ProjectGenerationOptions:
     # Filtrer par opérateurs (cadreurs) - None = tous les opérateurs
     filter_operators: Optional[List[str]] = None
 
+    # v3.2.2: Timeline compacte - séquence commence au premier élément (clip ou marker)
+    # Si True: le timecode de séquence = MIN(tous les timecodes clips + markers)
+    # Si False: le timecode de séquence = 00:00:00:00 (comportement original)
+    compact_timeline: bool = True
+
 
 @dataclass
 class GenerationReport:
@@ -680,103 +685,106 @@ def generate_project_from_days(
             # Durée configurable depuis shared/config/constants.yaml
             # v3.1.0: Peut être override par options.marker_duration_minutes depuis le dashboard
             # Anti-chevauchement: si overlap, on calcule le point milieu
+            # v3.2.2: Conditionné par include_notes
             sequence_markers = []
 
-            # v3.0.19: Charger la config markers (fallback)
-            marker_config = load_marker_config()
-            # v3.1.0: Options dashboard override la config
-            marker_duration_minutes = options.marker_duration_minutes or marker_config["marker_duration_minutes"]
-            marker_half_duration_seconds = (marker_duration_minutes * 60) / 2
+            # v3.2.2: Ne générer les markers que si include_notes est True
+            if options.include_notes:
+                # v3.0.19: Charger la config markers (fallback)
+                marker_config = load_marker_config()
+                # v3.1.0: Options dashboard override la config
+                marker_duration_minutes = options.marker_duration_minutes or marker_config["marker_duration_minutes"]
+                marker_half_duration_seconds = (marker_duration_minutes * 60) / 2
 
-            # Ajouter les notes MATCHÉES comme markers sur la séquence
-            for note_result in note_results:
-                if note_result.status == "MATCHED" and note_result.sequence_position_frames is not None:
-                    # v3.0.13: Format enrichi titre et description
-                    marker_name = format_marker_title(
-                        rating=note_result.rating,
-                        operator=note_result.operator,
-                        camera=note_result.camera,
-                        competitors=note_result.competitors,
-                        time=note_result.time,
-                        is_orphan=False
-                    )
-                    marker_comment = format_marker_description(
-                        content=note_result.content,
-                        rating=note_result.rating,
-                        operator=note_result.operator,
-                        camera=note_result.camera,
-                        time=note_result.time,
-                        other_operators=note_result.other_operators,
-                        competitors=note_result.competitors,
-                        is_orphan=False
-                    )
+                # Ajouter les notes MATCHÉES comme markers sur la séquence
+                for note_result in note_results:
+                    if note_result.status == "MATCHED" and note_result.sequence_position_frames is not None:
+                        # v3.0.13: Format enrichi titre et description
+                        marker_name = format_marker_title(
+                            rating=note_result.rating,
+                            operator=note_result.operator,
+                            camera=note_result.camera,
+                            competitors=note_result.competitors,
+                            time=note_result.time,
+                            is_orphan=False
+                        )
+                        marker_comment = format_marker_description(
+                            content=note_result.content,
+                            rating=note_result.rating,
+                            operator=note_result.operator,
+                            camera=note_result.camera,
+                            time=note_result.time,
+                            other_operators=note_result.other_operators,
+                            competitors=note_result.competitors,
+                            is_orphan=False
+                        )
 
-                    # v3.0.19: Position ABSOLUE sur la séquence avec durée configurable
-                    half_duration_frames = seconds_to_frames(marker_half_duration_seconds, seq_timebase)
-                    seq_pos = note_result.sequence_position_frames
-                    marker_in_seq = max(0, seq_pos - half_duration_frames)
-                    marker_out_seq = seq_pos + half_duration_frames
+                        # v3.0.19: Position ABSOLUE sur la séquence avec durée configurable
+                        half_duration_frames = seconds_to_frames(marker_half_duration_seconds, seq_timebase)
+                        seq_pos = note_result.sequence_position_frames
+                        marker_in_seq = max(0, seq_pos - half_duration_frames)
+                        marker_out_seq = seq_pos + half_duration_frames
 
-                    # v3.1.0: Option pour désactiver le gradient de couleur
-                    if options.color_markers_gradient:
-                        seq_marker_color = rating_to_marker_color(note_result.rating)
-                    else:
-                        seq_marker_color = None
+                        # v3.1.0: Option pour désactiver le gradient de couleur
+                        if options.color_markers_gradient:
+                            seq_marker_color = rating_to_marker_color(note_result.rating)
+                        else:
+                            seq_marker_color = None
 
-                    sequence_markers.append(MarkerInfo(
-                        name=marker_name,
-                        comment=marker_comment,
-                        in_frame=marker_in_seq,
-                        out_frame=marker_out_seq,
-                        color=seq_marker_color
-                    ))
+                        sequence_markers.append(MarkerInfo(
+                            name=marker_name,
+                            comment=marker_comment,
+                            in_frame=marker_in_seq,
+                            out_frame=marker_out_seq,
+                            color=seq_marker_color
+                        ))
 
-            # Ajouter les notes ORPHELINES (camera ou timing) comme markers sur la séquence
-            # v3.0.13: Juste ⚠️ en préfixe, garde les étoiles et format standard
-            for note_result in orphan_notes:
-                if note_result.sequence_position_frames is not None:
-                    # v3.0.13: Format enrichi avec préfixe ⚠️
-                    marker_name = format_marker_title(
-                        rating=note_result.rating,
-                        operator=note_result.operator,
-                        camera=note_result.camera,
-                        competitors=note_result.competitors,
-                        time=note_result.time,
-                        is_orphan=True
-                    )
-                    marker_comment = format_marker_description(
-                        content=note_result.content,
-                        rating=note_result.rating,
-                        operator=note_result.operator,
-                        camera=note_result.camera,
-                        time=note_result.time,
-                        other_operators=note_result.other_operators,
-                        competitors=note_result.competitors,
-                        is_orphan=True
-                    )
+                # Ajouter les notes ORPHELINES (camera ou timing) comme markers sur la séquence
+                # v3.0.13: Juste ⚠️ en préfixe, garde les étoiles et format standard
+                for note_result in orphan_notes:
+                    if note_result.sequence_position_frames is not None:
+                        # v3.0.13: Format enrichi avec préfixe ⚠️
+                        marker_name = format_marker_title(
+                            rating=note_result.rating,
+                            operator=note_result.operator,
+                            camera=note_result.camera,
+                            competitors=note_result.competitors,
+                            time=note_result.time,
+                            is_orphan=True
+                        )
+                        marker_comment = format_marker_description(
+                            content=note_result.content,
+                            rating=note_result.rating,
+                            operator=note_result.operator,
+                            camera=note_result.camera,
+                            time=note_result.time,
+                            other_operators=note_result.other_operators,
+                            competitors=note_result.competitors,
+                            is_orphan=True
+                        )
 
-                    # Position: centrée autour de l'heure de la note (±2.5 min)
-                    marker_in = note_result.marker_in_frame or 0
-                    marker_out = note_result.marker_out_frame or note_result.sequence_position_frames
+                        # Position: centrée autour de l'heure de la note (±2.5 min)
+                        marker_in = note_result.marker_in_frame or 0
+                        marker_out = note_result.marker_out_frame or note_result.sequence_position_frames
 
-                    # v3.1.0: Couleur orange pour les orphelins (seulement si gradient activé)
-                    if options.color_markers_gradient:
-                        orphan_color = 4279274962  # Orange en ABGR
-                    else:
-                        orphan_color = None
+                        # v3.1.0: Couleur orange pour les orphelins (seulement si gradient activé)
+                        if options.color_markers_gradient:
+                            orphan_color = 4279274962  # Orange en ABGR
+                        else:
+                            orphan_color = None
 
-                    sequence_markers.append(MarkerInfo(
-                        name=marker_name,
-                        comment=marker_comment,
-                        in_frame=marker_in,
-                        out_frame=marker_out,
-                        color=orphan_color
-                    ))
+                        sequence_markers.append(MarkerInfo(
+                            name=marker_name,
+                            comment=marker_comment,
+                            in_frame=marker_in,
+                            out_frame=marker_out,
+                            color=orphan_color
+                        ))
 
-            # v3.0.19: Appliquer l'anti-chevauchement aux markers de séquence
-            sequence_markers = resolve_sequence_marker_overlaps(
-                sequence_markers, marker_duration_minutes, seq_timebase
-            )
+                # v3.0.19: Appliquer l'anti-chevauchement aux markers de séquence
+                sequence_markers = resolve_sequence_marker_overlaps(
+                    sequence_markers, marker_duration_minutes, seq_timebase
+                )
 
             logger.info(f"Sequence {day}: {len(sequence_markers)} markers (matched + orphan)")
 
@@ -789,6 +797,7 @@ def generate_project_from_days(
                 width=seq_width,
                 height=seq_height,
                 markers=sequence_markers,
+                compact_timeline=options.compact_timeline,  # v3.2.2
             )
 
             report.sequences_created += 1
@@ -969,16 +978,18 @@ def _add_clip_to_xml(
         if options.color_clips_by_timecode:
             timecode_ltc = getattr(clip, 'timecode_ltc', None) or ""
             timecode_metadata = getattr(clip, 'timecode_metadata', None) or ""
-            creation_date = getattr(clip, 'creation_date', None) or ""
+            # v3.2.2: Fix bug - attribut correct est datetime_recorded, pas creation_date
+            datetime_recorded = getattr(clip, 'datetime_recorded', None) or ""
+            file_created_at = getattr(clip, 'file_created_at', None) or ""
 
             if timecode_ltc.strip():
-                # LTC audio = meilleure qualité de sync
+                # LTC audio = meilleure qualité de sync → Purple
                 label_color = "purple"
             elif timecode_metadata.strip() and not timecode_metadata.startswith("00:00"):
-                # Metadata valide (pas freerun qui commence par 00:00:)
+                # Metadata valide (pas freerun qui commence par 00:00:) → Lavender
                 label_color = "lavender"
-            elif creation_date.strip():
-                # Fallback date de création
+            elif datetime_recorded.strip() or file_created_at.strip():
+                # Fallback date de création → Rose
                 label_color = "rose"
 
         # Déterminer le chemin à utiliser (proxy si disponible et demandé)

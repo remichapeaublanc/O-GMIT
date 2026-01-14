@@ -108,13 +108,8 @@ async function waitForXXHash(maxAttempts = 100) {
             // Maintenant on peut initialiser xxhash (une seule fois)
             await OGMIT.initXXHash();
 
-            // Debug: vérifier ce qu'on a
-            console.log('[DEBUG] xxhashInstance:', OGMIT.xxhashInstance);
-            console.log('[DEBUG] create64 type:', typeof OGMIT.xxhashInstance?.create64);
-
             // Vérifier que xxhashInstance est bien initialisé
             if (OGMIT.xxhashInstance && typeof OGMIT.xxhashInstance.create64 === 'function') {
-                console.log('[DEBUG] Vérification réussie !');
                 return true;  // ← SUCCÈS, sortir immédiatement
             } else {
                 // initXXHash() a réussi mais xxhashInstance n'est pas dispo

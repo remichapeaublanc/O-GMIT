@@ -2,15 +2,17 @@
 # O-GMIT System Stats Collector
 # Collecte CPU, GPU (Intel), espace disque, températures et réseau
 # Écrit les stats dans un fichier JSON lu par l'API B2
-# v1.1.0 - 2026-01-10 - Ajout températures et réseau
+# v1.1.1 - 2026-01-14 - Fichiers state migrés vers /mnt/user/TEMP/
 
 OUTPUT_FILE="/mnt/user/appdata/o-gmit/shared/data/system_stats.json"
 SHARES_INI="/var/local/emhttp/shares.ini"
+# v1.1.1: Dossier temporaire dédié (User Share TEMP)
+TEMP_DIR="/mnt/user/TEMP"
 
 # Fonction pour obtenir le CPU usage réel (comme Unraid dashboard)
 # Utilise /proc/stat avec calcul de delta entre deux mesures
 get_cpu_percent() {
-    local state_file="/tmp/ogmit_cpu_stats.state"
+    local state_file="${TEMP_DIR}/ogmit_cpu_stats.state"
 
     # Lire les valeurs actuelles de /proc/stat (ligne cpu totale)
     local cpu_line=$(head -1 /proc/stat)
@@ -127,7 +129,7 @@ get_temperatures() {
 # Calcule le delta entre deux mesures successives via awk (bc non dispo sur Unraid)
 get_network_stats() {
     local net_dev="/proc/net/dev"
-    local state_file="/tmp/ogmit_net_stats.state"
+    local state_file="${TEMP_DIR}/ogmit_net_stats.state"
     local total_rx=0
     local total_tx=0
 

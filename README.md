@@ -1,6 +1,6 @@
 # O-GMIT - Outil de Gestion Média IT
 
-**Version:** 13.1.0
+**Version:** 14.0.0
 **Date:** Janvier 2026
 **Serveur:** Unraid Orico CF56 Pro
 
@@ -22,11 +22,11 @@ O-GMIT est une suite d'outils professionnels pour la gestion de médias en produ
 
 | Brique | Nom | Description | Statut | Port API |
 |--------|-----|-------------|--------|----------|
-| **B0** | Hub | Control Center - Monitoring unifié | Prototype | 8090 |
+| **B0** | Hub | Control Center - Monitoring unifié | **Production** | 8090 |
 | **B1** | Backup | Ingest sécurisé des cartes mémoire | **Production** | 9001 |
 | **B2** | Prep | Génération proxies, organisation rushes | **Production** | 9002 |
 | **B3** | Notes | PWA Offline-First pour notes terrain | **Production** | 9003 |
-| **B4** | Edit | Assistant monteur - XML FCP7/Premiere | Prototype | 9004 |
+| **B4** | Edit | Assistant monteur - XML FCP7/Premiere | **Production** | 9004 |
 
 ## Architecture
 
@@ -72,7 +72,7 @@ O-GMIT est une suite d'outils professionnels pour la gestion de médias en produ
 - **GPS capture** : Géolocalisation des notes terrain
 - **App Capacitor** : Version iOS/Android native (pas d'éviction 7j)
 
-### B4 - Edit (Prototype)
+### B4 - Edit (Production)
 - **XML FCP7** : Génération automatique pour Premiere Pro
 - **Multicam** : Synchronisation par timecode
 - **Notes intégrées** : Markers depuis B3 dans la timeline
@@ -163,7 +163,14 @@ Les tokens sont configurés dans `shared/config/tokens.yaml`.
 | notes/CLAUDE.md | Contexte B3 Notes |
 | edit/CLAUDE.md | Contexte B4 Edit |
 
-## Changelog v13.1.0
+## Changelog v14.0.0
+
+- **Toutes briques en production** : B0 Hub et B4 Edit passent en production
+- **16 containers Docker** : Architecture complète opérationnelle sur Unraid
+- **Nettoyage logs** : Réduction verbosité (heartbeat, PWA debug, SSE ping)
+- **Documentation** : Mise à jour complète pour environnement Unraid
+
+### v13.1.0 (précédent)
 
 - **Migration Unraid** : Nouveau serveur Orico CF56 Pro (Intel i5-1240P)
 - **GPU encoding** : VAAPI HEVC 10-bit avec priorités multi-workers

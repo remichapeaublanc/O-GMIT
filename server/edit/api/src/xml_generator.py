@@ -842,6 +842,39 @@ class FCP7XMLGenerator:
         except:
             return 0.0
 
+    def _seconds_to_timecode(self, seconds: float, timebase: int, ntsc: bool) -> str:
+        """
+        v3.2.2: Convertit des secondes en timecode HH:MM:SS:FF.
+
+        Args:
+            seconds: Temps en secondes
+            timebase: Base temps (25, 30, etc.)
+            ntsc: Mode NTSC (29.97, 23.976, etc.)
+
+        Returns:
+            Timecode au format "HH:MM:SS:FF"
+        """
+        if seconds <= 0:
+            return "00:00:00:00"
+
+        # FPS effectif
+        if ntsc:
+            fps = timebase * 1000 / 1001
+        else:
+            fps = float(timebase)
+
+        total_frames = int(seconds * fps)
+        frames_per_second = int(fps)
+
+        f = total_frames % frames_per_second
+        total_seconds_int = total_frames // frames_per_second
+        s = total_seconds_int % 60
+        total_minutes = total_seconds_int // 60
+        m = total_minutes % 60
+        h = total_minutes // 60
+
+        return f"{h:02d}:{m:02d}:{s:02d}:{f:02d}"
+
     def add_clip_from_file(
         self,
         parent,
@@ -899,6 +932,7 @@ class FCP7XMLGenerator:
         audio_samplerate: int = 48000,
         audio_depth: int = 16,
         markers: Optional[List['MarkerInfo']] = None,
+        sequence_start_timecode: str = "00:00:00:00",
     ) -> str:
         """
         Ajoute une séquence (timeline) avec pistes vidéo et audio.
@@ -914,6 +948,7 @@ class FCP7XMLGenerator:
             audio_samplerate: Fréquence audio
             audio_depth: Profondeur audio
             markers: Liste de MarkerInfo pour markers de séquence
+            sequence_start_timecode: Timecode de début de la séquence (v3.2.2)
 
         Returns:
             ID de la séquence
@@ -935,8 +970,8 @@ class FCP7XMLGenerator:
         etree.SubElement(sequence, "duration").text = str(total_duration)
         self._add_rate(sequence, timebase, ntsc)
 
-        # Timecode de la séquence
-        self._add_timecode(sequence, "00:00:00:00", timebase, ntsc)
+        # Timecode de la séquence (v3.2.2: configurable pour timeline compacte)
+        self._add_timecode(sequence, sequence_start_timecode, timebase, ntsc)
 
         # In/out non définis
         etree.SubElement(sequence, "in").text = "-1"
@@ -1220,6 +1255,7 @@ class FCP7XMLGenerator:
         width: int = 1920,
         height: int = 1080,
         markers: Optional[List['MarkerInfo']] = None,
+        compact_timeline: bool = True,
     ) -> str:
         """
         Crée une séquence avec une piste par caméra+cadreur.
@@ -1246,6 +1282,7 @@ class FCP7XMLGenerator:
             width: Largeur
             height: Hauteur
             markers: Liste de MarkerInfo pour markers de séquence
+            compact_timeline: Si True, le timecode de séquence = premier élément (v3.2.2)
 
         Returns:
             ID de la séquence
@@ -1318,6 +1355,59 @@ class FCP7XMLGenerator:
             )
             video_tracks.append(track)
 
+        # v3.2.2: Timeline compacte - décaler pour que le premier élément soit à frame 0
+        sequence_start_timecode = "00:00:00:00"
+        adjusted_markers = markers  # Par défaut, pas de modification
+
+        if compact_timeline:
+            # FPS de la séquence pour convertir les frames en secondes
+            if ntsc:
+                seq_fps = timebase * 1000 / 1001
+            else:
+                seq_fps = float(timebase)
+
+            # Trouver la position minimum parmi tous les éléments (en frames séquence)
+            min_frame = float('inf')
+
+            # 1. Vérifier tous les clips dans les tracks (positions déjà calculées)
+            for track in video_tracks:
+                for clip in track.clips:
+                    if clip.start_frame < min_frame:
+                        min_frame = clip.start_frame
+
+            # 2. Vérifier tous les markers de séquence
+            if markers:
+                for marker in markers:
+                    if marker.in_frame < min_frame:
+                        min_frame = marker.in_frame
+
+            # Si un minimum valide est trouvé, décaler tous les éléments
+            if min_frame != float('inf') and min_frame > 0:
+                offset_frames = int(min_frame)
+
+                # Décaler tous les clips dans les tracks
+                for track in video_tracks:
+                    for clip in track.clips:
+                        clip.start_frame -= offset_frames
+                        clip.end_frame -= offset_frames
+
+                # Créer des copies des markers avec positions décalées
+                if markers:
+                    adjusted_markers = []
+                    for marker in markers:
+                        adjusted_marker = MarkerInfo(
+                            name=marker.name,
+                            comment=marker.comment,
+                            in_frame=marker.in_frame - offset_frames,
+                            out_frame=marker.out_frame - offset_frames,
+                            color=marker.color,
+                        )
+                        adjusted_markers.append(adjusted_marker)
+
+                # Convertir l'offset en timecode pour l'affichage de la séquence
+                min_seconds = offset_frames / seq_fps
+                sequence_start_timecode = self._seconds_to_timecode(min_seconds, timebase, ntsc)
+
         return self.add_sequence(
             parent=parent,
             name=sequence_name,
@@ -1326,7 +1416,8 @@ class FCP7XMLGenerator:
             ntsc=ntsc,
             width=width,
             height=height,
-            markers=markers,
+            markers=adjusted_markers,
+            sequence_start_timecode=sequence_start_timecode,
         )
 
     def write(self, output_path: str):

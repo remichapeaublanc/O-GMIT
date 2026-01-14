@@ -1,0 +1,19 @@
+{
+  "_comment": "Configuration pour les clients (PWA, Dashboard)",
+  "_version": "2.0",
+  "_note": "Les URLs serveur sont maintenant dans settings.yaml (source de vérité)",
+  "_editable_by": "Admin uniquement",
+
+  "project_name": "DEMO-PROJECT",
+
+  "pwa_settings": {
+    "allow_project_edit": false,
+    "allow_server_edit": false,
+    "auto_detect_server": true
+  },
+
+  "dashboard_settings": {
+    "allow_project_edit": true,
+    "project_field_style": "disabled"
+  }
+}

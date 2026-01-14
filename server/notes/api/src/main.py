@@ -600,6 +600,12 @@ async def health_check():
     }
 
 
+@app.get("/api/health")
+async def api_health_check():
+    """Health check de la Brique 3 (alias pour /health, cohérence avec B1/B2/B4)"""
+    return await health_check()
+
+
 @app.get("/api/info")
 async def get_info():
     """Informations sur la Brique 3"""

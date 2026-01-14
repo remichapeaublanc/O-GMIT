@@ -1,0 +1,17 @@
+{
+  "name": "Web Upload",
+  "short_name": "Upload",
+  "description": "Upload de rushes video - Multi-OS, Zero Installation",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#120810",
+  "theme_color": "#E4309B",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
