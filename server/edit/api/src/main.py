@@ -88,7 +88,17 @@ app.add_middleware(
 NAS_ROOT = config.data_mount
 DATA_DIR = config.data_dir
 XML_OUTPUT_DIR = config.xml_output_dir
+JSX_OUTPUT_DIR = config.jsx_output_dir
 DB_PATH = os.path.join(DATA_DIR, "media_index_brique4.db")
+
+# Créer les dossiers de sortie si nécessaire
+for output_dir in [XML_OUTPUT_DIR, JSX_OUTPUT_DIR]:
+    if output_dir and not os.path.exists(output_dir):
+        try:
+            os.makedirs(output_dir, exist_ok=True)
+            logger.info(f"Dossier de sortie créé: {output_dir}")
+        except Exception as e:
+            logger.warning(f"Impossible de créer le dossier {output_dir}: {e}")
 
 # Index des médias (legacy - sera remplacé par db.readers)
 media_index: Optional[MediaIndex] = None
@@ -1073,11 +1083,11 @@ async def download_jsx(
     if not safe_filename.endswith('.jsx'):
         raise HTTPException(status_code=400, detail="Invalid file type")
 
-    file_path = os.path.join(XML_OUTPUT_DIR, safe_filename)
+    file_path = os.path.join(JSX_OUTPUT_DIR, safe_filename)
 
     # SEC: Verify resolved path is within allowed directory
     resolved_path = os.path.realpath(file_path)
-    allowed_dir = os.path.realpath(XML_OUTPUT_DIR)
+    allowed_dir = os.path.realpath(JSX_OUTPUT_DIR)
     if not resolved_path.startswith(allowed_dir + os.sep):
         raise HTTPException(status_code=403, detail="Accès non autorisé")
 
@@ -1220,37 +1230,60 @@ async def preview_markers(
 # Endpoints Files (Phase 4)
 # ============================================================
 
+def _scan_output_directory(directory: str, file_type: str, files: list) -> None:
+    """
+    Scanne un dossier pour y trouver les fichiers du type spécifié.
+
+    Args:
+        directory: Chemin du dossier à scanner
+        file_type: Type de fichier ('xml' ou 'jsx')
+        files: Liste où ajouter les fichiers trouvés
+    """
+    if not directory or not os.path.exists(directory):
+        return
+
+    extension = f".{file_type}"
+    for filename in os.listdir(directory):
+        if not filename.endswith(extension):
+            continue
+
+        file_path = os.path.join(directory, filename)
+        if not os.path.isfile(file_path):
+            continue
+
+        stat = os.stat(file_path)
+        files.append({
+            "filename": filename,
+            "type": file_type,
+            "size_bytes": stat.st_size,
+            "created_at": datetime.fromtimestamp(stat.st_ctime).isoformat(),
+            "directory": directory,  # Pour le téléchargement
+        })
+
+
 @app.get("/api/files/list")
 async def list_generated_files(token_info: Dict = Depends(verify_token)):
     """
     Liste tous les fichiers générés (XML et JSX).
 
-    Retourne les fichiers du répertoire de sortie avec métadonnées.
+    Scanne les deux dossiers de sortie configurés:
+    - XML_OUTPUT_DIR pour les fichiers .xml
+    - JSX_OUTPUT_DIR pour les fichiers .jsx
+
+    Retourne les fichiers avec métadonnées triés par date décroissante.
     """
     files = []
 
-    if os.path.exists(XML_OUTPUT_DIR):
-        for filename in os.listdir(XML_OUTPUT_DIR):
-            file_path = os.path.join(XML_OUTPUT_DIR, filename)
-            if os.path.isfile(file_path):
-                # Déterminer le type
-                if filename.endswith('.xml'):
-                    file_type = 'xml'
-                elif filename.endswith('.jsx'):
-                    file_type = 'jsx'
-                else:
-                    continue  # Skip unknown file types
+    # Scanner le dossier XML
+    _scan_output_directory(XML_OUTPUT_DIR, "xml", files)
 
-                stat = os.stat(file_path)
-                files.append({
-                    "filename": filename,
-                    "type": file_type,
-                    "size_bytes": stat.st_size,
-                    "created_at": datetime.fromtimestamp(stat.st_ctime).isoformat(),
-                })
+    # Scanner le dossier JSX
+    _scan_output_directory(JSX_OUTPUT_DIR, "jsx", files)
 
     # Trier par date de création décroissante
     files.sort(key=lambda x: x["created_at"], reverse=True)
+
+    logger.info(f"Liste fichiers: {len(files)} trouvés (XML: {XML_OUTPUT_DIR}, JSX: {JSX_OUTPUT_DIR})")
 
     return {"files": files, "count": len(files)}
 
@@ -1262,16 +1295,26 @@ async def delete_generated_file(
     _: None = Depends(require_admin())
 ):
     """
-    Supprime un fichier généré.
+    Supprime un fichier généré (XML ou JSX).
     Requiert rôle admin.
+    Cherche dans le dossier approprié selon l'extension du fichier.
     """
     # SEC: Sanitize filename to prevent path traversal
     safe_filename = os.path.basename(filename)
-    file_path = os.path.join(XML_OUTPUT_DIR, safe_filename)
+
+    # Déterminer le dossier selon l'extension
+    if safe_filename.endswith('.xml'):
+        output_dir = XML_OUTPUT_DIR
+    elif safe_filename.endswith('.jsx'):
+        output_dir = JSX_OUTPUT_DIR
+    else:
+        raise HTTPException(status_code=400, detail="Type de fichier non supporté")
+
+    file_path = os.path.join(output_dir, safe_filename)
 
     # SEC: Verify resolved path is within allowed directory
     resolved_path = os.path.realpath(file_path)
-    allowed_dir = os.path.realpath(XML_OUTPUT_DIR)
+    allowed_dir = os.path.realpath(output_dir)
     if not resolved_path.startswith(allowed_dir + os.sep):
         raise HTTPException(status_code=403, detail="Accès non autorisé")
 

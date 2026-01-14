@@ -1,7 +1,7 @@
 # O-GMIT - Guide Claude Code (Global)
 
 **Version globale:** v13.1.0
-**Date de mise à jour:** 2026-01-12
+**Date de mise à jour:** 2026-01-14
 **Serveur:** Unraid Orico CF56 Pro (migration depuis Synology DS920+)
 
 ---
@@ -28,6 +28,28 @@ O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les profess
 - **Data Manager** : Organisation et archivage
 - **Monteur** : Préparation des médias pour DaVinci/Premiere
 - **Réalisateur/Producteur** : Suivi de la production
+
+### Statistiques du projet (janvier 2026)
+
+| Métrique | Valeur |
+|----------|--------|
+| **Fichiers de code** | 255 |
+| **Lignes de code** | ~90 000 |
+| **Fichiers config/docs** | 139 |
+| **Total** | ~394 fichiers / ~170 000 lignes |
+
+**Répartition par brique :**
+
+| Brique | Fichiers | Lignes | % |
+|--------|----------|--------|---|
+| B1 Backup | 100 | 35 292 | 39% |
+| B2 Prep | 58 | 24 845 | 28% |
+| B3 Notes | 51 | 13 918 | 15% |
+| B4 Edit | 33 | 12 131 | 13% |
+| B0 Hub | 3 | 2 088 | 2% |
+| Shared | 10 | 2 014 | 2% |
+
+**Stack technique :** Python/FastAPI (60%), React/TypeScript (23%), Vanilla JS PWA (13%)
 
 ---
 
@@ -177,23 +199,60 @@ ssh unraid "docker logs ogmit-backup-api --tail 100"
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-### RÈGLE #7 : Rebuild Docker automatique AUTORISÉ
+### RÈGLE #7 : Rebuild Docker OBLIGATOIRE après modification de code
 
-**Permission accordée** : Claude peut rebuilder les containers Docker automatiquement après modification du code frontend (dashboards React).
-
-```bash
-# Commande autorisée sans demander confirmation :
-ssh unraid "cd /mnt/user/appdata/o-gmit/<brique> && docker-compose up -d --build <service>"
-
-# Exemples :
-ssh unraid "cd /mnt/user/appdata/o-gmit/backup && docker-compose up -d --build ogmit-backup-dash"
-ssh unraid "cd /mnt/user/appdata/o-gmit/prep && docker-compose up -d --build ogmit-prep-dash"
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│            ⚠️  REBUILD OBLIGATOIRE - CODE NON MONTÉ EN VOLUME  ⚠️        │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  Les containers suivants utilisent COPY (pas de volume) :               │
+│  ═══════════════════════════════════════════════════════                │
+│  • ogmit-prep-worker-meta-1/2  → Code Python copié à /app/              │
+│  • ogmit-prep-worker-1/2       → Code Python copié à /app/              │
+│  • ogmit-*-dash                → Build React copié                      │
+│                                                                         │
+│  ⇒ Un simple restart NE SUFFIT PAS après modification du code !         │
+│  ⇒ Il faut REBUILDER l'image Docker puis recréer le container.          │
+│                                                                         │
+│  Les containers avec volumes (restart suffit) :                         │
+│  ══════════════════════════════════════════════                         │
+│  • ogmit-*-api                 → Code monté via volume                  │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Conditions :**
-- Uniquement pour les dashboards (services `-dash`)
-- Après modification du code source ET build local `npm run build` réussi
-- Ne PAS toucher aux services API (`-api`) ou workers sans validation
+**Commandes de rebuild (Unraid sans docker-compose) :**
+
+```bash
+# 1. Rebuilder l'image
+ssh unraid "docker build -t ogmit-prep-worker-meta:latest /mnt/user/appdata/o-gmit/prep/worker-meta"
+
+# 2. Arrêter et supprimer l'ancien container
+ssh unraid "docker stop ogmit-prep-worker-meta-1 && docker rm ogmit-prep-worker-meta-1"
+
+# 3. Relancer avec la nouvelle image (copier la commande depuis Dockge)
+ssh unraid "docker run -d --name ogmit-prep-worker-meta-1 --restart unless-stopped \
+  -v /mnt/user/appdata/o-gmit/shared/config:/app/config \
+  -v /mnt/user/DATA:/app/mnt_data:ro \
+  -e WORKER_META_ID=1 -e LOG_LEVEL=INFO \
+  -e PREP_API_URL=http://ogmit-prep-api:9002 \
+  --network ogmit-network \
+  ogmit-prep-worker-meta:latest"
+```
+
+**Pour les dashboards React :**
+```bash
+# Build local (node_modules fonctionnent mieux via SMB)
+cd /Volumes/appdata/o-gmit/<brique>/dash && npm run build
+
+# Rebuild Docker SANS CACHE
+ssh unraid "docker build --no-cache -t ogmit-<brique>-dash:latest /mnt/user/appdata/o-gmit/<brique>/dash"
+
+# Recréer le container
+ssh unraid "docker stop ogmit-<brique>-dash && docker rm ogmit-<brique>-dash"
+# puis docker run... (voir Dockge pour les paramètres)
+```
 
 ### RÈGLE #8 : User Shares UNIQUEMENT - JAMAIS les pools (CRITIQUE)
 
@@ -335,11 +394,11 @@ B4 Edit
 ```
 VERSION GLOBALE : v13.1.0 (tag release GitHub)
   │
-  ├── B0 Hub    : v0.4.0 (prototype) ← Auth endpoints obligatoire
+  ├── B0 Hub    : v0.5.0 (prototype) ← URLs dynamiques, stats système
   ├── B1 Backup : v1.9.3 (production) ← SEC D-01 tokens SSE éphémères
-  ├── B2 Prep   : v4.2.1 (production) ← Dual timecode (LTC audio + métadonnées)
-  ├── B3 Notes  : v1.0.0 (production)
-  ├── B4 Edit   : v0.5.1 (prototype) ← Docs timecode multi-sources
+  ├── B2 Prep   : v4.2.3 (production) ← VFR framerate fix, dual timecode
+  ├── B3 Notes  : v0.4.1 (production) ← PWA offline-first + app Capacitor
+  ├── B4 Edit   : v3.2.1 (prototype) ← Dashboard amélioré, notes count, config séquence
   └── Agent     : v1.3.0 (production)
 ```
 
@@ -421,6 +480,50 @@ ssh nas-ogmit
 # Containers Docker (via Dockge ou CLI)
 ssh unraid "docker ps"
 # Interface Dockge: http://192.168.0.1:5001
+```
+
+### Appels API - AUTHENTIFICATION OBLIGATOIRE
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│            ⚠️  TOUTES LES API NÉCESSITENT UN TOKEN  ⚠️                   │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  ERREUR FRÉQUENTE : Oublier le header X-API-Token dans les appels API. │
+│                                                                         │
+│  RÈGLE : TOUJOURS inclure -H "X-API-Token: <token>" dans les curl.     │
+│                                                                         │
+│  Endpoints publics (sans auth) :                                        │
+│  • /health ou / (health check basique)                                  │
+│                                                                         │
+│  Endpoints protégés (auth obligatoire) :                                │
+│  • /api/* (tous les autres endpoints)                                   │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+**Token admin pour tests :** Lire depuis `/Volumes/appdata/o-gmit/shared/config/tokens.yaml`
+
+```bash
+# ❌ MAUVAIS - Erreur "Token API manquant"
+curl -s "http://192.168.0.1:9004/api/databases/status"
+
+# ✅ BON - Avec token d'authentification
+curl -s "http://192.168.0.1:9004/api/databases/status" \
+  -H "X-API-Token: demo_admin_xxx"
+
+# Exemples par brique :
+# B1 Backup (9001)
+curl -s "http://192.168.0.1:9001/api/health" -H "X-API-Token: demo_admin_xxx"
+
+# B2 Prep (9002)
+curl -s "http://192.168.0.1:9002/api/tasks" -H "X-API-Token: demo_admin_xxx"
+
+# B3 Notes (9003)
+curl -s "http://192.168.0.1:9003/api/notes" -H "X-API-Token: demo_admin_xxx"
+
+# B4 Edit (9004)
+curl -s "http://192.168.0.1:9004/api/databases/status" -H "X-API-Token: demo_admin_xxx"
 ```
 
 ### Gestion des services

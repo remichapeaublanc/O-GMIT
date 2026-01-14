@@ -1,15 +1,10 @@
 import { useState, useEffect } from 'react';
 import { Download, File, FileCode, Loader2, RefreshCw, FolderOpen } from 'lucide-react';
-
-interface GeneratedFile {
-  filename: string;
-  type: 'xml' | 'jsx';
-  size_bytes: number;
-  created_at: string;
-}
+import { getDownloadableFiles, getDownloadUrl as apiGetDownloadUrl } from '../services/api';
+import type { DownloadableFile } from '../types/api';
 
 export default function DownloadPanel() {
-  const [files, setFiles] = useState<GeneratedFile[]>([]);
+  const [files, setFiles] = useState<DownloadableFile[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,19 +13,12 @@ export default function DownloadPanel() {
       setIsLoading(true);
       setError(null);
 
-      // Try to fetch from API, fallback to empty list
-      const response = await fetch('/api/files/list');
-      if (response.ok) {
-        const data = await response.json();
-        setFiles(data.files || []);
-      } else if (response.status === 404) {
-        // Endpoint not implemented yet
-        setFiles([]);
-      } else {
-        throw new Error('Failed to load files');
-      }
+      // Utiliser le service API avec authentification
+      const loadedFiles = await getDownloadableFiles();
+      setFiles(loadedFiles || []);
     } catch (err) {
-      // If API not available, show empty state
+      console.error('Erreur chargement fichiers:', err);
+      setError(err instanceof Error ? err.message : 'Erreur de chargement');
       setFiles([]);
     } finally {
       setIsLoading(false);
@@ -55,8 +43,8 @@ export default function DownloadPanel() {
     }
   };
 
-  const getDownloadUrl = (file: GeneratedFile): string => {
-    return `/api/${file.type}/download/${encodeURIComponent(file.filename)}`;
+  const getDownloadUrl = (file: DownloadableFile): string => {
+    return apiGetDownloadUrl(file.filename, file.type);
   };
 
   if (isLoading) {

@@ -103,11 +103,16 @@ class EditConfig:
     b2_tasks_db: str = "/app/data/prep_tasks.db"
     b3_notes_db: str = "/app/data/notes_b3.db"
 
-    # Dossier de sortie XML
+    # Dossiers de sortie des fichiers générés
+    # Construits dynamiquement: data_mount + project_folder + subdir
     xml_output_dir: str = "/app/mnt_data/XML_Exports"
+    jsx_output_dir: str = "/app/mnt_data/Scripts_JSX"
 
     # Dossier templates JSX
     jsx_templates_dir: str = "/app/templates/jsx"
+
+    # Dossier projet (pour construire les chemins complets)
+    project_folder: str = ""
 
     # API URLs des autres briques (pour health checks)
     backup_api_url: str = "http://ogmit-backup-api:9001"
@@ -188,11 +193,30 @@ def load_edit_config() -> EditConfig:
 
     # --- Configuration Edit ---
     edit_config = settings.get("edit", {})
+    project_config = settings.get("project", {})
 
-    config.xml_output_dir = os.environ.get(
-        "XML_OUTPUT_DIR",
-        edit_config.get("xml_output_dir", os.path.join(config.data_mount, "XML_Exports"))
+    # Récupérer le dossier projet depuis settings.yaml
+    config.project_folder = os.environ.get(
+        "PROJECT_FOLDER",
+        project_config.get("folder", "")
     )
+
+    # Construire les chemins de sortie:
+    # - Si project_folder défini: data_mount/project_folder/subdir
+    # - Sinon: data_mount/subdir (fallback pour rétrocompatibilité)
+    xml_subdir = edit_config.get("xml_output_subdir", "XML_Exports")
+    jsx_subdir = edit_config.get("jsx_output_subdir", "Scripts_JSX")
+
+    if config.project_folder:
+        default_xml_dir = os.path.join(config.data_mount, config.project_folder, xml_subdir)
+        default_jsx_dir = os.path.join(config.data_mount, config.project_folder, jsx_subdir)
+    else:
+        # Fallback: chemin direct sans dossier projet
+        default_xml_dir = os.path.join(config.data_mount, xml_subdir)
+        default_jsx_dir = os.path.join(config.data_mount, jsx_subdir)
+
+    config.xml_output_dir = os.environ.get("XML_OUTPUT_DIR", default_xml_dir)
+    config.jsx_output_dir = os.environ.get("JSX_OUTPUT_DIR", default_jsx_dir)
 
     config.jsx_templates_dir = os.environ.get(
         "JSX_TEMPLATES_DIR",
@@ -322,8 +346,10 @@ def get_edit_config() -> EditConfig:
         EDIT_CONFIG = load_edit_config()
         logger.info("Configuration Edit chargée:")
         logger.info(f"  - data_mount: {EDIT_CONFIG.data_mount}")
+        logger.info(f"  - project_folder: {EDIT_CONFIG.project_folder}")
         logger.info(f"  - macos_smb_mount: {EDIT_CONFIG.macos_smb_mount}")
         logger.info(f"  - xml_output_dir: {EDIT_CONFIG.xml_output_dir}")
+        logger.info(f"  - jsx_output_dir: {EDIT_CONFIG.jsx_output_dir}")
         logger.info(f"  - b1_files_db: {EDIT_CONFIG.b1_files_db}")
         logger.info(f"  - b1_tasks_json: {EDIT_CONFIG.b1_tasks_json}")
         logger.info(f"  - b2_prep_db: {EDIT_CONFIG.b2_prep_db}")

@@ -59,6 +59,8 @@ paths:
 # --- Projet ---
 project:
   name: "O-GMIT v13.0.0 - DEMO-PROJECT"
+  # Nom du dossier projet sur le NAS (dans data_mount)
+  folder: "DEMO-PROJECT"
   location: "Maroc"
 
 # --- Configuration de la date de tournage ---
@@ -110,3 +112,12 @@ prep:
       operators: []
       cameras: []
       sources: []
+
+# --- Brique 4 : Edit ---
+# Configuration de la génération XML/JSX pour Premiere Pro
+edit:
+  # Dossiers de sortie pour les fichiers générés
+  # Chemins relatifs au dossier projet (project.folder) dans data_mount
+  # Ex: /app/mnt_data/DEMO-PROJECT/XML_Exports
+  xml_output_subdir: "XML"       # Sous-dossier pour les fichiers XML FCP7
+  jsx_output_subdir: "JSX"       # Sous-dossier pour les scripts JSX (futur)

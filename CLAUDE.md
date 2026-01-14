@@ -1,7 +1,7 @@
 # O-GMIT - Guide Claude Code (Global)
 
 **Version globale:** v13.1.0
-**Date de mise à jour:** 2026-01-12
+**Date de mise à jour:** 2026-01-14
 **Serveur:** Unraid Orico CF56 Pro (migration depuis Synology DS920+)
 
 ---
@@ -28,6 +28,28 @@ O-GMIT (Outil de Gestion Média IT) est une solution intégrée pour les profess
 - **Data Manager** : Organisation et archivage
 - **Monteur** : Préparation des médias pour DaVinci/Premiere
 - **Réalisateur/Producteur** : Suivi de la production
+
+### Statistiques du projet (janvier 2026)
+
+| Métrique | Valeur |
+|----------|--------|
+| **Fichiers de code** | 255 |
+| **Lignes de code** | ~90 000 |
+| **Fichiers config/docs** | 139 |
+| **Total** | ~394 fichiers / ~170 000 lignes |
+
+**Répartition par brique :**
+
+| Brique | Fichiers | Lignes | % |
+|--------|----------|--------|---|
+| B1 Backup | 100 | 35 292 | 39% |
+| B2 Prep | 58 | 24 845 | 28% |
+| B3 Notes | 51 | 13 918 | 15% |
+| B4 Edit | 33 | 12 131 | 13% |
+| B0 Hub | 3 | 2 088 | 2% |
+| Shared | 10 | 2 014 | 2% |
+
+**Stack technique :** Python/FastAPI (60%), React/TypeScript (23%), Vanilla JS PWA (13%)
 
 ---
 
@@ -372,11 +394,11 @@ B4 Edit
 ```
 VERSION GLOBALE : v13.1.0 (tag release GitHub)
   │
-  ├── B0 Hub    : v0.4.0 (prototype) ← Auth endpoints obligatoire
+  ├── B0 Hub    : v0.5.0 (prototype) ← URLs dynamiques, stats système
   ├── B1 Backup : v1.9.3 (production) ← SEC D-01 tokens SSE éphémères
-  ├── B2 Prep   : v4.2.1 (production) ← Dual timecode (LTC audio + métadonnées)
-  ├── B3 Notes  : v1.0.0 (production)
-  ├── B4 Edit   : v0.5.1 (prototype) ← Docs timecode multi-sources
+  ├── B2 Prep   : v4.2.3 (production) ← VFR framerate fix, dual timecode
+  ├── B3 Notes  : v0.4.1 (production) ← PWA offline-first + app Capacitor
+  ├── B4 Edit   : v3.2.1 (prototype) ← Dashboard amélioré, notes count, config séquence
   └── Agent     : v1.3.0 (production)
 ```
 
