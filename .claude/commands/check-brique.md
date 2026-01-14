@@ -14,10 +14,10 @@ Commande rapide pour vérifier l'état d'une brique.
 
 | Brique | Container API | Container Dash | Port API | Port Dash |
 |--------|---------------|----------------|----------|-----------|
-| B0 Hub | ogmit-hub | - | 8000 | - |
+| B0 Hub | ogmit-hub | - | 8090 | - |
 | B1 Backup | ogmit-backup-api | ogmit-backup-dash | 9001 | 8501 |
 | B2 Prep | ogmit-prep-api | ogmit-prep-dash | 9002 | 8502 |
-| B3 Notes | ogmit-notes-api | ogmit-notes-pwa | 9003 | 8030 |
+| B3 Notes | ogmit-notes-api | ogmit-notes-dash | 9003 | 8503/8030 |
 | B4 Edit | ogmit-edit-api | ogmit-edit-dash | 9004 | 8504 |
 
 ---
@@ -34,16 +34,16 @@ Si non spécifié ou invalide, demander clarification.
 
 ```bash
 # 1. État des containers Docker
-ssh nas-ogmit "sudo /usr/local/bin/docker ps | grep ogmit-<brique>"
+ssh unraid "docker ps | grep ogmit-<brique>"
 
 # 2. Logs récents (50 dernières lignes)
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-<brique>-api --tail 50"
+ssh unraid "docker logs ogmit-<brique>-api --tail 50"
 
-# 3. Health check API
-curl -s http://192.168.1.200:<PORT>/health | python3 -m json.tool
+# 3. Health check API (WiFi = interface principale)
+curl -s http://192.168.0.1:<PORT>/health | python3 -m json.tool
 
 # 4. Espace disque (si pertinent)
-ssh nas-ogmit "df -h /volume1/O-GMIT_Server"
+ssh unraid "df -h /mnt/user/appdata/o-gmit"
 ```
 
 ### Étape 3 : Analyser et rapporter
@@ -73,7 +73,7 @@ Logs récents :
   - [Ligne du log avec l'erreur]
 
 Espace disque :
-- /volume1/O-GMIT_Server : XX% utilisé (XXG libre)
+- /mnt/user/appdata/o-gmit : XX% utilisé (XXG libre)
 
 Recommandations :
 - [Action suggérée si problème]
@@ -88,14 +88,15 @@ Recommandations :
 
 ```bash
 # Redémarrer un container
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-<brique>-api"
+ssh unraid "docker restart ogmit-<brique>-api"
 
 # Voir plus de logs
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-<brique>-api --tail 200"
+ssh unraid "docker logs ogmit-<brique>-api --tail 200"
 
-# Rebuild si nécessaire
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build <service>"
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose up -d <service>"
+# Rebuild si nécessaire (via Dockge recommandé: http://192.168.0.1:5001)
+ssh unraid "docker build -t ogmit-<brique>-api:latest /mnt/user/appdata/o-gmit/<brique>/api"
+ssh unraid "docker stop ogmit-<brique>-api && docker rm ogmit-<brique>-api"
+# Puis recréer via Dockge ou docker run avec les bons paramètres
 ```
 
 ---

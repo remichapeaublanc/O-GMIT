@@ -20,11 +20,11 @@ Ton UNIQUE travail est de trouver et présenter TOUT le code et la logique perti
 ### Architecture des briques
 | Brique | Nom | Chemin NAS | Port API | Statut |
 |--------|-----|------------|----------|--------|
-| B0 | Hub | `/Volumes/O-GMIT_Server/hub/` | 8000 | Prototype |
-| B1 | Backup | `/Volumes/O-GMIT_Server/backup/` | 9001 | **PRODUCTION** |
-| B2 | Prep | `/Volumes/O-GMIT_Server/prep/` | 9002 | Développement |
-| B3 | Notes | `/Volumes/O-GMIT_Server/notes/` | 9003 | Prototype |
-| B4 | Edit | `/Volumes/O-GMIT_Server/edit/` | 9004 | Prototype |
+| B0 | Hub | `/Volumes/appdata/o-gmit/hub/` | 8090 | Prototype |
+| B1 | Backup | `/Volumes/appdata/o-gmit/backup/` | 9001 | **PRODUCTION** |
+| B2 | Prep | `/Volumes/appdata/o-gmit/prep/` | 9002 | Production |
+| B3 | Notes | `/Volumes/appdata/o-gmit/notes/` | 9003 | Production |
+| B4 | Edit | `/Volumes/appdata/o-gmit/edit/` | 9004 | Développement |
 | Agent | Agent macOS | `/Users/.../O-GMIT_Master/agent/` | - | Production |
 
 ### Structure type d'une brique
@@ -40,7 +40,7 @@ Ton UNIQUE travail est de trouver et présenter TOUT le code et la logique perti
 
 ### Ressources partagées
 ```
-/Volumes/O-GMIT_Server/shared/
+/Volumes/appdata/o-gmit/shared/
 ├── config/            # YAML de configuration (settings.yaml, constants.yaml)
 └── data/              # Données runtime (tasks.json, files_index.db)
 ```
@@ -54,16 +54,16 @@ Depuis la question, identifier quelle(s) brique(s) sont concernées.
 
 ### Étape 2 : Lire le CLAUDE.md de la brique
 **OBLIGATOIRE** - Toujours commencer par lire le fichier CLAUDE.md :
-- `/Volumes/O-GMIT_Server/<brique>/CLAUDE.md`
+- `/Volumes/appdata/o-gmit/<brique>/CLAUDE.md`
 
 ### Étape 3 : Recherches parallèles
 Exécuter des recherches en PARALLÈLE pour maximiser l'efficacité :
 
 ```bash
 # Exemple de recherches parallèles
-Grep: pattern="<mot-clé>" path="/Volumes/O-GMIT_Server/<brique>/"
-Grep: pattern="<mot-clé-2>" path="/Volumes/O-GMIT_Server/<brique>/"
-Glob: pattern="**/*<fichier>*" path="/Volumes/O-GMIT_Server/<brique>/"
+Grep: pattern="<mot-clé>" path="/Volumes/appdata/o-gmit/<brique>/"
+Grep: pattern="<mot-clé-2>" path="/Volumes/appdata/o-gmit/<brique>/"
+Glob: pattern="**/*<fichier>*" path="/Volumes/appdata/o-gmit/<brique>/"
 ```
 
 ### Étape 4 : Lire les fichiers pertinents
@@ -90,7 +90,7 @@ Pour chaque exploration, chercher :
    - Classes de service
 
 3. **Configuration**
-   - Fichiers YAML dans `/Volumes/O-GMIT_Server/shared/config/`
+   - Fichiers YAML dans `/Volumes/appdata/o-gmit/shared/config/`
    - Variables d'environnement dans `.env`
    - Constantes hardcodées
 
@@ -162,13 +162,13 @@ Retourner les résultats dans ce format EXACT :
 
 ```bash
 # Vérifier les logs Docker d'une brique
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-<brique>-api --tail 50"
+ssh unraid "docker logs ogmit-<brique>-api --tail 50"
 
-# Tester un endpoint
-curl -s http://192.168.1.200:<PORT>/health
+# Tester un endpoint (WiFi = interface principale)
+curl -s http://192.168.0.1:<PORT>/health
 
 # Lister les fichiers récemment modifiés
-find /Volumes/O-GMIT_Server/<brique> -type f -mtime -1
+find /Volumes/appdata/o-gmit/<brique> -type f -mtime -1
 ```
 
 ---

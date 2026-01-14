@@ -20,8 +20,8 @@ Workflow complet de synchronisation :
 │                    FLUX DE SYNCHRONISATION                       │
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                 │
-│  SOURCE DE VÉRITÉ (NAS)                                         │
-│  /Volumes/O-GMIT_Server/                                        │
+│  SOURCE DE VÉRITÉ (NAS Unraid)                                  │
+│  /Volumes/appdata/o-gmit/                                       │
 │  ├── backup/    (B1)                                            │
 │  ├── prep/      (B2)                                            │
 │  ├── notes/     (B3)                                            │
@@ -49,8 +49,8 @@ Workflow complet de synchronisation :
 ### Étape 1 : Vérifier le montage NAS
 
 ```bash
-# Vérifier que le NAS est monté
-ls /Volumes/O-GMIT_Server/ > /dev/null 2>&1 && echo "NAS monté" || echo "NAS NON MONTÉ"
+# Vérifier que le NAS est monté (via Thunderbolt SMB)
+ls /Volumes/appdata/o-gmit/ > /dev/null 2>&1 && echo "NAS monté" || echo "NAS NON MONTÉ"
 ```
 
 **Si NAS non monté → STOP et informer l'utilisateur.**
@@ -70,7 +70,7 @@ rsync -av --delete \
   --exclude '*.log' \
   --exclude 'data/*.db' \
   --exclude 'data/*.json' \
-  /Volumes/O-GMIT_Server/ \
+  /Volumes/appdata/o-gmit/ \
   /Users/example/Documents/O-GMIT_Master/server/
 ```
 
@@ -167,8 +167,8 @@ git push origin main
 ERREUR : Le NAS n'est pas monté.
 
 Actions possibles :
-1. Monter le NAS via Finder (Cmd+K → smb://192.168.1.200)
-2. Vérifier la connexion réseau
+1. Monter le NAS via Finder (Cmd+K → smb://10.10.1.1/appdata)
+2. Vérifier la connexion Thunderbolt (10.10.1.1) ou WiFi (192.168.0.1)
 3. Relancer la commande après montage
 ```
 

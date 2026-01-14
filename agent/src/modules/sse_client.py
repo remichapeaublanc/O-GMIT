@@ -114,7 +114,8 @@ class SSEClient:
             "disconnected_at": None,
             "reconnect_count": 0,
             "commands_received": 0,
-            "last_event_at": None
+            "last_event_at": None,
+            "ping_count": 0
         }
 
         # Callbacks optionnels
@@ -275,9 +276,11 @@ class SSEClient:
     def _handle_event(self, event):
         """Traite un événement SSE reçu."""
         try:
-            # Ignorer les pings
+            # Ignorer les pings (log throttled: 1 sur 100)
             if event.event == "ping":
-                logger.debug("🏓 SSE ping reçu")
+                self._stats["ping_count"] += 1
+                if self._stats["ping_count"] % 100 == 0:
+                    logger.debug(f"🏓 SSE ping #{self._stats['ping_count']}")
                 return
 
             # Parser les données JSON

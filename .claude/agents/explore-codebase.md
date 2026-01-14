@@ -32,7 +32,7 @@ Découvrir et documenter :
 
 ### Niveau 1 : Recherche large
 ```
-Grep: pattern="<mot-clé>" path="/Volumes/O-GMIT_Server/<brique>/"
+Grep: pattern="<mot-clé>" path="/Volumes/appdata/o-gmit/<brique>/"
 ```
 Identifier les points d'entrée principaux.
 
@@ -158,12 +158,12 @@ def fonction_importante():
 ### Chemins par brique
 | Brique | Chemin |
 |--------|--------|
-| B0 Hub | `/Volumes/O-GMIT_Server/hub/` |
-| B1 Backup | `/Volumes/O-GMIT_Server/backup/` |
-| B2 Prep | `/Volumes/O-GMIT_Server/prep/` |
-| B3 Notes | `/Volumes/O-GMIT_Server/notes/` |
-| B4 Edit | `/Volumes/O-GMIT_Server/edit/` |
-| Shared | `/Volumes/O-GMIT_Server/shared/` |
+| B0 Hub | `/Volumes/appdata/o-gmit/hub/` |
+| B1 Backup | `/Volumes/appdata/o-gmit/backup/` |
+| B2 Prep | `/Volumes/appdata/o-gmit/prep/` |
+| B3 Notes | `/Volumes/appdata/o-gmit/notes/` |
+| B4 Edit | `/Volumes/appdata/o-gmit/edit/` |
+| Shared | `/Volumes/appdata/o-gmit/shared/` |
 
 ### Structure type
 ```

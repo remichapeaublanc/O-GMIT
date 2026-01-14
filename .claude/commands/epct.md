@@ -25,8 +25,8 @@ Inspiré d'AIBlueprint, adapté aux spécificités multi-briques.
 │  - Lire le CLAUDE.md de la brique concernée AVANT toute action          │
 │                                                                         │
 │  INTERDIT :                                                             │
-│  - Modifier /Volumes/O-GMIT_Server/backup/ si tâche sur B2              │
-│  - Modifier /Volumes/O-GMIT_Server/prep/ si tâche sur B1                │
+│  - Modifier /Volumes/appdata/o-gmit/backup/ si tâche sur B2             │
+│  - Modifier /Volumes/appdata/o-gmit/prep/ si tâche sur B1               │
 │  - Toucher à shared/config/ sans validation explicite                   │
 │                                                                         │
 └─────────────────────────────────────────────────────────────────────────┘
@@ -50,19 +50,19 @@ Inspiré d'AIBlueprint, adapté aux spécificités multi-briques.
 ### Briques du projet
 | ID | Nom | Chemin | Port | Statut |
 |----|-----|--------|------|--------|
-| B0 | Hub | `/Volumes/O-GMIT_Server/hub/` | 8000 | Prototype |
-| B1 | Backup | `/Volumes/O-GMIT_Server/backup/` | 9001 | **PRODUCTION** |
-| B2 | Prep | `/Volumes/O-GMIT_Server/prep/` | 9002 | Développement |
-| B3 | Notes | `/Volumes/O-GMIT_Server/notes/` | 9003 | Prototype |
-| B4 | Edit | `/Volumes/O-GMIT_Server/edit/` | 9004 | Prototype |
+| B0 | Hub | `/Volumes/appdata/o-gmit/hub/` | 8090 | Prototype |
+| B1 | Backup | `/Volumes/appdata/o-gmit/backup/` | 9001 | **PRODUCTION** |
+| B2 | Prep | `/Volumes/appdata/o-gmit/prep/` | 9002 | Production |
+| B3 | Notes | `/Volumes/appdata/o-gmit/notes/` | 9003 | Production |
+| B4 | Edit | `/Volumes/appdata/o-gmit/edit/` | 9004 | Développement |
 
 ### Chemins des CLAUDE.md par brique
 - **Global** : `/Users/example/Documents/O-GMIT_Master/CLAUDE.md`
-- **B0 Hub** : `/Volumes/O-GMIT_Server/hub/CLAUDE.md`
-- **B1 Backup** : `/Volumes/O-GMIT_Server/backup/CLAUDE.md`
-- **B2 Prep** : `/Volumes/O-GMIT_Server/prep/CLAUDE.md`
-- **B3 Notes** : `/Volumes/O-GMIT_Server/notes/CLAUDE.md`
-- **B4 Edit** : `/Volumes/O-GMIT_Server/edit/CLAUDE.md`
+- **B0 Hub** : `/Volumes/appdata/o-gmit/hub/CLAUDE.md`
+- **B1 Backup** : `/Volumes/appdata/o-gmit/backup/CLAUDE.md`
+- **B2 Prep** : `/Volumes/appdata/o-gmit/prep/CLAUDE.md`
+- **B3 Notes** : `/Volumes/appdata/o-gmit/notes/CLAUDE.md`
+- **B4 Edit** : `/Volumes/appdata/o-gmit/edit/CLAUDE.md`
 - **Agent** : `/Users/example/Documents/O-GMIT_Master/agent/CLAUDE.md`
 
 ---
@@ -80,7 +80,7 @@ Si non spécifié, **DEMANDER** avant de continuer.
 **EN PARALLÈLE**, lire :
 ```
 Read: /Users/example/Documents/O-GMIT_Master/CLAUDE.md
-Read: /Volumes/O-GMIT_Server/<brique>/CLAUDE.md
+Read: /Volumes/appdata/o-gmit/<brique>/CLAUDE.md
 ```
 
 ### 1.3 Exploration du code
@@ -94,8 +94,8 @@ prompt="Explorer [brique] pour comprendre [fonctionnalité].
 
 **OU** si recherche simple, utiliser en parallèle :
 ```
-Grep: pattern="<mot-clé>" path="/Volumes/O-GMIT_Server/<brique>/"
-Glob: pattern="**/*.py" path="/Volumes/O-GMIT_Server/<brique>/api/src/"
+Grep: pattern="<mot-clé>" path="/Volumes/appdata/o-gmit/<brique>/"
+Glob: pattern="**/*.py" path="/Volumes/appdata/o-gmit/<brique>/api/src/"
 ```
 
 ### 1.4 Recherche externe (si nécessaire)
@@ -155,7 +155,7 @@ FICHIERS À MODIFIER :
 - [ ] /Volumes/.../fichier2.py → Raison
 
 FICHIERS À NE PAS TOUCHER (ISOLATION BRIQUES) :
-- /Volumes/O-GMIT_Server/<autres-briques>/ → INTERDIT
+- /Volumes/appdata/o-gmit/<autres-briques>/ → INTERDIT
 ```
 
 ### 2.3 Identifier les risques
@@ -226,13 +226,15 @@ Implémenter de manière sûre et incrémentale.
 ### 3.3 Vérifications après modification
 ```bash
 # Syntaxe Python
-python3 -m py_compile /Volumes/O-GMIT_Server/<brique>/api/src/fichier.py
+python3 -m py_compile /Volumes/appdata/o-gmit/<brique>/api/src/fichier.py
 
-# Rebuild Docker si nécessaire
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build <service>"
+# Rebuild Docker (API avec volume = restart suffit)
+ssh unraid "docker restart ogmit-<brique>-api"
 
-# Restart service
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-<brique>-api"
+# Pour workers/dashboards (code copié = rebuild requis)
+ssh unraid "docker build -t ogmit-<brique>-dash:latest /mnt/user/appdata/o-gmit/<brique>/dash"
+ssh unraid "docker stop ogmit-<brique>-dash && docker rm ogmit-<brique>-dash"
+# Puis docker run avec les paramètres (voir Dockge http://192.168.0.1:5001)
 ```
 
 ### 3.4 Anti-patterns à éviter
@@ -256,11 +258,11 @@ Utiliser uniquement ce qui existe dans le projet.
 ### 4.2 Découvrir les tests disponibles
 ```bash
 # Chercher les scripts de test
-cat /Volumes/O-GMIT_Server/<brique>/package.json 2>/dev/null | grep -A 20 '"scripts"'
-ls /Volumes/O-GMIT_Server/<brique>/tests/ 2>/dev/null
+cat /Volumes/appdata/o-gmit/<brique>/package.json 2>/dev/null | grep -A 20 '"scripts"'
+ls /Volumes/appdata/o-gmit/<brique>/tests/ 2>/dev/null
 
 # Chercher pytest config
-cat /Volumes/O-GMIT_Server/<brique>/pyproject.toml 2>/dev/null
+cat /Volumes/appdata/o-gmit/<brique>/pyproject.toml 2>/dev/null
 ```
 
 ### 4.3 Validations obligatoires
@@ -269,14 +271,14 @@ cat /Volumes/O-GMIT_Server/<brique>/pyproject.toml 2>/dev/null
 python3 -m py_compile <fichiers modifiés>
 
 # 2. Service démarre
-ssh nas-ogmit "sudo /usr/local/bin/docker restart ogmit-<brique>-api"
-ssh nas-ogmit "sudo /usr/local/bin/docker logs ogmit-<brique>-api --tail 20"
+ssh unraid "docker restart ogmit-<brique>-api"
+ssh unraid "docker logs ogmit-<brique>-api --tail 20"
 
-# 3. Health check
-curl -s http://192.168.1.200:<PORT>/health | python3 -m json.tool
+# 3. Health check (WiFi = interface principale)
+curl -s http://192.168.0.1:<PORT>/health | python3 -m json.tool
 
-# 4. Test fonctionnel manuel (si applicable)
-curl -s -X GET/POST http://192.168.1.200:<PORT>/<endpoint>
+# 4. Test fonctionnel manuel (⚠️ Token requis sur /api/*)
+curl -s -H "X-API-Token: demo_admin_xxx" http://192.168.0.1:<PORT>/api/<endpoint>
 ```
 
 ### 4.4 Rapport de test obligatoire
