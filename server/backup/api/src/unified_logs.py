@@ -27,6 +27,34 @@ from enum import Enum
 
 logger = logging.getLogger(__name__)
 
+
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """Crée un dossier avec permissions ouvertes (777)."""
+    if os.path.exists(path):
+        try:
+            os.chmod(path, mode)
+        except Exception:
+            pass
+        return
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            try:
+                os.chmod(dir_path, mode)
+            except Exception:
+                pass
+
+
 # Chemin du fichier de logs centralisés
 UNIFIED_LOGS_FILE = os.environ.get("UNIFIED_LOGS_PATH", "/app/data/unified_logs.json")
 
@@ -56,7 +84,7 @@ def _ensure_log_file() -> Dict[str, Any]:
     """Charge ou crée le fichier de logs."""
     try:
         if not os.path.exists(UNIFIED_LOGS_FILE):
-            os.makedirs(os.path.dirname(UNIFIED_LOGS_FILE), exist_ok=True)
+            makedirs_open(os.path.dirname(UNIFIED_LOGS_FILE))
             data = _DEFAULT_STRUCTURE.copy()
             data["created_at"] = datetime.utcnow().isoformat() + "Z"
             data["entries"] = []

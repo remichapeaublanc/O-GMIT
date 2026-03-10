@@ -33,6 +33,34 @@ from typing import Dict, Any, Optional, List
 
 logger = logging.getLogger(__name__)
 
+
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """Crée un dossier avec permissions ouvertes (777)."""
+    if os.path.exists(path):
+        try:
+            os.chmod(path, mode)
+        except Exception:
+            pass
+        return
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            try:
+                os.chmod(dir_path, mode)
+            except Exception:
+                pass
+
+
 # Dossier de stockage des manifests
 MANIFESTS_DIR = os.environ.get("MANIFESTS_DIR", "/app/data/manifests")
 
@@ -40,7 +68,7 @@ MANIFESTS_DIR = os.environ.get("MANIFESTS_DIR", "/app/data/manifests")
 def _ensure_manifests_dir():
     """Crée le dossier manifests s'il n'existe pas."""
     if not os.path.exists(MANIFESTS_DIR):
-        os.makedirs(MANIFESTS_DIR, exist_ok=True)
+        makedirs_open(MANIFESTS_DIR)
         logger.info(f"📁 Dossier manifests créé: {MANIFESTS_DIR}")
 
 

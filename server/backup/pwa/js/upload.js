@@ -32,7 +32,8 @@ async function processSelectedFiles(files) {
     // Filtrer les fichiers système
     const validFiles = [];
     for (const file of files) {
-        const filePath = file.webkitRelativePath || file.name;
+        // v14.1: Nettoyer les chemins absolus système
+        const filePath = OGMIT.sanitizeRelativePath(file.webkitRelativePath) || file.name;
         if (!shouldIgnoreFile(filePath)) {
             validFiles.push(file);
         }
@@ -56,7 +57,8 @@ async function processSelectedFiles(files) {
     if (fileList) {
         // SEC CRIT-04: Échapper les noms de fichiers pour éviter XSS
         fileList.innerHTML = validFiles.map(f => {
-            const fileName = f.webkitRelativePath || f.name;
+            // v14.1: Nettoyer les chemins absolus système
+            const fileName = OGMIT.sanitizeRelativePath(f.webkitRelativePath) || f.name;
             const size = formatBytes(f.size);
             return `<div class="file-item">
                 <span class="file-name">${escapeHtml(fileName)}</span>
@@ -184,7 +186,8 @@ async function startUpload() {
                 // Filtrer pour ne garder que les nouveaux fichiers
                 const newFilePaths = new Set(identifyResult.new_files.map(f => f.path));
                 uploadState.files = uploadState.files.filter(f => {
-                    const path = f.webkitRelativePath || f.name;
+                    // v14.1: Nettoyer les chemins absolus système
+                    const path = OGMIT.sanitizeRelativePath(f.webkitRelativePath) || f.name;
                     return newFilePaths.has(path);
                 });
                 uploadState.totalBytes = uploadState.files.reduce((sum, f) => sum + f.size, 0);
@@ -340,7 +343,8 @@ async function startUpload() {
             if (uploadState.isCancelled) break;
 
             const file = uploadState.files[i];
-            const filePath = file.webkitRelativePath || file.name;
+            // v14.1: Nettoyer les chemins absolus système
+            const filePath = OGMIT.sanitizeRelativePath(file.webkitRelativePath) || file.name;
 
             // Ignorer les fichiers pas dans le manifest
             const manifestItem = manifestByPath[filePath];
@@ -438,7 +442,8 @@ async function startUpload() {
 
 async function uploadFile(file, manifestItem) {
     const { config, uploadState, fetchWithRetry, formatBytes } = OGMIT;
-    const filePath = file.webkitRelativePath || file.name;
+    // v14.1: Nettoyer les chemins absolus système
+    const filePath = OGMIT.sanitizeRelativePath(file.webkitRelativePath) || file.name;
     const totalChunks = Math.ceil(file.size / OGMIT.CHUNK_SIZE);
 
     document.getElementById('currentFileName').textContent = filePath;
@@ -781,7 +786,8 @@ async function retryUpload() {
             if (uploadState.isCancelled) break;
 
             const file = uploadState.files[i];
-            const filePath = file.webkitRelativePath || file.name;
+            // v14.1: Nettoyer les chemins absolus système
+            const filePath = OGMIT.sanitizeRelativePath(file.webkitRelativePath) || file.name;
 
             const manifestItem = manifestByPath[filePath];
             if (!manifestItem) {

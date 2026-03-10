@@ -313,17 +313,21 @@ class PipelineOrchestratorV3:
                 logger.info(f"Tâche {task.id} → DONE (aucun rush master)")
             else:
                 # Mettre en queue pour génération proxy
-                queue_count = self.db.queue_task_files(task.id)
-                if queue_count > 0:
-                    self.db.tasks.update_status(task.id, TaskStatus.QUEUED)
-                    logger.info(
-                        f"Tâche {task.id} → QUEUED "
-                        f"({task.files_video_master} rushes, {queue_count} en queue)"
-                    )
-                else:
-                    # Tous les proxies existent déjà
-                    self.db.tasks.update_status(task.id, TaskStatus.DONE)
-                    logger.info(f"Tâche {task.id} → DONE (proxies existants)")
+                try:
+                    queue_count = self.db.queue_task_files(task.id)
+                    if queue_count > 0:
+                        self.db.tasks.update_status(task.id, TaskStatus.QUEUED)
+                        logger.info(
+                            f"Tâche {task.id} → QUEUED "
+                            f"({task.files_video_master} rushes, {queue_count} en queue)"
+                        )
+                    else:
+                        # Tous les proxies existent déjà
+                        self.db.tasks.update_status(task.id, TaskStatus.DONE)
+                        logger.info(f"Tâche {task.id} → DONE (proxies existants)")
+                except Exception as e:
+                    logger.error(f"[Task {task.id}] Erreur queue_task_files: {e}")
+                    # Continuer avec les autres tâches sans bloquer la boucle
 
     async def _auto_complete_empty_tasks(self):
         """

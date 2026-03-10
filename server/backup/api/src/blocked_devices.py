@@ -17,6 +17,34 @@ from typing import Dict, Any, Optional, List, Tuple
 
 logger = logging.getLogger(__name__)
 
+
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """Crée un dossier avec permissions ouvertes (777)."""
+    if os.path.exists(path):
+        try:
+            os.chmod(path, mode)
+        except Exception:
+            pass
+        return
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            try:
+                os.chmod(dir_path, mode)
+            except Exception:
+                pass
+
+
 # Configuration
 BLOCKED_DEVICES_FILE = os.environ.get("BLOCKED_DEVICES_FILE", "/app/data/blocked_devices.json")
 
@@ -28,7 +56,7 @@ def _ensure_file_exists():
     if not os.path.exists(BLOCKED_DEVICES_FILE):
         dir_path = os.path.dirname(BLOCKED_DEVICES_FILE)
         if dir_path and not os.path.exists(dir_path):
-            os.makedirs(dir_path, exist_ok=True)
+            makedirs_open(dir_path)
         with open(BLOCKED_DEVICES_FILE, 'w') as f:
             json.dump({"blocked": [], "history": []}, f, indent=2)
 

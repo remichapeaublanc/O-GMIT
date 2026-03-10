@@ -1,9 +1,9 @@
 # B2 PREP - TODO Améliorations Futures
 
 **Date de création:** 15 décembre 2025
-**Dernière MAJ:** 14 janvier 2026
-**Version actuelle:** v5.0.0
-**Statut:** Production (100%)
+**Dernière MAJ:** 28 décembre 2025
+**Version actuelle:** v3.2.1
+**Statut:** Fonctionnel (~97%)
 
 Ce document liste les améliorations à implémenter après la mise en production.
 

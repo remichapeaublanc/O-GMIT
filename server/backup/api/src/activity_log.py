@@ -25,6 +25,34 @@ from typing import Dict, Any, List, Optional
 
 logger = logging.getLogger(__name__)
 
+
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """Crée un dossier avec permissions ouvertes (777)."""
+    if os.path.exists(path):
+        try:
+            os.chmod(path, mode)
+        except Exception:
+            pass
+        return
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            try:
+                os.chmod(dir_path, mode)
+            except Exception:
+                pass
+
+
 # Chemin du fichier de log d'activité
 ACTIVITY_LOG_FILE = os.environ.get("ACTIVITY_LOG_PATH", "/app/data/activity_log.json")
 
@@ -77,7 +105,7 @@ def _ensure_log_file() -> Dict[str, Any]:
     try:
         if not os.path.exists(ACTIVITY_LOG_FILE):
             # Créer le répertoire parent si nécessaire
-            os.makedirs(os.path.dirname(ACTIVITY_LOG_FILE), exist_ok=True)
+            makedirs_open(os.path.dirname(ACTIVITY_LOG_FILE))
             # Créer le fichier avec la structure par défaut
             with open(ACTIVITY_LOG_FILE, 'w', encoding='utf-8') as f:
                 json.dump(_DEFAULT_STRUCTURE, f, indent=2, ensure_ascii=False)

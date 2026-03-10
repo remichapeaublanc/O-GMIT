@@ -29,6 +29,33 @@ from config import get_prep_config
 logger = logging.getLogger(__name__)
 
 
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """Crée un dossier avec permissions ouvertes (777)."""
+    if os.path.exists(path):
+        try:
+            os.chmod(path, mode)
+        except Exception:
+            pass
+        return
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            try:
+                os.chmod(dir_path, mode)
+            except Exception:
+                pass
+
+
 @dataclass
 class ProxyConfig:
     """Configuration de génération proxy"""
@@ -224,7 +251,7 @@ def generate_proxy(
 
     # Créer le dossier de sortie
     output_dir = os.path.dirname(output_path)
-    os.makedirs(output_dir, exist_ok=True)
+    makedirs_open(output_dir)
 
     # Déterminer le codec
     codec, codec_params = get_ffmpeg_codec(config)

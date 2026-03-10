@@ -26,6 +26,34 @@ import paths
 
 logger = logging.getLogger(__name__)
 
+
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """Crée un dossier avec permissions ouvertes (777)."""
+    if os.path.exists(path):
+        try:
+            os.chmod(path, mode)
+        except Exception:
+            pass
+        return
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            try:
+                os.chmod(dir_path, mode)
+            except Exception:
+                pass
+
+
 # Chemin de montage du NAS dans le conteneur Docker
 NAS_ROOT_MOUNT_POINT = os.environ.get("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
 
@@ -440,7 +468,7 @@ def execute_move(
     try:
         # 1. Créer les dossiers parents si nécessaire
         if not os.path.exists(new_parent):
-            os.makedirs(new_parent, exist_ok=True)
+            makedirs_open(new_parent)
             logger.debug(f"📁 Dossiers parents créés: {new_parent}")
 
         # 2. Vérifier que la destination n'existe pas (double sécurité)

@@ -57,6 +57,53 @@ from constants import (
 UPLOADS_DIR = os.environ.get("UPLOADS_DIR", "/app/mnt_data/.uploads_temp")
 NAS_ROOT_MOUNT_POINT = os.environ.get("NAS_ROOT_MOUNT_POINT", "/app/mnt_data")
 
+
+# =============================================================================
+# v14.1: Helper pour création de dossiers avec permissions ouvertes (777)
+# =============================================================================
+
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """
+    Crée un dossier (et ses parents) avec permissions ouvertes (777 par défaut).
+
+    Contourne le umask système en appliquant chmod après création.
+    Permet l'accès SMB par tous les utilisateurs (remi, ogmit, etc.)
+
+    Args:
+        path: Chemin du dossier à créer
+        mode: Permissions (défaut: 0o777 = rwxrwxrwx)
+    """
+    if os.path.exists(path):
+        # S'assurer que le dossier existant a les bonnes permissions
+        try:
+            os.chmod(path, mode)
+        except Exception:
+            pass  # Ignorer les erreurs si on ne peut pas modifier
+        return
+
+    # Créer les dossiers parents qui n'existent pas
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+
+    # Créer chaque dossier avec les bonnes permissions
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            # Race condition: un autre process a créé le dossier
+            try:
+                os.chmod(dir_path, mode)
+            except Exception:
+                pass
+
+
 # Lock pour les opérations concurrentes
 _uploads_lock = threading.RLock()
 
@@ -278,7 +325,7 @@ def _ensure_uploads_dir():
     """Crée le dossier temporaire des uploads si nécessaire."""
     if not os.path.exists(UPLOADS_DIR):
         try:
-            os.makedirs(UPLOADS_DIR, exist_ok=True)
+            makedirs_open(UPLOADS_DIR)
             logger.info(f"📁 Dossier uploads créé: {UPLOADS_DIR}")
         except Exception as e:
             logger.error(f"❌ Impossible de créer {UPLOADS_DIR}: {e}")
@@ -339,6 +386,46 @@ def _get_source_content_path(assembled_dir: str) -> str:
 
     # Sinon on retourne le dossier assembled lui-même
     return assembled_dir
+
+
+def _move_ignore_hidden(src: str, dst: str) -> None:
+    """
+    Déplace un dossier en ignorant les fichiers/dossiers cachés (commençant par '.').
+
+    v14.1: Utilise copytree + rmtree au lieu de shutil.move() pour éviter les erreurs
+    "Directory not empty" causées par les fichiers .fuse_hidden créés par FUSE/Unraid
+    lorsqu'un fichier est supprimé mais encore ouvert par un processus.
+
+    Args:
+        src: Chemin source à déplacer
+        dst: Chemin destination
+    """
+    def ignore_hidden(directory, contents):
+        """Retourne la liste des fichiers à ignorer (ceux commençant par '.')"""
+        hidden = [c for c in contents if c.startswith('.')]
+        if hidden:
+            logger.debug(f"[MOVE] Ignoré dans {directory}: {hidden}")
+        return hidden
+
+    # Copier en ignorant les fichiers cachés
+    shutil.copytree(src, dst, ignore=ignore_hidden, dirs_exist_ok=True)
+
+    # v14.2: Appliquer permissions 777 sur tous les dossiers créés (robustesse SMB)
+    try:
+        os.chmod(dst, 0o777)
+    except Exception:
+        pass
+    for root, dirs, files in os.walk(dst):
+        for d in dirs:
+            try:
+                os.chmod(os.path.join(root, d), 0o777)
+            except Exception:
+                pass
+
+    # Supprimer le source (ignore_errors=True pour les fichiers cachés restants)
+    shutil.rmtree(src, ignore_errors=True)
+
+    logger.info(f"📂 Déplacement réussi (fichiers cachés ignorés): {src} -> {dst}")
 
 
 def _load_uploads_state() -> Dict[str, Any]:
@@ -580,7 +667,7 @@ def init_upload(
     upload_dir = os.path.join(UPLOADS_DIR, upload_id)
 
     try:
-        os.makedirs(upload_dir, exist_ok=True)
+        makedirs_open(upload_dir)
         # Note: Le dossier "assembled" sera créé par receive_chunk() lors du premier chunk
         # Plus besoin du dossier "chunks" grâce à l'écriture directe (v10.8)
     except Exception as e:
@@ -764,7 +851,7 @@ def receive_chunk(
         logger.warning(f"🚨 SEC-01: Path escape detected: {file_path} -> {resolved_target}")
         raise ValueError("Le chemin du fichier tente de sortir du dossier autorisé")
 
-    os.makedirs(os.path.dirname(target_file), exist_ok=True)
+    makedirs_open(os.path.dirname(target_file))
 
     # DATA-01: Calculer la position d'ecriture de maniere robuste
     # La position est basee sur l'index * taille de chunk standard
@@ -1070,7 +1157,7 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
     # Format: {NomCarte}_{IDX}_{CAM}_{CADREUR}_{DATE}
     # v13.1.0: crew_type dynamique (CREW ou GUESTS selon le cadreur)
     dest_base_real = os.path.join(NAS_ROOT_MOUNT_POINT, project_name, "RUSHES", shoot_date, crew_type, cadreur)
-    os.makedirs(dest_base_real, exist_ok=True)
+    makedirs_open(dest_base_real)
 
     # Chercher le prochain index libre (même logique que l'agent Python)
     index = 1
@@ -1091,11 +1178,13 @@ def complete_upload(upload_id: str) -> Dict[str, Any]:
     # On doit gérer 2 cas:
     # 1. Les fichiers sont dans un sous-dossier (ex: assembled/Untitled/...)
     # 2. Les fichiers sont directement dans assembled/ (ex: assembled/file1.mov)
+    #
+    # v14.1: Utilise _move_ignore_hidden() au lieu de shutil.move() pour éviter
+    # les erreurs "Directory not empty" causées par les fichiers .fuse_hidden
 
     try:
         source_content_path = _get_source_content_path(assembled_dir)
-        shutil.move(source_content_path, final_path_real)
-        logger.info(f"📂 Fichiers déplacés vers: {final_path_real}")
+        _move_ignore_hidden(source_content_path, final_path_real)
     except Exception as e:
         logger.error(f"❌ Erreur déplacement fichiers: {e}")
         return {

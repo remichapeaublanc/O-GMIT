@@ -58,6 +58,33 @@ from media_index import MediaIndex
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """Crée un dossier avec permissions ouvertes (777)."""
+    if os.path.exists(path):
+        try:
+            os.chmod(path, mode)
+        except Exception:
+            pass
+        return
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            try:
+                os.chmod(dir_path, mode)
+            except Exception:
+                pass
+
 # Charger la configuration
 config = get_edit_config()
 
@@ -95,7 +122,7 @@ DB_PATH = os.path.join(DATA_DIR, "media_index_brique4.db")
 for output_dir in [XML_OUTPUT_DIR, JSX_OUTPUT_DIR]:
     if output_dir and not os.path.exists(output_dir):
         try:
-            os.makedirs(output_dir, exist_ok=True)
+            makedirs_open(output_dir)
             logger.info(f"Dossier de sortie créé: {output_dir}")
         except Exception as e:
             logger.warning(f"Impossible de créer le dossier {output_dir}: {e}")
@@ -189,8 +216,8 @@ async def startup_event():
     global media_index, db_manager
 
     # Créer les répertoires nécessaires
-    os.makedirs(XML_OUTPUT_DIR, exist_ok=True)
-    os.makedirs(DATA_DIR, exist_ok=True)
+    makedirs_open(XML_OUTPUT_DIR)
+    makedirs_open(DATA_DIR)
 
     # Index des médias local (legacy)
     media_index = MediaIndex(DB_PATH)
@@ -461,7 +488,7 @@ async def generate_xml(
 
     # SEC: Ensure output directory exists
     try:
-        os.makedirs(XML_OUTPUT_DIR, exist_ok=True)
+        makedirs_open(XML_OUTPUT_DIR)
         gen.write(output_path)
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"Erreur écriture fichier: {e}")

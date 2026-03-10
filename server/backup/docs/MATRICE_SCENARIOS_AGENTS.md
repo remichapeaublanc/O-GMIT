@@ -1,9 +1,9 @@
 # Matrice des scénarios - Agents O-GMIT
 
-**Version:** 2.0
-**Date:** 2026-01-14
+**Version:** 1.2
+**Date:** 2025-11-28
 **Objectif:** Référentiel exhaustif des comportements attendus pour les agents macOS et Web
-**Statut:** Production (B1 v2.0.0) - Scénarios validés
+**Statut:** Mise à jour v10.16 - Écarts P0/P1 corrigés
 
 ---
 
@@ -253,5 +253,4 @@
 |------|---------|---------------|
 | 2025-11-28 | 1.0 | Création initiale |
 | 2025-11-28 | 1.1 | Audit complété - résultats intégrés |
-| 2025-11-28 | 1.2 | v10.16 - Écarts P0/P1 corrigés (N3, P1, T5-T7, E5-E7, V1-V2) |
-| 2026-01-14 | 2.0 | Migration Unraid v14.0.0 - Scénarios validés en production |
+| 2025-11-28 | 1.2 | **v10.16** - Écarts P0/P1 corrigés (N3, P1, T5-T7, E5-E7, V1-V2) |

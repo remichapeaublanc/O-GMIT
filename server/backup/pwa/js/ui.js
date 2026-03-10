@@ -100,6 +100,45 @@ function escapeHtml(text) {
     return div.innerHTML;
 }
 
+/**
+ * v14.1: Nettoie un chemin relatif pour supprimer tout chemin système absolu.
+ * Protège contre les fuites de chemins locaux (Mac, Windows, Linux).
+ * Fix: Erreur upload dossier avec chemin "/Users/.../Downloads/file.jpg"
+ * @param {string} path - Chemin à nettoyer
+ * @returns {string} - Chemin relatif propre
+ */
+function sanitizeRelativePath(path) {
+    if (!path) return path;
+
+    // Détecter les chemins absolus système
+    // Mac/Linux: /Users/..., /home/..., /Volumes/...
+    // Windows: C:\..., D:\...
+    const absolutePatterns = [
+        /^\/Users\/[^/]+\//,           // Mac: /Users/username/...
+        /^\/home\/[^/]+\//,            // Linux: /home/username/...
+        /^\/Volumes\/[^/]+\//,         // Mac volumes: /Volumes/DATA/...
+        /^\/private\//,                // Mac: /private/var/...
+        /^\/var\//,                    // Unix: /var/...
+        /^\/tmp\//,                    // Unix: /tmp/...
+        /^[A-Z]:\\/i,                  // Windows: C:\...
+        /^\\\\[^\\]+\\/                // UNC: \\server\...
+    ];
+
+    for (const pattern of absolutePatterns) {
+        if (pattern.test(path)) {
+            // Extraire uniquement le nom de fichier ou les derniers composants
+            const parts = path.split(/[\/\\]/).filter(p => p);
+            // Garder maximum les 3 derniers composants (ex: "DCIM/PRIVATE/file.mp4")
+            const keepParts = parts.slice(-Math.min(parts.length, 3));
+            const cleanPath = keepParts.join('/');
+            console.warn(`[PWA] Chemin absolu détecté et nettoyé: "${path}" → "${cleanPath}"`);
+            return cleanPath;
+        }
+    }
+
+    return path;
+}
+
 // ============================================================
 // LOADING OVERLAY
 // ============================================================
@@ -349,9 +388,11 @@ async function readDirectory(dirEntry, files, path = '') {
 function getFileFromEntry(fileEntry, path) {
     return new Promise((resolve) => {
         fileEntry.file((file) => {
+            // v14.1: Nettoyer le chemin pour éviter les chemins absolus système
+            const cleanPath = sanitizeRelativePath(path);
             // Ajouter le chemin relatif
             Object.defineProperty(file, 'webkitRelativePath', {
-                value: `${path}/${file.name}`,
+                value: `${cleanPath}/${file.name}`,
                 writable: false
             });
             resolve(file);
@@ -363,7 +404,8 @@ function handleSelectedFiles(files) {
     // Filtrer les fichiers système
     const validFiles = files.filter(f => {
         const name = f.name;
-        const path = f.webkitRelativePath || f.name;
+        // v14.1: Nettoyer les chemins absolus système qui peuvent fuiter depuis certains navigateurs
+        const path = sanitizeRelativePath(f.webkitRelativePath) || f.name;
 
         // Ignorer fichiers système
         if (OGMIT.IGNORED_FILES.includes(name)) return false;
@@ -552,6 +594,7 @@ Object.assign(window.OGMIT, {
     formatBytes,
     formatTime,
     escapeHtml,
+    sanitizeRelativePath,  // v14.1: Nettoyage chemins absolus
 
     // Loading
     showLoading,

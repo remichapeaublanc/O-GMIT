@@ -135,6 +135,34 @@ def _get_cache():
 STATE_FILE = os.environ.get("STATE_FILE_PATH", "/app/data/tasks.json")
 BACKUP_DIR = os.path.join(os.path.dirname(STATE_FILE), "backups")
 
+
+def makedirs_open(path: str, mode: int = 0o777) -> None:
+    """Crée un dossier avec permissions ouvertes (777)."""
+    if os.path.exists(path):
+        try:
+            os.chmod(path, mode)
+        except Exception:
+            pass
+        return
+    parts_to_create = []
+    current = path
+    while current and not os.path.exists(current):
+        parts_to_create.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    for dir_path in reversed(parts_to_create):
+        try:
+            os.mkdir(dir_path)
+            os.chmod(dir_path, mode)
+        except FileExistsError:
+            try:
+                os.chmod(dir_path, mode)
+            except Exception:
+                pass
+
+
 # RLock pour éviter le Deadlock (Acquis v8.6.2)
 STATE_LOCK = threading.RLock()
 
@@ -381,7 +409,7 @@ _temp_cleanup_thread.start()
 def _ensure_backup_dir():
     if not os.path.exists(BACKUP_DIR):
         try:
-            os.makedirs(BACKUP_DIR)
+            makedirs_open(BACKUP_DIR)
         except Exception as e:
             logger.error(f"Err mkdir backup: {e}")
 
