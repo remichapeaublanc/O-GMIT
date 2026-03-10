@@ -239,13 +239,13 @@ def get_api_port() -> int:
 def get_nas_ip() -> str:
     """Retourne l'IP du NAS."""
     network = get_network()
-    return network.get("network", {}).get("nas_ip", "10.10.1.1")
+    return network.get("network", {}).get("nas_ip", "192.168.1.100")
 
 
 def get_all_interfaces() -> list:
     """Retourne toutes les interfaces réseau Unraid."""
     network = get_network()
-    return network.get("network", {}).get("all_interfaces", ["10.10.1.1", "192.168.0.1"])
+    return network.get("network", {}).get("all_interfaces", ["192.168.1.100"])
 
 
 def get_cors_origins() -> list:

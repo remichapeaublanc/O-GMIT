@@ -8,10 +8,9 @@
 # --- Réseau NAS (références vers network.yaml) ---
 # Ces valeurs sont des aliases pour compatibilité avec le code existant
 network:
-  # IP principale (Thunderbolt - voir network.yaml pour toutes les interfaces)
-  nas_local_ip: "10.10.1.1"
-  # IP fallback WiFi (accessible depuis iPads/terrain)
-  nas_fallback_ip: "192.168.0.1"
+  # IP unique active (Ethernet - post-production)
+  nas_local_ip: "192.168.1.100"
+  # INACTIF: nas_fallback_ip: "192.168.0.1" (WiFi plateau - INACTIF)
   # Nom mDNS du NAS
   nas_local_name: "unraid-ogmit.local"
   # Nom Tailscale du NAS (accès VPN)
@@ -50,9 +49,8 @@ paths:
   # Chemin de montage dans les containers Docker (utilisé dans le code)
   data_mount: "/app/mnt_data"
   # Chemin de montage SMB sur macOS
-  # Thunderbolt: smb://10.10.1.1/DATA -> /Volumes/DATA
-  # WiFi: smb://192.168.0.1/DATA -> /Volumes/DATA
-  macos_smb_mount: "/Volumes/DATA"
+  # Ethernet: smb://192.168.1.100/SSD_DATA -> /Volumes/SSD_DATA
+  macos_smb_mount: "/Volumes/SSD_DATA"
   # Ancien préfixe (pour migration - NE PLUS UTILISER dans nouveau code)
   legacy_prefix: "/nas"
   # v13.2.0: Chemin temporaire dédié (User Share TEMP sur Unraid)

@@ -28,7 +28,7 @@ const COOKIE_REMEMBER_DAYS = 30;
 /**
  * Calcule le domaine racine pour partage de cookies entre sous-domaines.
  * Ex: dashboard-backup.example.com → .example.com
- * Pour IP (192.168.0.1), retourne '' → cookies partagés sur même hôte
+ * Pour IP (192.168.1.100), retourne '' → cookies partagés sur même hôte
  */
 function getRootDomain(): string {
   const hostname = window.location.hostname;

@@ -1,37 +1,33 @@
-# O-GMIT v13.0.0 - Configuration Réseau Centralisée
+# O-GMIT v14.1.0 - Configuration Réseau Centralisée
 # =================================================
 # Ce fichier est la SOURCE DE VÉRITÉ UNIQUE pour toutes les
 # configurations réseau. Modifier uniquement ce fichier lors
 # d'une migration vers un nouveau NAS.
 #
 # MIGRATION UNRAID: 2026-01-07 - Orico CF56 Pro
-# Architecture multi-interface (Thunderbolt + WiFi + Ethernet)
+# POST-LRT (2026-03-10): Interface unique active = Ethernet 192.168.1.100
+# WiFi plateau (192.168.0.1) et Thunderbolt (10.10.x.x) : INACTIFS
 #
 # IMPORTANT: Après modification, redémarrer les stacks via Dockge:
-#   http://10.10.1.1:5001
+#   http://192.168.1.100:5001
 
 # ============================================================
-# RÉSEAU LOCAL - Architecture Multi-Interface Unraid
+# RÉSEAU LOCAL - Interface Unique Active (post-production)
 # ============================================================
 
 network:
-  # IPs Unraid par interface (choisir selon connexion client)
-  thunderbolt_1: "10.10.1.1"       # Mac principal (~200 Mo/s)
-  thunderbolt_2: "10.10.2.1"       # Mac secondaire
-  wifi_plateau: "192.168.0.1"      # iPads, clients terrain
-  ethernet: "192.168.1.100"        # Internet, accès externe
+  # Seule interface active (Ethernet)
+  ethernet: "192.168.1.100"
 
-  # IP principale pour CORS et containers (Thunderbolt recommandé)
-  nas_ip: "10.10.1.1"
+  # INACTIF: thunderbolt_1: "10.10.1.1"
+  # INACTIF: thunderbolt_2: "10.10.2.1"
+  # INACTIF: wifi_plateau: "192.168.0.1"
 
-  # IP fallback universelle (WiFi - accessible depuis le plus de clients)
-  nas_ip_fallback: "192.168.0.1"
+  # IP principale (seule active)
+  nas_ip: "192.168.1.100"
 
-  # Toutes les IPs pour CORS (générées automatiquement par les briques)
+  # Toutes les IPs pour CORS
   all_interfaces:
-    - "10.10.1.1"
-    - "10.10.2.1"
-    - "192.168.0.1"
     - "192.168.1.100"
 
   # Hostname mDNS

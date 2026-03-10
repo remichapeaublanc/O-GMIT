@@ -50,10 +50,9 @@ def _get_default_config() -> Dict[str, Any]:
     """Configuration par défaut si le fichier n'existe pas."""
     return {
         "network": {
-            "nas_ip": "10.10.1.1",
-            "nas_ip_fallback": "192.168.0.1",
+            "nas_ip": "192.168.1.100",
             "nas_hostname": "unraid-ogmit.local",
-            "all_interfaces": ["10.10.1.1", "10.10.2.1", "192.168.0.1", "192.168.1.100"]
+            "all_interfaces": ["192.168.1.100"]
         },
         "ports": {
             "hub": 8090,
@@ -87,13 +86,13 @@ def reload_config():
 def get_nas_ip() -> str:
     """Retourne l'IP du NAS."""
     config = _load_config()
-    return config.get("network", {}).get("nas_ip", "10.10.1.1")
+    return config.get("network", {}).get("nas_ip", "192.168.1.100")
 
 
 def get_all_interfaces() -> List[str]:
     """Retourne toutes les interfaces réseau Unraid."""
     config = _load_config()
-    return config.get("network", {}).get("all_interfaces", ["10.10.1.1", "192.168.0.1"])
+    return config.get("network", {}).get("all_interfaces", ["192.168.1.100"])
 
 
 def get_cors_origins() -> List[str]:

@@ -15,14 +15,14 @@ const IS_HTTPS = window.location.protocol === 'https:';
 // Configuration des serveurs
 // En HTTPS: utilise automatiquement le même domaine (nginx proxy)
 // En HTTP: utilise l'IP configurée avec port 8030
-// v13.0: Multi-interface Unraid (Thunderbolt/WiFi/Ethernet)
+// v14.1.0: Interface unique active post-production (Ethernet 192.168.1.100)
 const SERVER_CONFIG = {
     // En HTTPS, on utilise le même domaine (le nginx proxy vers l'API)
     httpsUrl: window.location.origin,
-    // En HTTP, URL par défaut avec port PWA (Thunderbolt 10GbE)
-    defaultUrl: 'http://10.10.1.1:8030',
-    // Fallback vers WiFi plateau si Thunderbolt non accessible
-    fallbackUrl: 'http://192.168.0.1:8030',
+    // En HTTP, URL par défaut (Ethernet - seule interface active)
+    defaultUrl: 'http://192.168.1.100:8030',
+    // INACTIF: fallbackUrl Thunderbolt/WiFi supprimés (interfaces inactives post-production)
+    fallbackUrl: 'http://192.168.1.100:8030',
     connectTimeout: 5000,
     // Intervalle de vérification réseau (ms)
     networkCheckIntervalMs: 30000

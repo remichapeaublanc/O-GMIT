@@ -298,7 +298,7 @@ def get_cors_origins() -> list:
     origins = []
 
     # Récupérer IP NAS et ports depuis network.yaml
-    nas_ip = network.get("network", {}).get("nas_ip", "192.168.0.1")
+    nas_ip = network.get("network", {}).get("nas_ip", "192.168.1.100")
     ports = network.get("ports", {}).get("edit", {})
     api_port = ports.get("api", 9004)
     dash_port = ports.get("dash", 8504)

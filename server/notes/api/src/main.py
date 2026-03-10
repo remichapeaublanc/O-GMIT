@@ -120,8 +120,8 @@ def get_cors_origins() -> list:
         f"http://127.0.0.1:{dash_port}",
     ])
 
-    # Toutes les interfaces Unraid (v13.0) - fallback WiFi 192.168.0.1
-    all_interfaces = network.get("network", {}).get("all_interfaces", ["192.168.0.1"])
+    # Toutes les interfaces Unraid (post-production: Ethernet uniquement)
+    all_interfaces = network.get("network", {}).get("all_interfaces", ["192.168.1.100"])
     for ip in all_interfaces:
         origins.append(f"http://{ip}:{pwa_port}")
         origins.append(f"http://{ip}:{dash_port}")
