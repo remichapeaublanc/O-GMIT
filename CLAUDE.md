@@ -1,8 +1,9 @@
 # O-GMIT - Guide Claude Code (Global)
 
-**Version globale:** v14.0.0
-**Date de mise à jour:** 2026-01-14
+**Version globale:** v14.1.0
+**Date de mise à jour:** 2026-03-10
 **Serveur:** Unraid Orico CF56 Pro (migration depuis Synology DS920+)
+**Projet terminé:** DEMO PROJECT (jan-fév 2026)
 
 ---
 
@@ -166,7 +167,7 @@ Pour clarifier sur quelle brique on travaille :
 ```bash
 # TOUJOURS vérifier les logs en premier (via Dockge ou SSH)
 ssh unraid "docker logs ogmit-backup-api --tail 100"
-# Ou via l'interface Dockge: http://192.168.0.1:5001
+# Ou via l'interface Dockge: http://192.168.1.100:5001
 ```
 
 **Méthodologie obligatoire :**
@@ -416,13 +417,13 @@ La version globale s'incrémente lors de :
 ```bash
 # ÉTAPE 1 : Logs Docker (via WiFi - interface prioritaire)
 ssh unraid "docker logs ogmit-backup-api --tail 100"
-# Ou via Dockge: http://192.168.0.1:5001
+# Ou via Dockge: http://192.168.1.100:5001
 
 # ÉTAPE 2 : Vérifier les données backend (via SMB)
 cat /Volumes/appdata/o-gmit/shared/data/tasks.json | python3 -m json.tool | head -50
 
 # ÉTAPE 3 : Vérifier ce que l'API renvoie (via WiFi prioritaire)
-curl -s -H "X-API-Token: demo_admin_xxx" http://192.168.0.1:9001/api/jobs | python3 -m json.tool
+curl -s -H "X-API-Token: demo_admin_xxx" http://192.168.1.100:9001/api/jobs | python3 -m json.tool
 ```
 
 **Si les données sont NULL → Le problème est BACKEND, pas UI !**
@@ -435,51 +436,44 @@ curl -s -H "X-API-Token: demo_admin_xxx" http://192.168.0.1:9001/api/jobs | pyth
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                    INTERFACES RÉSEAU - PRIORITÉS                        │
+│                    INTERFACE RÉSEAU - UNIQUE                            │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
-│  COMMUNICATION (SSH, API, Dockge) → WiFi 192.168.0.1                    │
-│  ════════════════════════════════════════════════════                   │
-│  Interface la plus fiable, seule disponible en production terrain.      │
-│  TOUJOURS utiliser cette IP pour les appels API et SSH.                 │
+│  SSH / API / Dockge / SMB → Ethernet 192.168.1.100                     │
+│  ══════════════════════════════════════════════════                     │
+│  SEULE interface active. Utiliser cette IP pour tout.                   │
 │                                                                         │
-│  TRANSFERTS SMB (montages) → Thunderbolt 10.10.1.1                      │
-│  ════════════════════════════════════════════════════                   │
-│  Rapide (~200 Mo/s) mais instable et coûteux en CPU.                   │
-│  Réservé exclusivement aux montages SMB pour le développement.          │
-│  Thunderbolt 2 (10.10.2.1) : secondaire, rarement active.               │
-│                                                                         │
-│  ACCÈS EXTERNE (internet) → Ethernet 192.168.1.100                      │
-│  ════════════════════════════════════════════════════                   │
-│  Accès internet du NAS, bêta testeurs via URLs publiques.               │
-│  DNS local redirige les URLs vers 192.168.0.1.                          │
+│  INTERFACES INACTIVES (référence historique uniquement) :               │
+│  • Thunderbolt 10.10.1.1 / 10.10.2.1 → NE PLUS UTILISER               │
+│  • WiFi plateau 192.168.0.1 → NE PLUS UTILISER                         │
 │                                                                         │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-| Interface | IP | Usage | Priorité |
-|-----------|-----|-------|----------|
-| WiFi plateau | `192.168.0.1` | **Communication** (SSH, API, Dockge) | **HAUTE** |
-| Thunderbolt | `10.10.1.1` | Montages SMB uniquement | SMB |
-| Thunderbolt 2 | `10.10.2.1` | SMB secondaire (rarement active) | SMB backup |
-| Ethernet | `192.168.1.100` | Accès externe/internet | EXTERNE |
+| Interface | IP | Statut |
+|-----------|-----|--------|
+| **Ethernet** | **`192.168.1.100`** | **ACTIVE — utiliser pour tout** |
+| ~~WiFi plateau~~ | ~~`192.168.0.1`~~ | **INACTIF** |
+| ~~Thunderbolt~~ | ~~`10.10.1.1`~~ | **INACTIF** |
+| ~~Thunderbolt 2~~ | ~~`10.10.2.1`~~ | **INACTIF** |
 
 ### Connexion et vérification
 
 ```bash
-# Vérifier montages SMB (via Thunderbolt 10.10.1.1)
+# Vérifier montages SMB (via 192.168.1.100 en local)
 ls /Volumes/appdata/o-gmit/    # Code serveur (utilisateur: remi)
-ls /Volumes/DATA/               # Données rushes (utilisateur: ogmit)
+ls /Volumes/SSD_DATA/           # Rushes nettoyés LRT (utilisateur: ogmit) ← DONNÉES ACTIVES
+ls /Volumes/HDD_DATA/           # Backup référence projet - LECTURE SEULE (utilisateur: ogmit)
 
 # SSH vers Unraid (⚠️ ROOT - voir RÈGLE #6)
-ssh unraid
+ssh unraid                      # → 192.168.1.100
 
-# SSH vers ancien Synology (référence uniquement)
-ssh nas-ogmit
+# SSH vers serveur de test WWP (Synology)
+ssh nas-wwp                     # → 192.168.1.200 (référence uniquement)
 
 # Containers Docker (via Dockge ou CLI)
 ssh unraid "docker ps"
-# Interface Dockge: http://192.168.0.1:5001
+# Interface Dockge: http://192.168.1.100:5001
 ```
 
 ### Appels API - AUTHENTIFICATION OBLIGATOIRE
@@ -505,25 +499,28 @@ ssh unraid "docker ps"
 **Token admin pour tests :** Lire depuis `/Volumes/appdata/o-gmit/shared/config/tokens.yaml`
 
 ```bash
+# IP unique : 192.168.1.100 (seule interface active)
+SERVER_IP="192.168.1.100"
+
 # ❌ MAUVAIS - Erreur "Token API manquant"
-curl -s "http://192.168.0.1:9004/api/databases/status"
+curl -s "http://$SERVER_IP:9004/api/databases/status"
 
 # ✅ BON - Avec token d'authentification
-curl -s "http://192.168.0.1:9004/api/databases/status" \
+curl -s "http://$SERVER_IP:9004/api/databases/status" \
   -H "X-API-Token: demo_admin_xxx"
 
 # Exemples par brique :
 # B1 Backup (9001)
-curl -s "http://192.168.0.1:9001/api/health" -H "X-API-Token: demo_admin_xxx"
+curl -s "http://$SERVER_IP:9001/api/health" -H "X-API-Token: demo_admin_xxx"
 
 # B2 Prep (9002)
-curl -s "http://192.168.0.1:9002/api/tasks" -H "X-API-Token: demo_admin_xxx"
+curl -s "http://$SERVER_IP:9002/api/tasks" -H "X-API-Token: demo_admin_xxx"
 
 # B3 Notes (9003)
-curl -s "http://192.168.0.1:9003/api/notes" -H "X-API-Token: demo_admin_xxx"
+curl -s "http://$SERVER_IP:9003/api/notes" -H "X-API-Token: demo_admin_xxx"
 
 # B4 Edit (9004)
-curl -s "http://192.168.0.1:9004/api/databases/status" -H "X-API-Token: demo_admin_xxx"
+curl -s "http://$SERVER_IP:9004/api/databases/status" -H "X-API-Token: demo_admin_xxx"
 ```
 
 ### Gestion des services
@@ -537,7 +534,7 @@ ssh unraid "docker logs ogmit-prep-api --tail 100"
 ssh unraid "docker restart ogmit-backup-api"
 
 # Rebuild via Dockge:
-# 1. Aller sur http://192.168.0.1:5001
+# 1. Aller sur http://192.168.1.100:5001
 # 2. Sélectionner le stack (ex: backup)
 # 3. Cliquer "Update" ou "Restart"
 
@@ -570,7 +567,7 @@ rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
 ### Unraid - Code Serveur (Source de vérité)
 
 ```
-/Volumes/appdata/o-gmit/        # Mount SMB: smb://10.10.1.1/appdata (utilisateur: remi)
+/Volumes/appdata/o-gmit/        # Mount SMB: smb://192.168.1.100/appdata (utilisateur: remi)
 ├── backup/                     # B1 - PRODUCTION
 │   ├── api/src/                # FastAPI backend
 │   ├── dash/src/               # React dashboard
@@ -601,13 +598,20 @@ rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
 ### Unraid - Données (Rushes)
 
 ```
-/Volumes/DATA/                  # Mount SMB: smb://10.10.1.1/DATA (utilisateur: ogmit)
-├── PROJET/                     # Dossier projet
-│   └── RUSHES/                 # Rushes transférés par B1
-│       └── 2026-01-07/
-│           └── CADREUR/
-│               └── CARTE/
-└── PROXIES/                    # Proxies générés par B2
+/Volumes/SSD_DATA/              # Mount SMB: smb://192.168.1.100/SSD_DATA (utilisateur: ogmit)
+│                               # ← DONNÉES ACTIVES : rushes projet nettoyés, sans doublons
+├── DEMO-PROJECT/
+│   ├── RUSHES/                 # Rushes nettoyés (structure mise à jour post-production)
+│   │   └── PARTICIPANTS/       # Classement par participant
+│   ├── PROXIES/                # Proxies générés par B2
+│   ├── PHOTOS/ SOUNDS/ XML/
+
+/Volumes/HDD_DATA/              # Mount SMB: smb://192.168.1.100/HDD_DATA (utilisateur: ogmit)
+│                               # ← LECTURE SEULE - backup référence état fin projet
+│                               # ⚠️ NE PAS MODIFIER
+├── DEMO-PROJECT/     # État brut fin projet (avec doublons)
+├── o-gmit/                     # Backup OGMIT mi-janvier 2026
+└── o-gmit_10-03-26/            # Backup OGMIT complet 10 mars 2026 ← RÉFÉRENCE ACTUELLE
 ```
 
 ### Mac Local
@@ -645,6 +649,7 @@ rsync -av --exclude 'node_modules' --exclude '__pycache__' --exclude 'venv' \
 
 | Date | Version | Changements |
 |------|---------|-------------|
+| 2026-03-10 | **v14.1.0** | **Post-production - Remise en ordre** - Projet DEMO PROJECT terminé (fév 2026). Nettoyage worktrees Git. SSH GitHub réparé (passage SSH, clé ed25519). `nas-ogmit` renommé `nas-wwp`, `unraidwifi` supprimé. Backup `o-gmit_10-03-26` créé sur HDD_DATA. Sync production Unraid→Mac→GitHub (20 fichiers, commit c4da6e2). Données : DATA → SSD_DATA (propre) + HDD_DATA (référence lecture seule). |
 | 2026-01-14 | **v14.0.0** | **Toutes briques en production** - B0 Hub et B4 Edit passent en production. Nettoyage logs (heartbeat, PWA debug, SSE ping). Documentation mise à jour pour Unraid. 16 containers Docker opérationnels. |
 | 2026-01-12 | v13.1.0 | **Sécurité + B2 Prep** - Audit 21 points (19 faux positifs). B0 Hub: auth endpoints. B1 PWA: SEC D-01 tokens SSE éphémères. B2: GPU encoding VAAPI, 2-workers, priorités, **dual timecode (LTC audio + métadonnées v4.2.1)** |
 | 2026-01-07 | v13.0.0 | **Migration Unraid** - Orico CF56 Pro, multi-interface réseau, Dockge |

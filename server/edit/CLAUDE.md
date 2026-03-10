@@ -269,21 +269,22 @@ ssh unraid "docker logs ogmit-edit-api --tail 100"
 ssh unraid "docker restart ogmit-edit-api"
 
 # Health check (public, sans auth)
-curl -s http://192.168.0.1:9004/health | python3 -m json.tool
+# Local: 192.168.1.100 | Terrain: 192.168.1.100
+curl -s http://192.168.1.100:9004/health | python3 -m json.tool
 
 # ⚠️ IMPORTANT: Tous les endpoints /api/* nécessitent un token !
 # Lire le token depuis: /Volumes/appdata/o-gmit/shared/config/tokens.yaml
-curl -s http://192.168.0.1:9004/api/databases/status \
+curl -s http://192.168.1.100:9004/api/databases/status \
   -H "X-API-Token: demo_admin_xxx" | python3 -m json.tool
 
 # Test génération XML (POST avec auth)
-curl -s -X POST http://192.168.0.1:9004/api/xml/generate-from-days \
+curl -s -X POST http://192.168.1.100:9004/api/xml/generate-from-days \
   -H "Content-Type: application/json" \
   -H "X-API-Token: demo_admin_xxx" \
   -d '{"project_name":"Test","days":["2026-01-13"],"include_notes":true}'
 
 # Accès Dashboard
-open http://192.168.0.1:8504
+open http://192.168.1.100:8504
 ```
 
 ---

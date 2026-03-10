@@ -1,9 +1,9 @@
 # AGENT MACOS - Contexte Claude Code
 
 **Version brique:** v1.3.0
-**Version globale:** v13.0.0
+**Version globale:** v14.1.0
 **Statut:** PRODUCTION
-**Date:** 2026-01-07
+**Date:** 2026-03-10
 
 ---
 
@@ -125,7 +125,7 @@ L'agent ne prend **JAMAIS** de décision métier :
 ```
 ┌─────────────────────┐         ┌─────────────────────┐
 │     AGENT MACOS     │         │   API SERVEUR       │
-│   (Mac local)       │         │  (10.10.1.1:9001)   │
+│   (Mac local)       │         │  (192.168.1.100:9001)│
 ├─────────────────────┤         ├─────────────────────┤
 │                     │         │                     │
 │  1. Détecte carte   │         │                     │
@@ -244,11 +244,11 @@ COMMANDS = {
 
 ### .env (requis)
 
-**Configuration Unraid (active depuis 2026-01-06) :**
+**Configuration Unraid (mise à jour 2026-03-10) :**
 ```bash
-# URL via Thunderbolt (recommandé pour performance)
-API_BASE_URL=http://10.10.1.1:9001
-# Alternative WiFi plateau: http://192.168.0.1:9001
+# IP unique active : 192.168.1.100 (Ethernet)
+# ⚠️ WiFi plateau (192.168.0.1) et Thunderbolt (10.10.1.1) : INACTIFS - ne plus utiliser
+API_BASE_URL=http://192.168.1.100:9001
 
 # Token d'authentification (format: lrt_<role>_<id>_<hash>)
 API_TOKEN=demo_admin_xxxxxxxxxxxxxxxx
@@ -256,22 +256,22 @@ API_TOKEN=demo_admin_xxxxxxxxxxxxxxxx
 # ID unique de cet agent
 AGENT_ID=MacBook-Pro-Demo
 
-# Point de montage SMB
-NAS_LOCAL_MOUNT=/Volumes/DATA
+# Point de montage SMB (données rushes actives)
+NAS_LOCAL_MOUNT=/Volumes/SSD_DATA
 
-# SMB: smb://10.10.1.1/DATA
+# SMB: smb://192.168.1.100/SSD_DATA
 # User: ogmit / Pass: ogmitagent
 
 # Intervalle de polling (secondes)
 POLLING_INTERVAL=1
 ```
 
-**Interfaces réseau Unraid disponibles :**
-| Interface | IP | Usage |
-|-----------|-----|-------|
-| Thunderbolt | 10.10.1.1 | Agent Mac (recommandé) |
-| WiFi plateau | 192.168.0.1 | iPads, clients terrain |
-| Ethernet | 192.168.1.100 | Internet, accès externe |
+**Interface réseau Unraid :**
+| Interface | IP | Statut |
+|-----------|-----|--------|
+| **Ethernet** | **192.168.1.100** | **ACTIVE — utiliser pour tout** |
+| ~~WiFi plateau~~ | ~~192.168.0.1~~ | **INACTIF** |
+| ~~Thunderbolt~~ | ~~10.10.1.1~~ | **INACTIF** |
 
 ### setup_wizard.py
 
@@ -306,11 +306,9 @@ DEBUG=1 python3 src/main.py
 ### Vérification
 
 ```bash
-# Test connexion API (Thunderbolt)
-curl -s -H "X-API-Token: $API_TOKEN" http://10.10.1.1:9001/api/health
-
-# Test connexion API (WiFi)
-curl -s -H "X-API-Token: $API_TOKEN" http://192.168.0.1:9001/api/health
+# Test connexion API (IP unique active)
+curl -s -H "X-API-Token: $API_TOKEN" http://192.168.1.100:9001/api/health
+# ⚠️ WiFi plateau (192.168.0.1) et Thunderbolt (10.10.1.1) : INACTIFS
 
 # Logs agent (dans le terminal de lancement)
 # Si LOG_TO_FILE=TRUE, voir agent.log dans le dossier agent/
@@ -382,7 +380,8 @@ headers = {
 
 | Date | Version | Changements |
 |------|---------|-------------|
-| 2026-01-06 | **v1.3.0** | Migration Unraid (Thunderbolt 10.10.1.1, SMB DATA) |
+| 2026-03-10 | **v1.3.1** | Post-production : Thunderbolt inactif, API et SMB via 192.168.1.100 (local) / 192.168.1.100 (terrain). NAS_LOCAL_MOUNT → SSD_DATA. |
+| 2026-01-06 | v1.3.0 | Migration Unraid (Thunderbolt 10.10.1.1, SMB DATA) — Thunderbolt désormais inactif |
 | 2025-12-09 | v1.2.0 | Fix DELTA cross-agent |
 | 2025-12-06 | v1.1.0 | Intégration v12 |
 | 2025-12-03 | v1.0.0 | Version stable |

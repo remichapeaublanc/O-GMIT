@@ -19,19 +19,17 @@
 
 ### URLs publiques (v0.5.0)
 
-| Module | URL Domaine | URL IP | Description |
-|--------|-------------|--------|-------------|
-| Hub | hub.example.com | 192.168.0.1:8090 | Control Center |
-| Upload | upload.example.com | 192.168.0.1:8010 | PWA Upload Web |
-| Backup | backup.example.com | 192.168.0.1:8501 | Dashboard Backup |
-| Prep | prep.example.com | 192.168.0.1:8502 | Dashboard Prep |
-| Notes (Dashboard) | notes.example.com | 192.168.0.1:8503 | Dashboard Notes |
-| Notes (PWA) | note.example.com | 192.168.0.1:8030 | PWA Notes terrain |
-| Edit | edit.example.com | 192.168.0.1:8504 | Dashboard Edit |
+| Module | URL | Port |
+|--------|-----|------|
+| Hub | http://192.168.1.100:8090 | 8090 |
+| Upload (PWA) | http://192.168.1.100:8010 | 8010 |
+| Backup | http://192.168.1.100:8501 | 8501 |
+| Prep | http://192.168.1.100:8502 | 8502 |
+| Notes (Dashboard) | http://192.168.1.100:8503 | 8503 |
+| Notes (PWA) | http://192.168.1.100:8030 | 8030 |
+| Edit | http://192.168.1.100:8504 | 8504 |
 
-**Note** : Le Hub génère automatiquement les URLs selon le mode d'accès :
-- Via domaine → sous-domaine correspondant (https)
-- Via IP → IP:port (http)
+**⚠️ NOTE POST-LRT** : Les domaines `*.example.com` ne sont plus actifs. Accès uniquement via `192.168.1.100` (seule interface active). WiFi plateau `192.168.0.1` : INACTIF.
 
 ---
 
@@ -160,11 +158,11 @@ Tous les endpoints API (sauf `/health`) nécessitent un token dans le header `X-
 
 ```bash
 # Sans token → 401
-curl http://192.168.0.1:8090/api/briques
+curl http://192.168.1.100:8090/api/briques
 # {"detail":"Token API manquant. Header 'X-API-Token' requis."}
 
 # Avec token → 200
-curl -H "X-API-Token: demo_admin_xxx" http://192.168.0.1:8090/api/briques
+curl -H "X-API-Token: demo_admin_xxx" http://192.168.1.100:8090/api/briques
 ```
 
 ### Endpoints par niveau d'accès
@@ -232,10 +230,10 @@ ssh unraid "docker logs ogmit-hub --tail 100"
 ssh unraid "docker restart ogmit-hub"
 
 # Test
-curl -s http://192.168.0.1:8090/health | python3 -m json.tool
+curl -s http://192.168.1.100:8090/health | python3 -m json.tool
 
 # Accès interface
-open http://192.168.0.1:8090
+open http://192.168.1.100:8090
 ```
 
 ---

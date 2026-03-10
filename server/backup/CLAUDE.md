@@ -366,8 +366,8 @@ ssh unraid "docker logs ogmit-backup-dash --tail 50"
 cat /Volumes/appdata/o-gmit/shared/data/tasks.json | python3 -m json.tool | head -100
 
 # Index SQLite
-ssh nas-ogmit "sqlite3 /mnt/system/appdata/o-gmit/shared/data/files_index.db 'SELECT COUNT(*) FROM files;'"
-ssh nas-ogmit "sqlite3 /mnt/system/appdata/o-gmit/shared/data/files_index.db 'SELECT * FROM files ORDER BY id DESC LIMIT 5;'"
+ssh unraid "sqlite3 /mnt/user/appdata/o-gmit/shared/data/files_index.db 'SELECT COUNT(*) FROM files;'"
+ssh unraid "sqlite3 /mnt/user/appdata/o-gmit/shared/data/files_index.db 'SELECT * FROM files ORDER BY id DESC LIMIT 5;'"
 ```
 
 ### Test API
@@ -381,35 +381,33 @@ ssh nas-ogmit "sqlite3 /mnt/system/appdata/o-gmit/shared/data/files_index.db 'SE
 API_TOKEN="demo_admin_xxx"
 
 # Health check basique (public)
-curl -s http://192.168.0.1:9001/ | python3 -m json.tool
+# En local (réseau LAN): 192.168.1.100 | Sur le terrain (WiFi plateau): 192.168.1.100
+curl -s http://192.168.1.100:9001/ | python3 -m json.tool
 
 # Health check complet (avec auth)
-curl -s -H "X-API-Token: $API_TOKEN" http://192.168.0.1:9001/api/health | python3 -m json.tool
+curl -s -H "X-API-Token: $API_TOKEN" http://192.168.1.100:9001/api/health | python3 -m json.tool
 
 # Liste jobs
-curl -s -H "X-API-Token: $API_TOKEN" http://192.168.0.1:9001/api/jobs | python3 -m json.tool
+curl -s -H "X-API-Token: $API_TOKEN" http://192.168.1.100:9001/api/jobs | python3 -m json.tool
 
 # État complet
-curl -s -H "X-API-Token: $API_TOKEN" http://192.168.0.1:9001/api/admin/state | python3 -m json.tool
+curl -s -H "X-API-Token: $API_TOKEN" http://192.168.1.100:9001/api/admin/state | python3 -m json.tool
 ```
 
 ### Redémarrage services
 
 ```bash
-# Redémarrer API seule
+# Redémarrer API seule (volume monté → restart suffit)
 ssh unraid "docker restart ogmit-backup-api"
 
 # Redémarrer toute la brique
 ssh unraid "docker restart ogmit-backup-api ogmit-backup-dash ogmit-backup-pwa"
 
-# Rebuild complet
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build backup-api backup-dash backup-pwa"
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose up -d backup-api backup-dash backup-pwa"
-
-# Rebuild dashboard seul (après modif React)
+# Rebuild dashboard (après modif React - image COPY, pas volume)
 cd /Volumes/appdata/o-gmit/backup/dash && npm run build
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose build backup-dash"
-ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose up -d backup-dash"
+ssh unraid "docker build --no-cache -t ogmit-backup-dash:latest /mnt/user/appdata/o-gmit/backup/dash"
+ssh unraid "docker stop ogmit-backup-dash && docker rm ogmit-backup-dash"
+# Puis relancer via Dockge: http://192.168.1.100:5001 (local) ou 192.168.1.100:5001 (terrain)
 ```
 
 ---
@@ -453,7 +451,7 @@ ssh nas-ogmit "cd /volume1/O-GMIT_Server && sudo /usr/local/bin/docker-compose u
 
 ```nginx
 # Configuration CSP centralisée
-set $csp_local_ip "192.168.0.1";
+set $csp_local_ip "192.168.1.100";
 set $csp_public_domain "example.com";
 ```
 
@@ -461,7 +459,7 @@ set $csp_public_domain "example.com";
 
 ```env
 NAS_DATA_VOLUME=/volume1/O-GMIT_Data
-NAS_LOCAL_IP=192.168.0.1
+NAS_LOCAL_IP=192.168.1.100
 ```
 
 ### Variables .env obligatoires (agent)
@@ -489,7 +487,7 @@ NAS_LOCAL_MOUNT=/Volumes/VOTRE_VOLUME_NAS
 
 ### Avant toute modification
 
-1. Vérifier que l'API répond : `curl http://192.168.0.1:9001/api/health`
+1. Vérifier que l'API répond : `curl http://192.168.1.100:9001/api/health`
 2. Vérifier les jobs existants : `/api/jobs`
 3. Vérifier les logs : pas d'erreurs récentes
 
@@ -575,11 +573,11 @@ Le système génère des tokens temporaires (5 minutes) dédiés aux connexions 
 
 ```bash
 # Génération token SSE
-curl -s -X POST -H "X-API-Token: <token>" http://192.168.0.1:9001/api/sse/token
+curl -s -X POST -H "X-API-Token: <token>" http://192.168.1.100:9001/api/sse/token
 # → {"sse_token": "sse_xxx", "expires_in": 300}
 
 # Connexion SSE avec token éphémère
-curl "http://192.168.0.1:9001/api/stream?sse_token=sse_xxx"
+curl "http://192.168.1.100:9001/api/stream?sse_token=sse_xxx"
 ```
 
 ---
