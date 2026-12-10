@@ -1,36 +1,44 @@
-# O-GMIT - Outil de Gestion Média IT
+# O-GMIT — Outil de Gestion Média IT *(Prototype / Proof of Concept)*
 
-**Version:** 14.0.0
-**Date:** Janvier 2026
-**Serveur:** Unraid Orico CF56 Pro
+> [!WARNING]
+> **Statut : Prototype / Proof of Concept (archivé) — Remplacé par Bivouac-DIT**
+>
+> **O-GMIT** était un premier **prototype / Proof of Concept** développé pour l'ingest sécurisé, la préparation et le suivi des rushes sur tournage.
+>
+> Ce projet n'est plus maintenu : **il a été entièrement réécrit de zéro en Rust pour donner naissance à Bivouac-DIT** (voir le dépôt d'installation public : [remichapeaublanc/bivouac-dit-unraid](https://github.com/remichapeaublanc/bivouac-dit-unraid)).
+>
+> Ce dépôt est partagé à titre d'archive technique et de démonstration d'architecture.
+
+> [!NOTE]
+> **Nettoyage avant publication** : toutes les bases de données SQLite, données runtime, manifestes de tournage, listes d'opérateurs/invités, logos clients, mots de passe, tokens API et informations personnelles ont été supprimés du dépôt et de son historique Git.
 
 ---
 
 ## Description
 
-O-GMIT est une suite d'outils professionnels pour la gestion de médias en production vidéo/cinéma. Conçu pour le terrain, il assure la **sécurité, l'organisation et la traçabilité** des rushes depuis l'ingest jusqu'à l'export vers le montage.
+O-GMIT explorait une suite modulaire pour la gestion de médias en production audiovisuelle : sécurisation des cartes mémoire sur le terrain, génération automatique de proxies matériels, prise de notes terrain hors-ligne et export vers le montage (XML FCP7 / Premiere Pro).
 
-## Statistiques du projet
+## Aperçu technique du prototype
 
 | Métrique | Valeur |
-|----------|--------|
-| Fichiers de code | 255 |
+|---|---|
+| Fichiers de code | ~250 |
 | Lignes de code | ~90 000 |
-| Stack | Python/FastAPI (60%), React/TypeScript (23%), Vanilla JS (13%) |
+| Stack | Python / FastAPI (backend & agent macOS), React / TypeScript (dashboards), Vanilla JS / Capacitor (PWA offline-first), Docker |
 
 ## Les 5 Briques
 
-| Brique | Nom | Description | Statut | Port API |
-|--------|-----|-------------|--------|----------|
-| **B0** | Hub | Control Center - Monitoring unifié | **Production** | 8090 |
-| **B1** | Backup | Ingest sécurisé des cartes mémoire | **Production** | 9001 |
-| **B2** | Prep | Génération proxies, organisation rushes | **Production** | 9002 |
-| **B3** | Notes | PWA Offline-First pour notes terrain | **Production** | 9003 |
-| **B4** | Edit | Assistant monteur - XML FCP7/Premiere | **Production** | 9004 |
+| Brique | Nom | Fonction | Port API |
+|---|---|---|---|
+| **B0** | Hub | Control Center — Monitoring unifié des services | 8090 |
+| **B1** | Backup | Ingest sécurisé des cartes mémoire (agent macOS + PWA + rsync / xxHash64) | 9001 |
+| **B2** | Prep | Génération de proxies GPU (VAAPI HEVC 10-bit), dual timecode, organisation | 9002 |
+| **B3** | Notes | PWA offline-first + app Capacitor de prise de notes terrain géolocalisées | 9003 |
+| **B4** | Edit | Assistant monteur — génération XML FCP7 / Premiere Pro avec markers | 9004 |
 
 ## Architecture
 
-```
+```text
                     ┌─────────────────────────────────────┐
                     │           O-GMIT HUB (B0)           │
                     │         Control Center :8090        │
@@ -49,139 +57,36 @@ O-GMIT est une suite d'outils professionnels pour la gestion de médias en produ
 └─────────────┘ └─────────────┘ └─────────────┘ └─────────────┘
 ```
 
-## Fonctionnalités principales
+## Fonctionnalités explorées
 
-### B1 - Backup (Production)
-- **Transfert sécurisé** : Copie via rsync avec vérification xxHash64
-- **Détection de doublons** : Signature de carte, évite les copies redondantes
-- **Mode Delta** : Copie uniquement les nouveaux fichiers
-- **Reprise après erreur** : Continue un transfert interrompu
-- **Multi-agents** : Agent macOS natif (~200 Mo/s) + PWA pour mobile
-- **Dashboard React** : Interface moderne avec authentification SSO
+- **B1 — Backup** : copie via rsync avec empreintes xxHash64, détection de doublons par signature de carte, mode delta, reprise après coupure, agent macOS natif et PWA d'upload, authentification par tokens et SSE éphémères.
+- **B2 — Prep** : transcodage proxy accéléré par GPU (Intel VAAPI HEVC 10-bit), file multi-workers priorisée, classification automatique des médias et extraction dual timecode (LTC audio + métadonnées FFprobe).
+- **B3 — Notes** : PWA offline-first avec synchronisation bidirectionnelle, capture GPS et empaquetage mobile Capacitor.
+- **B4 — Edit** : génération de séquences XML FCP7/Premiere multicam synchronisées par timecode avec intégration des markers terrain.
 
-### B2 - Prep (Production)
-- **Proxies automatiques** : Génération GPU VAAPI (HEVC 10-bit)
-- **Multi-workers** : 2 workers parallèles avec priorités
-- **Organisation** : Structure RUSHES/, PROXIES/, PHOTOS/, SOUNDS/
-- **Dual timecode** : Extraction LTC audio + métadonnées FFprobe
-- **Classification** : 7 catégories de fichiers automatiques
+## Structure du dépôt
 
-### B3 - Notes (Production)
-- **PWA Offline-First** : Fonctionne sans réseau
-- **Sync bidirectionnelle** : Réconciliation automatique des conflits
-- **GPS capture** : Géolocalisation des notes terrain
-- **App Capacitor** : Version iOS/Android native (pas d'éviction 7j)
-
-### B4 - Edit (Production)
-- **XML FCP7** : Génération automatique pour Premiere Pro
-- **Multicam** : Synchronisation par timecode
-- **Notes intégrées** : Markers depuis B3 dans la timeline
-- **Dashboard** : Sélection jours, opérateurs, résolution/FPS
-
-## Containers Docker (Dockge)
-
-| Stack | Containers | Ports |
-|-------|------------|-------|
-| hub | ogmit-hub | 8090 |
-| backup | ogmit-backup-api, ogmit-backup-dash, ogmit-backup-pwa | 9001, 8501, 8010 |
-| prep | ogmit-prep-api, ogmit-prep-dash, ogmit-prep-worker-1/2, ogmit-prep-worker-meta-1/2 | 9002, 8502 |
-| notes | ogmit-notes-api, ogmit-notes-pwa, ogmit-notes-dash | 9003, 8030, 8503 |
-| edit | ogmit-edit-api, ogmit-edit-dash | 9004, 8504 |
-
-## Structure du projet
-
-```
-/mnt/user/appdata/o-gmit/       # Serveur Unraid (source de vérité)
-├── hub/                        # B0 - Control Center
-├── backup/                     # B1 - Ingest sécurisé
-│   ├── api/                    # FastAPI backend
-│   ├── dash/                   # React dashboard
-│   └── pwa/                    # PWA agent web
-├── prep/                       # B2 - Préparation rushes
-│   ├── api/                    # FastAPI + orchestrateur
-│   ├── dash/                   # React dashboard
-│   ├── worker/                 # Workers proxy FFmpeg
-│   └── worker-meta/            # Worker scan + classification
-├── notes/                      # B3 - Notes terrain
-│   ├── api/                    # FastAPI backend
-│   ├── pwa/                    # PWA offline-first
-│   └── app/                    # App Capacitor iOS/Android
-├── edit/                       # B4 - Assistant monteur
-│   ├── api/                    # FastAPI + XML generator
-│   └── dash/                   # React dashboard
-└── shared/                     # Ressources partagées
-    ├── config/                 # YAML centralisée
-    └── data/                   # Bases SQLite runtime
+```text
+├── agent/                  # Agent macOS d'ingest
+├── INSTALLER.command       # Script d'installation macOS du prototype
+├── docs/                   # Notes techniques (réseau, benchmarks GPU, workers)
+└── server/
+    ├── hub/                # B0 — Control Center
+    ├── backup/             # B1 — API FastAPI, dashboard React, PWA
+    ├── prep/               # B2 — API FastAPI, dashboard React, workers FFmpeg
+    ├── notes/              # B3 — API FastAPI, PWA offline-first, app Capacitor, dashboard
+    ├── edit/               # B4 — API FastAPI, générateur XML, dashboard
+    └── shared/             # Configuration exemple & modules partagés
 ```
 
-## URLs et Ports
+## Authentification (exemple)
 
-### Réseau local (WiFi plateau)
-
-| Service | URL |
-|---------|-----|
-| Hub | http://192.168.0.1:8090 |
-| Backup Dashboard | http://192.168.0.1:8501 |
-| Backup PWA | http://192.168.0.1:8010 |
-| Prep Dashboard | http://192.168.0.1:8502 |
-| Notes PWA | http://192.168.0.1:8030 |
-| Edit Dashboard | http://192.168.0.1:8504 |
-| Dockge | http://192.168.0.1:5001 |
-
-### URLs publiques (domaines)
-
-| Service | URL |
-|---------|-----|
-| Hub | https://hub.example.com |
-| Upload | https://upload.example.com |
-| Backup | https://backup.example.com |
-| Prep | https://prep.example.com |
-| Notes | https://note.example.com |
-| Edit | https://edit.example.com |
-
-## Authentification
-
-Toutes les API nécessitent un token dans le header `X-API-Token` :
+Les endpoints `/api/*` attendaient un token configuré localement dans `server/shared/config/tokens.yaml` (jamais versionné) :
 
 ```bash
-# Sans token -> 401 Unauthorized
-curl http://192.168.0.1:9001/api/jobs
-
-# Avec token -> OK
-curl -H "X-API-Token: demo_xxx" http://192.168.0.1:9001/api/jobs
+curl -H "X-API-Token: demo_admin_xxxxxxxxxxxxxxxx" http://localhost:9001/api/jobs
 ```
-
-Les tokens sont configurés dans `shared/config/tokens.yaml`.
-
-## Documentation
-
-| Document | Description |
-|----------|-------------|
-| [CLAUDE.md](CLAUDE.md) | Guide Claude Code global |
-| backup/CLAUDE.md | Contexte B1 Backup |
-| prep/CLAUDE.md | Contexte B2 Prep |
-| notes/CLAUDE.md | Contexte B3 Notes |
-| edit/CLAUDE.md | Contexte B4 Edit |
-
-## Changelog v14.0.0
-
-- **Toutes briques en production** : B0 Hub et B4 Edit passent en production
-- **16 containers Docker** : Architecture complète opérationnelle sur Unraid
-- **Nettoyage logs** : Réduction verbosité (heartbeat, PWA debug, SSE ping)
-- **Documentation** : Mise à jour complète pour environnement Unraid
-
-### v13.1.0 (précédent)
-
-- **Migration Unraid** : Nouveau serveur Orico CF56 Pro (Intel i5-1240P)
-- **GPU encoding** : VAAPI HEVC 10-bit avec priorités multi-workers
-- **Dual timecode** : Extraction LTC audio + métadonnées B2
-- **Dashboard B4** : Sélection jours, config séquence, notes count
-- **Sécurité** : Tokens SSE éphémères, auth SSO cookies partagés
 
 ## Auteur
 
-Développé par **Rémi Chapeaublanc** pour la production audiovisuelle.
-
-## Licence
-
-Propriétaire - Tous droits réservés
+Développé par **Rémi Chapeaublanc** — aujourd'hui remplacé par **Bivouac-DIT**.

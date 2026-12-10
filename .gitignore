@@ -18,28 +18,35 @@ build/
 .vscode/
 *.code-workspace
 
-# Logs et données sensibles
+# Logs, bases de données et données runtime
 *.log
 logs/
 agent/logs/
 server/logs/
 tasks.json
 *.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+server/shared/data/*
+!server/shared/data/.gitkeep
 
-# Données de production (ne pas versionner les rushes)
+# Données de production et configurations nominatives locales
 server/data/
+server/shared/config/guest_emails.json
+server/shared/config/operators.json
 *.MOV
 *.MP4
 *.mxf
 
-# Secrets (CRITIQUE - Beta Testing v9.0)
+# Secrets & identifiants (NE JAMAIS COMMITER)
 .env
+pass.txt
 *.pem
 *.key
 config_local.json
 installer_config.json
-
-# Tokens API (v9.0 Beta) - NE JAMAIS COMMITER
 **/tokens.yaml
 **/TOKENS_DISTRIBUTION.md
 api_keys.txt

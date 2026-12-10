@@ -1,0 +1,9 @@
+{
+  "_comment": "Exemple de liste des opérateurs — copier en operators.json (non versionné)",
+  "_version": "1.0",
+  "operators": [
+    "OPERATOR_A",
+    "OPERATOR_B",
+    "OPERATOR_C"
+  ]
+}
